@@ -163,6 +163,10 @@ param(
     [string]$ExportPath
 )
 
+if ($PSVersionTable.PSEdition -ne 'Desktop') {
+    Write-Warning 'AppUpdatePipeline is built and tested for Windows PowerShell 5.1 (powershell.exe); the ConfigMgr console module also needs it. Run it with powershell.exe.'
+}
+
 $moduleRoot = Join-Path $PSScriptRoot 'Modules'
 foreach ($name in 'AUP.Core', 'AUP.Sources', 'AUP.Download', 'AUP.ConfigMgr', 'AUP.Security', 'AUP.Analysis', 'AUP.Package', 'AUP.Test', 'AUP.Catalog') {
     Import-Module (Join-Path $moduleRoot "$name\$name.psd1") -Force
@@ -306,7 +310,7 @@ foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
         }
         'Status' {
             Get-AUPCatalogStatus -Catalog $catalog -AppName $AppName -ReviewEveryDays $settings.ReviewEveryDays |
-                Format-Table Id, Deployed, Latest, Status, Scan, Installer, Confirmed, Packaged, Format, Published, Lab, Test, Promoted, DaysPending, Overdue -AutoSize |
+                Format-Table Id, Deployed, Latest, Status, Scan, Installer, Approval, Packaged, Format, Published, Lab, Test, Promoted, DaysPending, Overdue -AutoSize |
                 Out-String -Width 250
         }
     }

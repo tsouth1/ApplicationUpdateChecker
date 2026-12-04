@@ -1599,6 +1599,18 @@ function Invoke-AUPCatalogPromote {
 
 #region Status
 
+function Get-AUPApprovalState {
+    # Whether the app's switches need an operator's approval: '' (not analysed), 'Not needed'
+    # (MSI), 'Approved' (approved for the current switches, uninstall and detection) or 'Needed'
+    param([Parameter(Mandatory)]$App)
+
+    if (-not $App.Analysis) { return '' }
+    try { $spec = Resolve-AUPPackageSpec -Analysis $App.Analysis -Recipe $App.Recipe } catch { return '' }
+    if (-not $spec.NeedsConfirmation) { return 'Not needed' }
+    if ($App.Approvals.SwitchesConfirmed -and $App.Approvals.SwitchKey -eq $spec.SwitchKey) { return 'Approved' }
+    return 'Needed'
+}
+
 function Get-AUPCatalogStatus {
     # One summary row per app. Overdue means an update has been available for at least
     # ReviewEveryDays days (the app's own value, else -ReviewEveryDays).
@@ -1624,6 +1636,7 @@ function Get-AUPCatalogStatus {
             Scan        = $app.Security.Verdict
             Installer   = if ($app.Analysis) { Get-AUPEffectiveInstallerType $app.Analysis } else { '' }
             Confirmed   = [bool]$app.Approvals.SwitchesConfirmed
+            Approval    = Get-AUPApprovalState $app
             Packaged    = $app.State.PackagedVersion
             Format      = $app.State.PackageFormat
             Published   = $app.State.PublishedVersion

@@ -24,7 +24,23 @@ Both scripts are thin wrappers over the modules in `AppUpdatePipeline\Modules`. 
 | `AUP.Analysis` | Analyze stage: installer type, PE and MSI metadata, 7-Zip payloads, silent switches, detection |
 | `AUP.Package` | Package stage: plain msiexec wrappers, PSAppDeployToolkit 4 packages, detection scripts, icons, stage manifests, dry check |
 | `AUP.Test` | Lab-VM install/uninstall tests over WinRM or SSH, and the ConfigMgr client channel for test deployments |
+| `AUP.Gui` | The MahApps.Metro window: catalog grid, details and recipes, settings, audit log, background stage runs |
 | `AUP.Catalog` | The persistent app catalog, settings, audit log, and the catalog-driven stages |
+
+### Window
+
+```powershell
+.\AppUpdatePipeline\Start-AppUpdatePipeline.ps1            # or -DataPath \\server\AUP\Data, -Dark
+```
+
+- **Applications tab:** the catalog grid shows deployed, latest, scan, installer, approval, packaged, published, lab, test and promoted, with problems coloured. The detail pane shows everything known about the selected app, and its recipe (format, switches, uninstall, processes to close) can be edited there.
+- **Buttons:** they run the same stages as the CLI in the background, with live output in the log pane, and can be cancelled. Tick "Run stages on selected apps only" to limit a stage to the selection.
+- **Confirmation:** Lab test, Publish, Test and Promote ask before changing ConfigMgr or lab machines. Approve shows the switches, uninstall and detection being approved.
+- **Settings tab:** every setting, with help text and validation, plus a **Test ConfigMgr connection** button.
+- **Audit log tab:** the latest 1,000 audit entries.
+- **Theme:** light or dark, remembered per user.
+
+The window runs in Windows PowerShell 5.1. Started from PowerShell 7, it restarts itself in `powershell.exe -STA`. It uses the MahApps.Metro, ControlzEx and Xaml.Behaviors DLLs in `AppUpdatePipeline\Lib`.
 
 ### Catalog CLI
 
@@ -104,8 +120,8 @@ PSADT packages need the PSAppDeployToolkit 4 module, which is installed from PSG
 
 ### Tests
 
-The tests use Pester 3.4, which ships with Windows PowerShell 5.1:
+The tests use Pester 3.4, which ships with Windows PowerShell 5.1. Run them in `powershell.exe`, not PowerShell 7:
 
 ```powershell
-Invoke-Pester -Path .\AppUpdatePipeline\Tests
+powershell.exe -NoProfile -Command "Invoke-Pester -Path .\AppUpdatePipeline\Tests"
 ```

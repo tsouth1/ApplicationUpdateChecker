@@ -3,7 +3,9 @@
 Working name for an end-to-end tool built on ApplicationUpdateChecker: **check → download → scan → package → test → publish**, with a WPF GUI.
 "AppUpdatePipeline" is a placeholder name and can be renamed.
 
-> **Phase 4 built (2026-12-04).** Lab-VM pre-test over WinRM or SSH, test-collection install and uninstall test, and promote. Verified over WinRM and on the Pilot collection, both pass and fail. SSH still needs OpenSSH Server on a lab VM. See [Phase 4 notes](#phase-4-notes).
+> **Phase 5 built (2026-12-04).** The MahApps.Metro window over all stages, with background runs, details and recipes, settings and the audit log. See [Phase 5 notes](#phase-5-notes).
+>
+> **Phase 4 built (2026-12-04).** Lab-VM pre-test over WinRM or SSH, test-collection install and uninstall test, and promote. Verified over WinRM, over SSH and on the Pilot collection, both pass and fail. See [Phase 4 notes](#phase-4-notes).
 >
 > **Phase 3 built (2026-12-04).** Publish to ConfigMgr: content copy, application and deployment type, distribution, manual supersedence, and a site check. Verified in CHQ with two apps. See [Phase 3 notes](#phase-3-notes).
 >
@@ -239,8 +241,8 @@ AppUpdatePipeline/
 | 1. Catalog | `catalog.json`, import, state, settings, audit log, CLI | Check and Download from the catalog match the old output | **Done** (136 tests) |
 | 2. Scan, analysis and packaging | Authenticode scan with signer tracking; analysis port **with 7-Zip**; switch database; plain MSI wrappers; **PSADT 4 generation**; detection; stage manifest; icon | Correct staged folders for MSI, NSIS, Inno, plain EXE and SFX samples; PSADT packages pass a local `-DeployMode Silent` dry check | **Built** (250 tests); one check open, see [Phase 2 notes](#phase-2-notes) |
 | 3. ConfigMgr publish | App/DT/detection, content, distribution, manual supersedence; environment settings added to `settings.json` | App created in site CHQ under the name template, content in `\\gw1\Sources\Applications\...`, distributed to Corp DPs | **Built and verified in CHQ** (273 tests), see [Phase 3 notes](#phase-3-notes) |
-| 4. Testing | Test collection plus optional lab-VM pre-test over WinRM or SSH (key-based) | Pass and fail detected correctly for a good and a broken app, over both transports | **Built**; verified for WinRM and the test collection. SSH waits for OpenSSH Server on a VM, see [Phase 4 notes](#phase-4-notes) |
-| 5. GUI | MahApps shell, grid, detail pane, settings, background jobs, roles | Full pipeline usable from the GUI | |
+| 4. Testing | Test collection plus optional lab-VM pre-test over WinRM or SSH (key-based) | Pass and fail detected correctly for a good and a broken app, over both transports | **Done**: verified over WinRM and SSH (CLIENT1, CLIENT2) and on the test collection, see [Phase 4 notes](#phase-4-notes) |
+| 5. GUI | MahApps shell, grid, detail pane, settings, background jobs, roles | Full pipeline usable from the GUI | **Built**, see [Phase 5 notes](#phase-5-notes); roles come with phase 6 |
 | 6. Shared mode and roles | UNC data path, lock file, AD-group roles, per-user secrets | Two users working at once without losing an edit; viewers can't change anything | |
 | 7. CVE lookups | NVD/EPSS/KEV/Shodan, CPE mapping (seeded from app-packager), cache and rate limits | CVE columns for every app that has a CPE | |
 | 8. Reminders | Scheduled task, SMTP relay (Graph mail once Graph is on) | Overdue apps produce one mail per review period; with no relay configured every other stage still runs | Approved (R6), optional |
@@ -334,11 +336,52 @@ Two more were analysed: Notepad++ (NSIS) and 7-Zip's setup EXE.
 - A missing detection script counted as "detected". Detection now needs exit code 0 plus output, as in ConfigMgr.
 - On machines with `NoDefaultCurrentDirectoryInExePath` set (GW1 has it), `cmd.exe` could not find `install.cmd`. Package commands now run as `.\install.cmd`.
 
-**SSH, open:**
-- The transport is built and unit-tested: `ssh.exe`/`scp.exe`, key only, `BatchMode`, no password.
-- A key pair is at `%USERPROFILE%\.ssh\aup_lab_ed25519` on GW1.
-- OpenSSH Server could not be added to CLIENT1. Windows fetches that feature from Windows Update, but CLIENT1's updates are managed by WSUS/ConfigMgr (`0x800f0954`). Changing that policy temporarily was refused by the session's permission rules.
-- **Needed:** OpenSSH Server installed on a lab VM, or approval for the temporary policy change. Then add the public key to `C:\ProgramData\ssh\administrators_authorized_keys` and set `PasswordAuthentication no`.
+**SSH, verified on 2026-12-04 on CLIENT1 and CLIENT2:**
+
+| Check | PuTTY | WinMerge | AUP Broken Test |
+|---|---|---|---|
+| CLIENT1 over SSH | Passed | Passed | Failed (exit 1603) |
+| CLIENT2 over SSH | Passed | Passed | Failed (exit 1603) |
+| CLIENT2 over WinRM | Passed | Passed | Failed (exit 1603) |
+
+The broken test package was built locally for this run only, not in ConfigMgr, and removed afterwards.
+
+**How OpenSSH Server got onto the lab clients:**
+- **Optional feature failed.** The feature could not be added: the clients get updates from WSUS (`CM1:8530`), and they fail the TLS certificate check against Microsoft's Windows Update download host (`dl.delivery.mp.microsoft.com`), so error `0x800f0954` comes back even with the "download from Windows Update" policy. The policy was set only during the attempts and restored.
+- **Installed instead from Microsoft's Win32-OpenSSH MSI,** by your choice: `OpenSSH-Win64-v10.4.0.0.msi` from github.com/PowerShell/Win32-OpenSSH, Authenticode-signed by Microsoft Corporation, SHA256 `788D8643...446AC9`.
+- **Firewall:** the MSI's rule allows only the Private profile, while the clients are on the Domain network, so the rule was switched to Domain.
+- **Login is key-only.** The key is in `C:\ProgramData\ssh\administrators_authorized_keys` (Administrators and SYSTEM only). `sshd_config` sets `PasswordAuthentication no`, `KbdInteractiveAuthentication no` and `ChallengeResponseAuthentication no`. A login without the key gets `Permission denied (publickey)`.
+- **The key pair** is `%USERPROFILE%\.ssh\aup_lab_ed25519` on GW1, without a passphrase. It is a lab key; protect it or replace it with a passphrase key and an ssh-agent outside the lab.
+
+**Production note:** none of this is needed on production clients. WinRM and SSH are used only on lab VMs (`LabVms`) and, for WinRM, optionally on test-collection devices (`UseClientChannel`).
+
+### Phase 5 notes
+
+**Built:**
+- **Launcher:** `Start-AppUpdatePipeline.ps1` always runs in Windows PowerShell 5.1 on STA, and restarts itself there when started from PowerShell 7.
+- **`AUP.Gui`** (`Modules\AUP.Gui`: module plus `MainWindow.xaml`):
+  - **Applications tab:** catalog grid with coloured status columns and an Approval column (Approved, Needed, Not needed); filter; detail pane; recipe editor.
+  - **Settings tab:** every setting with help text and validation, plus Test ConfigMgr connection.
+  - **Audit log tab.**
+  - **Log pane:** live output, with Cancel.
+  - **Theme:** light or dark, remembered per user in HKCU.
+- **How it runs:**
+  - Every button runs `Invoke-AppUpdatePipeline.ps1` in a background runspace with the same stages and parameters as the CLI, so the GUI cannot drift from the tested stages. Output streams to the log pane.
+  - One run at a time, so the catalog has a single writer. Recipe and settings edits are disabled during a run.
+  - Lab test, Publish, Test and Promote ask for confirmation, naming the site, share, DP group, collection or VMs. Approve shows what is being approved. Override asks for a reason, and Supersede asks for the target and whether to uninstall the old version.
+- **Libraries:** `Lib\` holds MahApps.Metro 2.4.10 (net47), ControlzEx 4.4.0 (net462) and Microsoft.Xaml.Behaviors 1.1.39 (net45). Each nuget.org package hash was verified, each DLL is Authenticode-signed (Jan Karger / Microsoft), and there are no other dependencies. Notices and SHA256 values are in THIRD-PARTY-NOTICES.md.
+- The CLI warns when it is not run in Windows PowerShell 5.1.
+
+**Verified:**
+- 325 Pester tests pass in Windows PowerShell 5.1. They cover the action and parameter rules, confirmation texts, the settings form round trip and validation, detail text, and the job runner (output, warnings, errors, throws and cancel). The real XAML is loaded in an STA process and every named control is checked.
+- The window was rendered from the real test catalog: Applications tab in light and dark, and the Settings tab.
+- A real Scan run was driven through the window's own action path, limited to two selected apps. Buttons were disabled during the run, the log streamed, the grid reloaded and the selection was kept.
+
+**Not in phase 5:**
+- **Roles:** viewer, operator and admin rights come with shared mode (phase 6). Until then everyone who can open the window can run every stage, as with the CLI.
+- **Untested manual paths:** the dialogs (file pickers, confirmations) are standard MahApps and WPF dialogs. They were not driven by the automated checks, so they need a manual pass.
+
+**Environment change noticed:** after the Claude Code update, the assistant's shell is PowerShell 7.7. The project still targets Windows PowerShell 5.1. Tests and the window are run with `powershell.exe`, and Pester 3.4 misreports `Should Throw` under PowerShell 7.
 
 ## Risks and open items
 

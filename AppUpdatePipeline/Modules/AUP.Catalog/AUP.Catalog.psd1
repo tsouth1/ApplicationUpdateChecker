@@ -57,6 +57,7 @@
         'Update-AUPAppTest'
         'Invoke-AUPCatalogTest'
         'Invoke-AUPCatalogPromote'
+        'Get-AUPApprovalState'
         'Get-AUPCatalogStatus'
     )
     CmdletsToExport   = @()

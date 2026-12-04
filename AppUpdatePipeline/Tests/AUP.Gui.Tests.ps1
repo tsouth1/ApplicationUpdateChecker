@@ -1,0 +1,168 @@
+# Pester 3.4 tests (the version that ships with Windows PowerShell 5.1)
+# The window itself needs an STA thread and a desktop; these tests cover the logic behind it
+# and load the XAML in a separate STA process.
+$moduleRoot = Join-Path $PSScriptRoot '..\Modules'
+Import-Module (Join-Path $moduleRoot 'AUP.Gui\AUP.Gui.psd1') -Force
+
+Describe 'GUI actions' {
+    It 'knows every button action and rejects others' {
+        (Get-AUPGuiAction 'Pipeline').Stages -join ',' | Should BeExactly 'Check,Download,Scan,Analyze,Package'
+        { Get-AUPGuiAction 'Nope' } | Should Throw 'Unknown GUI action'
+    }
+    It 'runs optional-selection stages on every app unless asked to use the selection' {
+        $all = ConvertTo-AUPGuiParameters -Action Check -SelectedIds @('a', 'b')
+        $all.ContainsKey('AppName') | Should Be $false
+        $some = ConvertTo-AUPGuiParameters -Action Check -SelectedIds @('a', 'b') -SelectedOnly
+        ($some.AppName -join ',') | Should BeExactly 'a,b'
+        { ConvertTo-AUPGuiParameters -Action Check -SelectedOnly } | Should Throw 'no app is selected'
+    }
+    It 'needs exactly one app for single-app actions and at least one for Promote' {
+        { ConvertTo-AUPGuiParameters -Action Approve -SelectedIds @('a', 'b') } | Should Throw 'exactly one'
+        { ConvertTo-AUPGuiParameters -Action Override -SelectedIds @() } | Should Throw 'exactly one'
+        (ConvertTo-AUPGuiParameters -Action Approve -SelectedIds @('a')).AppName | Should BeExactly 'a'
+        { ConvertTo-AUPGuiParameters -Action Promote } | Should Throw 'at least one'
+    }
+    It 'adds Force, extra parameters and the data folder' {
+        $parameters = ConvertTo-AUPGuiParameters -Action Override -SelectedIds @('a') -Force -Extra @{ Reason = 'ok' } -DataPath 'C:\d'
+        $parameters.Force | Should Be $true
+        $parameters.Reason | Should BeExactly 'ok'
+        $parameters.DataPath | Should BeExactly 'C:\d'
+        (ConvertTo-AUPGuiParameters -Action ImportSccm -Force).ContainsKey('Force') | Should Be $false
+        (ConvertTo-AUPGuiParameters -Action ImportSccm).FromSccm | Should Be $true
+    }
+    It 'fills confirmation messages from the settings' {
+        $settings = [pscustomobject]@{ SiteCode = 'PS1'; ContentShare = '\\s\c'; DistributionPointGroup = ''; LabVms = @(@{ Name = 'VM1'; Transport = 'SSH' }) }
+        $text = Format-AUPGuiConfirm -Message (Get-AUPGuiAction Publish).Confirm -Settings $settings
+        $text | Should Match 'site PS1'
+        $text | Should Match '\\\\s\\c'
+        $text | Should Match '\(no DistributionPointGroup set\)'
+        Format-AUPGuiConfirm -Message (Get-AUPGuiAction LabTest).Confirm -Settings $settings | Should Match 'VM1 \[SSH\]'
+        Format-AUPGuiConfirm -Message 'Deploy {Count} apps' -Count 3 | Should BeExactly 'Deploy 3 apps'
+    }
+}
+
+Describe 'Settings form' {
+    $settings = [pscustomobject][ordered]@{
+        DefaultArchitecture = 'x64'; Sources = @('WinGet'); NoIdLookup = $false; ReviewEveryDays = 30
+        SupersedenceMode = 'Manual'; LabVms = @([pscustomobject]@{ Name = 'VM1'; Transport = 'WinRM' }); FutureSetting = 'x'; DataPath = 'C:\d'
+    }
+    $fields = @(Get-AUPSettingsFields -Settings $settings)
+
+    It 'shows every setting except DataPath, with its kind' {
+        ($fields | Where-Object Key -eq 'DataPath') | Should BeNullOrEmpty
+        ($fields | Where-Object Key -eq 'NoIdLookup').Kind | Should BeExactly 'Bool'
+        ($fields | Where-Object Key -eq 'SupersedenceMode').Choices -join ',' | Should BeExactly 'Manual,Automatic'
+        ($fields | Where-Object Key -eq 'FutureSetting').Group | Should BeExactly 'Other'
+        ($fields | Where-Object Key -eq 'Sources').Value | Should BeExactly 'WinGet'
+    }
+    It 'shows a single lab VM as a JSON array' {
+        ($fields | Where-Object Key -eq 'LabVms').Value | Should Match '^\['
+    }
+    It 'reads the form back into settings' {
+        $values = @{ Sources = 'WinGet, GitHub'; NoIdLookup = $true; ReviewEveryDays = ' 14 '; SupersedenceMode = 'Automatic'
+                     LabVms = '[{"Name":"VM2","Transport":"SSH","User":"CORP\\op"}]'; FutureSetting = ' y ' }
+        $result = ConvertFrom-AUPSettingsFields -Settings $settings -Values $values
+        @($result.Errors).Count | Should Be 0
+        ($result.Settings.Sources -join ',') | Should BeExactly 'WinGet,GitHub'
+        $result.Settings.NoIdLookup | Should Be $true
+        $result.Settings.ReviewEveryDays | Should Be 14
+        $result.Settings.SupersedenceMode | Should BeExactly 'Automatic'
+        @($result.Settings.LabVms)[0].Name | Should BeExactly 'VM2'
+        $result.Settings.FutureSetting | Should BeExactly 'y'
+        $settings.SupersedenceMode | Should BeExactly 'Manual'   # the original is not changed
+    }
+    It 'reports values it cannot use' {
+        $result = ConvertFrom-AUPSettingsFields -Settings $settings -Values @{ ReviewEveryDays = 'soon'; SupersedenceMode = 'Sometimes'; LabVms = '[{"Name":"VM","Transport":"Telnet"}]' }
+        @($result.Errors).Count | Should Be 3
+        ($result.Errors -join ' ') | Should Match 'whole number'
+        ($result.Errors -join ' ') | Should Match 'Manual, Automatic'
+        ($result.Errors -join ' ') | Should Match 'WinRM or SSH'
+    }
+}
+
+Describe 'App details' {
+    It 'summarises an app, including a missing approval' {
+        $app = New-AUPAppRecord -Id 'app' -AppName 'App' -Publisher 'Pub'
+        $app.State.LatestVersion = '2.0'; $app.State.LatestSource = 'WinGet'
+        $app.Security.Verdict = 'Pass'
+        $app.Analysis = [pscustomobject]@{
+            File = 'C:\setup.exe'; InstallerType = 'NSIS'; PayloadMode = 'Direct'; ProductCode = ''; ProductName = 'App'; ProductVersion = '2.0'
+            Scope = 'Machine'; InstallArgs = '/S'; UninstallArgs = '/S'; UninstallMethod = 'Arp'; SwitchSource = 'Database'; Packageable = $true
+            Detection = [pscustomobject]@{ Type = 'ArpEntry'; DisplayName = 'App*'; Version = '2.0' }; Notes = ''; ForVersion = '2.0'
+        }
+        $text = Get-AUPAppDetailText -App $app
+        $text | Should Match '2\.0 from WinGet'
+        $text | Should Match 'Install args:\s+/S'
+        $text | Should Match 'NO - review the switches'
+        $text | Should Not Match 'Last errors'
+    }
+}
+
+Describe 'Background jobs' {
+    $script = Join-Path $TestDrive 'job.ps1'
+
+    function Wait-Job([object]$Job) {
+        $lines = @()
+        $deadline = (Get-Date).AddSeconds(60)
+        do { $lines += @(Receive-AUPGuiJob -Job $Job); Start-Sleep -Milliseconds 100 } while (-not $Job.Completed -and (Get-Date) -lt $deadline)
+        $lines += @(Receive-AUPGuiJob -Job $Job)
+        Close-AUPGuiJob $Job
+        return $lines
+    }
+
+    It 'streams log lines, printed output and errors, with parameters' {
+        Set-Content -Path $script -Encoding ASCII -Value @'
+param([string[]]$Stage, [switch]$Force)
+Write-Host "stages $($Stage -join '+') force $Force"
+[pscustomobject]@{ Name = 'row' } | Format-Table | Out-String
+Write-Warning 'careful'
+Write-Error 'something failed'
+'@
+        $job = Start-AUPGuiJob -ScriptPath $script -Parameters @{ Stage = [string[]]@('Check', 'Scan'); Force = $true }
+        $lines = Wait-Job $job
+        ($lines -join "`n") | Should Match 'stages Check\+Scan force True'
+        ($lines -join "`n") | Should Match 'row'
+        ($lines -join "`n") | Should Match 'WARNING: careful'
+        ($lines -join "`n") | Should Match 'ERROR: something failed'
+        $job.Completed | Should Be $true
+        $job.Failed | Should Be $true
+    }
+    It 'reports a script that throws' {
+        Set-Content -Path $script -Encoding ASCII -Value "throw 'Import needs either -CsvPath or -FromSccm'"
+        $job = Start-AUPGuiJob -ScriptPath $script
+        $lines = Wait-Job $job
+        ($lines -join "`n") | Should Match 'Import needs either'
+        $job.Failed | Should Be $true
+    }
+    It 'finishes cleanly when nothing goes wrong' {
+        Set-Content -Path $script -Encoding ASCII -Value "Write-Host 'fine'"
+        $job = Start-AUPGuiJob -ScriptPath $script
+        $lines = Wait-Job $job
+        $job.Failed | Should Be $false
+        $lines | Should Be 'fine'
+    }
+    It 'stops a running script on request' {
+        Set-Content -Path $script -Encoding ASCII -Value "Write-Host 'start'; Start-Sleep -Seconds 60; Write-Host 'never'"
+        $job = Start-AUPGuiJob -ScriptPath $script
+        Start-Sleep -Milliseconds 800
+        Stop-AUPGuiJob $job
+        $lines = Wait-Job $job
+        $job.Stopped | Should Be $true
+        ($lines -join "`n") | Should Not Match 'never'
+    }
+}
+
+Describe 'Main window XAML' {
+    It 'loads in an STA process with every named control and the MahApps theme' {
+        $check = Join-Path $TestDrive 'xaml-check.ps1'
+        Set-Content -Path $check -Encoding ASCII -Value @"
+Import-Module '$((Join-Path $moduleRoot 'AUP.Gui\AUP.Gui.psd1'))' -Force
+Import-AUPGuiLibraries
+`$loaded = New-AUPMainWindow
+`$missing = @(`$loaded.Controls.Keys | Where-Object { -not `$loaded.Controls[`$_] })
+"type=`$(`$loaded.Window.GetType().Name) controls=`$(`$loaded.Controls.Count) missing=`$(`$missing.Count)"
+"@
+        $output = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -STA -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $check 2>&1
+        ($output -join ' ') | Should Match 'type=MetroWindow controls=\d+ missing=0'
+    }
+}
