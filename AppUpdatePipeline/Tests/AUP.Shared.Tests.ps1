@@ -115,6 +115,22 @@ Describe 'No lost edits' {
         $catalog.Apps.Add((New-AUPAppRecord -Id 'b' -AppName 'B'))
         { Save-AUPCatalog $catalog; Save-AUPCatalog $catalog } | Should Not Throw
     }
+    It 'keeps a file''s own permissions when saving (Admin-only settings.json on a share)' {
+        $data = Join-Path $TestDrive 'acl'
+        $settings = Get-AUPSettings -DataPath $data
+        Save-AUPSettings $settings
+        $path = Join-Path $data 'settings.json'
+        # Inheritance off, with explicit rules, as the icacls commands set it
+        $acl = Get-Acl $path
+        $acl.SetAccessRuleProtection($true, $true)
+        Set-Acl -Path $path -AclObject $acl
+        $settings.ReviewEveryDays = 45
+        Save-AUPSettings $settings
+        (Get-Acl $path).AreAccessRulesProtected | Should Be $true
+        (Get-AUPSettings -DataPath $data).ReviewEveryDays | Should Be 45
+        Test-Path "$path.bak" | Should Be $true
+        Test-Path "$path.tmp" | Should Be $false
+    }
     It 'refuses to save the catalog or settings while another user holds the lock' {
         $data = Join-Path $TestDrive 'locked'
         $catalog = Get-AUPCatalog -DataPath $data

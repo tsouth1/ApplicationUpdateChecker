@@ -421,8 +421,24 @@ The broken test package was built locally for this run only, not in ConfigMgr, a
   - In no group, LabAdmin is a Viewer: Scan and Publish are refused, Status runs.
 - **Window as a Viewer** with another user's live lock: every action button except Export and Refresh is disabled, and the status bar shows "In use: CORP\jsmith on ADMINPC7 (Publish, Test)…" and the role.
 
-**Open, needs your decision:**
-- **NTFS enforcement on a real share** is not applied or tested. It needs AD groups (for example `AUP-Admins`, `AUP-Operators`, `AUP-Viewers`), a share for the data folder, and a second test account. `Get-AUPDataFolderAclCommands` prints the commands for review; nothing was run against AD or ACLs.
+**NTFS enforcement verified on 2026-12-04, at your request:**
+- **Setup:**
+  - In `OU=AUP-Test,DC=corp,DC=contoso,DC=com`: groups `AUP-Admins`, `AUP-Operators` and `AUP-Viewers`, and accounts `aup.admin`, `aup.operator` and `aup.viewer`. The passwords are random and used only during the test.
+  - Data folder `C:\AUPData`, shared as `\\GW1\AUPData`. Share permissions: Administrators Full, Admins and Operators Change, Viewers Read.
+  - NTFS set by running `Get-AUPDataFolderAclCommands` output as is, including the ACL backup.
+- **The test:** each account ran the tool and raw file checks in its own logon session, over the UNC path:
+
+| Account | Status | Cve (Operator) | Approve (Admin) | write catalog | write settings | create file | delete settings |
+|---|---|---|---|---|---|---|---|
+| aup.admin | ran | ran | ran | allowed | allowed | allowed | allowed |
+| aup.operator | ran | ran | refused by role | allowed | **denied by NTFS** | allowed | **denied** |
+| aup.viewer | ran | refused by role | refused by role | **denied** | **denied** | **denied** | **denied** |
+
+- **Bug found and fixed:** saves moved a temporary file over the target, so `settings.json` took the folder's inherited permissions after an Admin's first save, and Operators could then change it.
+  - `File.Replace` keeps permissions but needs the right to change permissions, which the role groups do not have, so it failed with "Access denied".
+  - The fix: a file with its own permissions is now rewritten in place, after the full content has been written to a temporary file and the previous version kept as `.bak`. All other files keep the atomic move.
+  - Verified: after two Admin saves, `settings.json` is still Admin-only, and catalog saves by Admins and Operators work. A unit test covers it.
+- **Note:** `settings.json.bak` takes the folder's permissions, which give Operators Modify. It is never read by the tool, so this is harmless, but it can be removed if that matters.
 - **The lock is advisory between instances of this tool.** It keeps runs of the tool from overlapping; NTFS is what stops people outside the tool.
 
 ### Phase 7 notes

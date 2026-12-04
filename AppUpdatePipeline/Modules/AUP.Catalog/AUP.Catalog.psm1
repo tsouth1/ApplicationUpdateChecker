@@ -216,15 +216,34 @@ function Get-AUPDataPath {
 function Write-AUPJsonFile {
     # Writes UTF-8 without BOM through a temporary file, so a failed write never leaves a
     # truncated file. With -Backup the previous file is kept as <name>.bak.
+    # A file with its own permissions (settings.json made Admin-only on a shared folder) is
+    # rewritten in place instead: moving the temporary file over it would give it the folder's
+    # inherited permissions, and File.Replace needs the right to change permissions, which the
+    # role groups do not have. In that case the previous file is always kept as <name>.bak.
     param([string]$Path, [string]$Json, [switch]$Backup)
 
     $folder = Split-Path -Parent $Path
     if (-not (Test-Path $folder)) { New-Item -ItemType Directory -Force -Path $folder | Out-Null }
 
+    $encoding = New-Object Text.UTF8Encoding($false)
     $temp = "$Path.tmp"
-    [IO.File]::WriteAllText($temp, $Json, (New-Object Text.UTF8Encoding($false)))
-    if ($Backup -and (Test-Path $Path)) { Copy-Item -Path $Path -Destination "$Path.bak" -Force }
-    Move-Item -Path $temp -Destination $Path -Force
+    # Writing the whole content once first catches a full disk before the real file is touched
+    [IO.File]::WriteAllText($temp, $Json, $encoding)
+    if (-not (Test-Path -LiteralPath $Path)) {
+        Move-Item -LiteralPath $temp -Destination $Path -Force
+        return
+    }
+
+    $acl = Get-Acl -LiteralPath $Path
+    $ownPermissions = $acl.AreAccessRulesProtected -or @($acl.Access | Where-Object { -not $_.IsInherited }).Count -gt 0
+    if ($Backup -or $ownPermissions) { Copy-Item -LiteralPath $Path -Destination "$Path.bak" -Force }
+    if ($ownPermissions) {
+        [IO.File]::WriteAllText($Path, $Json, $encoding)
+        Remove-Item -LiteralPath $temp -Force
+    }
+    else {
+        Move-Item -LiteralPath $temp -Destination $Path -Force
+    }
 }
 
 #endregion
