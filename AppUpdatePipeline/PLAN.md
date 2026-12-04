@@ -3,6 +3,8 @@
 Working name for an end-to-end tool built on ApplicationUpdateChecker: **check → download → scan → package → test → publish**, with a WPF GUI.
 "AppUpdatePipeline" is a placeholder name and can be renamed.
 
+> **Phase 10 built (2026-12-04).** Drivers hub for Dell, HP and Lenovo: signed vendor catalogs, current pack per model, verified downloads, extraction, ConfigMgr driver packages. Phase 9 (Intune) stays deferred. See [Phase 10 notes](#phase-10-notes).
+>
 > **Phase 8 built (2026-12-04).** Optional reminder mails (overdue and known exploited) through an SMTP relay, once per review period, never blocking other stages; daily scheduled task helper. See [Phase 8 notes](#phase-8-notes).
 >
 > **Phase 7 built (2026-12-04).** CVE lookups (NVD, CVEDB, EPSS, CISA KEV) for the deployed and latest versions, with CPE seed data, a `Cve` stage, and CVE columns in the status and the window. See [Phase 7 notes](#phase-7-notes).
@@ -253,7 +255,7 @@ AppUpdatePipeline/
 | 7. CVE lookups | NVD/EPSS/KEV/Shodan, CPE mapping (seeded from app-packager), cache and rate limits | CVE columns for every app that has a CPE | **Built and verified** live on five apps, see [Phase 7 notes](#phase-7-notes) |
 | 8. Reminders | Scheduled task, SMTP relay (Graph mail once Graph is on) | Overdue apps produce one mail per review period; with no relay configured every other stage still runs | **Built and verified** with a local capture relay, see [Phase 8 notes](#phase-8-notes) |
 | 9. Intune | Certificate Graph sign-in, IntuneWinAppUtil, Win32 publish | Built and tested against a test tenant, disabled by default | Deferred |
-| 10. Drivers hub | Driver-pack version tracking from the Dell (`DriverPackCatalog.cab`), HP (`HPClientDriverPackCatalog.cab`) and **Lenovo** (`catalogv2.xml`) catalog files, scraping as fallback; ConfigMgr driver packages | Current pack per model detected without downloading it; driver package created in a lab site | Approved (R4) |
+| 10. Drivers hub | Driver-pack version tracking from the Dell (`DriverPackCatalog.cab`), HP (`HPClientDriverPackCatalog.cab`) and **Lenovo** (`catalogv2.xml`) catalog files, scraping as fallback; ConfigMgr driver packages | Current pack per model detected without downloading it; driver package created in a lab site | **Built and verified** (standard package `CHQ00026`); driver-catalog import mode not run in the lab, see [Phase 10 notes](#phase-10-notes) |
 | 11. BIOS hubs | Config editors, Apply/Clear/Get scripts with Dell cctk, HPCMSL and Lenovo TBCT v2; secret store; redacted logs | Apply package runs on one model per vendor; no password appears in scripts or logs | Approved (R1–R4) |
 | 12. Hardening | Retries, resume, docs | | |
 
@@ -500,6 +502,41 @@ A cached rerun takes about 0.3 s per app.
 - No mail through a real relay; this needs your relay's name, sender and recipients.
 - The scheduled task was only checked with `-WhatIf`. Registering it needs the service account you choose.
 - Graph `Mail.Send` stays an alternative once Intune and Graph are switched on (phase 9).
+
+### Phase 10 notes
+
+**Built:**
+- **`AUP.Drivers`:**
+  - **Vendor catalogs:** Dell `DriverPackCatalog.cab` and HP `HPClientDriverPackCatalog.cab` (Authenticode-checked for the vendor, expanded with the built-in `expand.exe`), and Lenovo `catalogv2.xml`. They are cached in `Data\Cache\drivers`.
+  - **Pack lookup:** by Dell system ID, HP board ID or Lenovo machine type when known, else by name. For HP and Lenovo, when the requested OS release has no pack, the newest release for that Windows version is used.
+  - **Model store:** `drivers.json`, with the same lock, change check and `.bak` as the catalog.
+  - **Inventory import:** Dell, HP and Lenovo models from ConfigMgr hardware inventory, with device counts. Lenovo's machine type and name and HP's board ID are taken from the right classes.
+  - **Download:** checks the vendor hash and requires the vendor's Authenticode signature.
+  - **Extraction:** with the vendor's extract-only switch into a temp folder, then robocopy to `DriverSourceShare`. Dell's extractor drops to a non-elevated token that cannot write to a share or most folders.
+  - **Publish:** `DriverPackageMode` `DriverPackage` (drivers imported with a "<Make> <Model> <Os>" category) or `Package` (a standard package for DISM in a task sequence), then distribution.
+- **`Invoke-AUPDriverHub.ps1`:** stages Import (`-FromSccm`, or `-Make`/`-Model`/`-SystemId`), Check, Download, Package and Status. Roles: Status for Viewers; Import, Check and Download for Operators; Package for Admins.
+- **Settings:** `DriverOs`, `DriverOsRelease`, `DriverSourceShare`, `DriverPackageShare`, `DriverPackageMode` and `DriverPackageNameTemplate`.
+
+**Verified on 2026-12-04:**
+- **Current pack per model, without downloading the pack:**
+
+| Model | Current pack |
+|---|---|
+| Dell Latitude 5440 | 3M32T A14 |
+| Dell Pro 14 PC14255 | M84GJ A08 |
+| HP EliteBook 840 G10 (board 8B41) | sp160195 |
+| Lenovo ThinkPad T14 Gen 4 (type 21HD) | 24H2 pack of 2025-09 |
+
+  Unknown models come back as NoPack.
+- **Dell Pro 14 in CHQ:**
+  - The pack was downloaded (607 MB, MD5 and Dell signature checked) and extracted to 101 INFs (2.5 GB).
+  - It was published as standard package `CHQ00026` "Drivers - Dell Dell Pro 14 PC14255 - Windows 11 24H2" (version M84GJ), with distribution to Corp DPs started. The model then shows UpToDate.
+- 422 Pester tests pass in Windows PowerShell 5.1, 9 of them for the hub with fixture catalogs.
+
+**Not verified:**
+- **`DriverPackage` mode** (importing drivers into the driver catalog): the first attempt was stopped by Claude Code because GW1 (4 GB RAM) ran low on memory during extraction. Nothing was created in CHQ, and the partial files were removed. At your choice the lab test used `Package` mode. `DriverPackage` mode needs a run on a machine with more memory.
+- **Inventory import:** the lab inventory has only Hyper-V VMs, so it found no models. It was tested with unit tests only.
+- **Page scraping fallback:** not built. The signed vendor catalogs covered every model tried.
 
 ## Risks and open items
 

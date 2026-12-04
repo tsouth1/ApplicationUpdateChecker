@@ -213,6 +213,7 @@ $script:StageRoles = @{
     Status = 'Viewer'; Export = 'Viewer'
     Import = 'Operator'; Check = 'Operator'; Download = 'Operator'; Scan = 'Operator'; Analyze = 'Operator'
     Package = 'Operator'; LabTest = 'Operator'; TestSite = 'Operator'; Test = 'Operator'; Recipe = 'Operator'; Cve = 'Operator'; Remind = 'Operator'
+    DriverStatus = 'Viewer'; DriverImport = 'Operator'; DriverCheck = 'Operator'; DriverDownload = 'Operator'; DriverPackage = 'Admin'
     Override = 'Admin'; Approve = 'Admin'; Publish = 'Admin'; Supersede = 'Admin'; Promote = 'Admin'
     Settings = 'Admin'; BreakLock = 'Admin'
 }

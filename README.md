@@ -25,6 +25,7 @@ Both scripts are thin wrappers over the modules in `AppUpdatePipeline\Modules`. 
 | `AUP.Package` | Package stage: plain msiexec wrappers, PSAppDeployToolkit 4 packages, detection scripts, icons, stage manifests, dry check |
 | `AUP.Test` | Lab-VM install/uninstall tests over WinRM or SSH, and the ConfigMgr client channel for test deployments |
 | `AUP.Vulnerability` | CVE lookups: NVD with local version-range evaluation, CVEDB fallback, EPSS, CISA KEV, CPE seed data, cache |
+| `AUP.Drivers` | Drivers hub: Dell, HP and Lenovo driver pack catalogs, model tracking, verified downloads, extraction, ConfigMgr driver packages |
 | `AUP.Notify` | Optional reminders: overdue and known-exploited digest mail through an SMTP relay, daily scheduled task |
 | `AUP.Shared` | Shared mode: catalog lock with heartbeat, AD-group roles, NTFS ACL commands, per-user DPAPI keys, per-user data folder |
 | `AUP.Gui` | The MahApps.Metro window: catalog grid, details and recipes, settings, audit log, background stage runs |
@@ -148,6 +149,26 @@ Register-AUPReminderTask -DataPath \\server\AUP\Data -Credential (Get-Credential
   - An unreachable relay is a warning, and the apps are not marked, so the next run tries again.
 - **Relay login:** for a relay that needs one, set `SmtpUser`. The password is the running account's `SMTP_PASSWORD` key, stored with `Set-AUPSecret` or under **Your keys**.
 - **Scheduled run:** `Register-AUPReminderTask` registers a daily Windows scheduled task (Check, Cve, Remind) running as a service account. It supports `-WhatIf`.
+
+### Drivers hub (Dell, HP, Lenovo)
+
+```powershell
+# Track the models in ConfigMgr inventory (or add one: -Make Dell -Model 'Latitude 5440')
+.\AppUpdatePipeline\Invoke-AUPDriverHub.ps1 -Stage Import, Check, Status -FromSccm
+# Download and publish the packs of models with a new pack
+.\AppUpdatePipeline\Invoke-AUPDriverHub.ps1 -Stage Download, Package, Status
+```
+
+- **Models:** tracked in `drivers.json` in the data folder, with the same lock, roles and no-lost-edit saves as the catalog.
+- **Check:** finds each model's current driver pack in the vendor catalogs without downloading the pack, for `DriverOs`/`DriverOsRelease`. The catalogs are Dell `DriverPackCatalog.cab` and HP `HPClientDriverPackCatalog.cab` (both must be validly signed by the vendor) and Lenovo `catalogv2.xml`.
+  - Models are matched by Dell system ID, HP board ID or Lenovo machine type when known, else by name.
+  - A model shows **UpdateAvailable** when the newest pack is not the one packaged.
+- **Download:** checks the vendor hash (MD5 for Dell, SHA256 for HP and Lenovo) and requires a valid Authenticode signature from the vendor.
+- **Package:** extracts the pack with the vendor's extract-only switch into a temp folder, then copies it to `DriverSourceShare`. Then, depending on `DriverPackageMode`:
+  - `DriverPackage` imports the drivers, under a "<Make> <Model> <Os>" category, into a new driver package in `DriverPackageShare`.
+  - `Package` creates a standard package for DISM in a task sequence.
+  - Either way it is distributed to `DistributionPointGroup`. Each pack version becomes its own package, so the previous one stays until you retire it.
+- **Roles:** Status is for Viewers; Import, Check and Download for Operators; Package for Admins.
 
 ### Shared mode (several people, one catalog)
 

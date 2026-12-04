@@ -8,6 +8,9 @@
     FunctionsToExport = @(
         # Paths, settings, audit
         'Get-AUPDataPath'
+        'Write-AUPJsonFile'
+        'Get-AUPTextHash'
+        'Format-AUPTime'
         'Get-AUPSettings'
         'Save-AUPSettings'
         'Write-AUPAudit'

@@ -178,6 +178,13 @@ $script:DefaultSettings = [ordered]@{
     TestPhaseTimeoutMinutes = 180         # an install or uninstall phase that takes longer fails
     UseClientChannel       = $true        # read and nudge test devices over WinRM when they answer
     PromotePurpose         = 'Available'  # Available or Required
+    # Drivers hub
+    DriverOs               = 'Windows11'
+    DriverOsRelease        = '24H2'       # blank: the newest release a vendor has a pack for
+    DriverSourceShare      = ''           # UNC for extracted drivers, e.g. \\server\Sources\DriverSources
+    DriverPackageShare     = ''           # UNC for driver package content, e.g. \\server\Sources\DriverPackages
+    DriverPackageMode      = 'DriverPackage'   # DriverPackage (drivers imported) or Package (standard package for DISM)
+    DriverPackageNameTemplate = 'Drivers - {Make} {Model} - {Os} {OsRelease}'
     # Shared mode: roles from AD groups (none set: everyone is Admin), and the lock
     AdminGroups            = @()
     OperatorGroups         = @()
