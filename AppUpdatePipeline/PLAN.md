@@ -3,6 +3,8 @@
 Working name for an end-to-end tool built on ApplicationUpdateChecker: **check → download → scan → package → test → publish**, with a WPF GUI.
 "AppUpdatePipeline" is a placeholder name and can be renamed.
 
+> **Phase 2 built (2026-12-04).** Scan, Analyze, Approve and Package stages, with plain MSI wrappers and PSADT 4 packages. 7-Zip is installed and the self-extractor path is verified. A real PSADT install run waits for your go-ahead. See [Phase 2 notes](#phase-2-notes).
+>
 > **Revision 4 (2026-12-04, plan only).** The ConfigMgr environment values are recorded: content share, DP group, collections, app naming, folder layout and supersedence. Every one of them is a setting, editable in the GUI, so the tool can run in other environments. See [Environment settings](#environment-settings-rev-4). No code has changed.
 >
 > **Revision 3 (2026-12-04, plan only).** Review items R1–R6 are approved. R7 is **not** approved: VirusTotal's API docs bar the free key from business workflows, which was your condition. See [Review outcome](#review-outcome-rev-3). No code has changed.
@@ -150,16 +152,16 @@ Version lookup (8 sources, ID matching) and downloads (winget manifests, hash an
 ```
 AppUpdatePipeline/
   Start-AppUpdatePipeline.ps1        # GUI launcher (STA, WPF + MahApps)
-  Invoke-AppUpdatePipeline.ps1       # CLI: -Stage Import|Check|Download|Export|Status (+ Scan|Analyze|Package|Publish|Test|Promote|Cve later)
+  Invoke-AppUpdatePipeline.ps1       # CLI: -Stage Import|Check|Download|Scan|Override|Analyze|Approve|Package|Export|Status (+ Publish|Test|Promote|Cve later)
   Lib/                               # MahApps.Metro, ControlzEx, Microsoft.Xaml.Behaviors DLLs (MIT, with notices)
   Modules/
     AUP.Core/        logging, version compare, name matching, HTTP helpers                      (done)
     AUP.Catalog/     catalog store, settings, audit log, catalog-driven check and download     (done; + shared-mode locking, roles)
     AUP.Sources/     8 version sources + ID lookup                                             (done)
     AUP.Download/    manifests, hash, web-page check, winget fallback                          (done; + Authenticode, retry, cache)
-    AUP.Security/    Authenticode policy (signer, chain), scan verdicts and overrides
-    AUP.Analysis/    installer type, MSI/PE/NSIS/Inno metadata, 7-Zip extraction, silent switches
-    AUP.Package/     plain MSI wrappers, PSADT 4 package generation, detection, stage manifest, icon
+    AUP.Security/    Authenticode policy (signer, chain), scan verdicts and overrides            (done)
+    AUP.Analysis/    installer type, MSI/PE metadata, 7-Zip extraction, silent switches, detection (done)
+    AUP.Package/     plain MSI wrappers, PSADT 4 package generation, detection, stage manifest, icon (done)
     AUP.ConfigMgr/   connect, inventory, app/DT creation, content, supersedence, deployments, status
     AUP.Test/        test-collection runs, WinRM lab-VM runs, result evaluation
     AUP.Vulnerability/ NVD, EPSS, KEV, Shodan CVEDB, CPE mapping, cache, rate limits
@@ -173,7 +175,7 @@ AppUpdatePipeline/
   Tests/             Pester 3.4-compatible tests
 ```
 
-### Catalog record (as built in phase 1, with planned additions marked)
+### Catalog record (as built in phases 1 and 2, with planned additions marked)
 ```json
 {
   "Id": "7-zip", "AppName": "7-Zip", "Publisher": "Igor Pavlov", "Enabled": true, "ReviewEveryDays": null,
@@ -181,12 +183,18 @@ AppUpdatePipeline/
                  "WinGetId": "", "IdMatch": "", "EvergreenName": "", "EvergreenMatch": "", "ChocolateyId": "", "ChocolateyMatch": "" },
   "ConfigMgr": { "ApplicationName": "7-Zip", "DeployedVersion": "24.08" },
   "State":     { "Status": "UpdateAvailable", "LatestVersion": "26.06", "LatestFirstSeen": "...", "DownloadedVersion": "26.06",
-                 "DownloadedFile": "...", "DownloadHashChecked": true, "PackagedVersion": "", "...": "..." },
-  "Cpe": "cpe:2.3:a:7-zip:7-zip:*:*:*:*:*:*:*:*",                                     // planned: CVE phase
-  "Recipe":    { "Format": "Auto|Plain|PSADT", "InstallArgs": null, "UninstallCommand": null,
-                 "CloseProcesses": [], "Detection": null, "SuccessPaths": [], "TimeoutMin": 30 },  // planned: phase 2
-  "Security":  { "Sha256": "...", "Signature": "Valid", "Signer": "...", "Verdict": "Pass|Review|Blocked", "Override": null }, // planned
-  "Approvals": { "SwitchesConfirmed": false }                                             // planned: phase 2
+                 "DownloadedFile": "...", "DownloadHashChecked": true, "PackagedVersion": "26.06", "PackagePath": "...",
+                 "PackageFormat": "Plain", "LastPackaged": "...", "PackageError": "", "...": "..." },
+  "Recipe":    { "Format": "Auto|Plain|PSADT", "InstallArgs": "", "UninstallArgs": "", "UninstallCommand": "",
+                 "CloseProcesses": [], "SuccessExitCodes": [], "PreInstall": "", "PostInstall": "",
+                 "PreUninstall": "", "PostUninstall": "", "Detection": null },
+  "Security":  { "File": "...", "Sha256": "...", "Signature": "Valid", "Signer": "...", "TrustedSigner": "...",
+                 "Verdict": "Pass|Review|Blocked", "Reason": "...", "Override": null },
+  "Analysis":  { "InstallerType": "MSI", "ProductCode": "{...}", "PayloadMode": "Direct|Extract", "InstallArgs": "",
+                 "UninstallMethod": "MsiProductCode|Arp|Payload|None", "SwitchSource": "WinGetManifest|Database|None",
+                 "Detection": { "Type": "MsiProductCode|ArpEntry|File", "...": "..." }, "...": "..." },
+  "Approvals": { "SwitchesConfirmed": true, "SwitchKey": "...", "ConfirmedBy": "CORP\\op", "ConfirmedAt": "..." },
+  "Cpe": "cpe:2.3:a:7-zip:7-zip:*:*:*:*:*:*:*:*"                                      // planned: CVE phase
 }
 ```
 `Recipe.Format = Auto` means PSADT 4 for EXE installers and for apps with pre/post steps, and plain wrappers for MSI.
@@ -225,8 +233,8 @@ AppUpdatePipeline/
 |---|---|---|---|
 | 0. Refactor | Scripts split into modules, Pester tests | Old command lines produce the same output | **Done** (93 tests) |
 | 1. Catalog | `catalog.json`, import, state, settings, audit log, CLI | Check and Download from the catalog match the old output | **Done** (136 tests) |
-| 2. Scan, analysis and packaging | Authenticode scan with signer tracking; analysis port **with 7-Zip**; switch database; plain MSI wrappers; **PSADT 4 generation**; detection; stage manifest; icon | Correct staged folders for MSI, NSIS, Inno, plain EXE and SFX samples; PSADT packages pass a local `-DeployMode Silent` dry check | Next |
-| 3. ConfigMgr publish | App/DT/detection, content, distribution, manual supersedence; environment settings added to `settings.json` | App created in site CHQ under the name template, content in `\\gw1\Sources\Applications\...`, distributed to Corp DPs | Ready (values in rev 4) |
+| 2. Scan, analysis and packaging | Authenticode scan with signer tracking; analysis port **with 7-Zip**; switch database; plain MSI wrappers; **PSADT 4 generation**; detection; stage manifest; icon | Correct staged folders for MSI, NSIS, Inno, plain EXE and SFX samples; PSADT packages pass a local `-DeployMode Silent` dry check | **Built** (250 tests); one check open, see [Phase 2 notes](#phase-2-notes) |
+| 3. ConfigMgr publish | App/DT/detection, content, distribution, manual supersedence; environment settings added to `settings.json` | App created in site CHQ under the name template, content in `\\gw1\Sources\Applications\...`, distributed to Corp DPs | Next (values in rev 4) |
 | 4. Testing | Test collection plus optional lab-VM pre-test over WinRM or SSH (key-based) | Pass and fail detected correctly for a good and a broken app, over both transports | |
 | 5. GUI | MahApps shell, grid, detail pane, settings, background jobs, roles | Full pipeline usable from the GUI | |
 | 6. Shared mode and roles | UNC data path, lock file, AD-group roles, per-user secrets | Two users working at once without losing an edit; viewers can't change anything | |
@@ -236,6 +244,45 @@ AppUpdatePipeline/
 | 10. Drivers hub | Driver-pack version tracking from the Dell (`DriverPackCatalog.cab`), HP (`HPClientDriverPackCatalog.cab`) and **Lenovo** (`catalogv2.xml`) catalog files, scraping as fallback; ConfigMgr driver packages | Current pack per model detected without downloading it; driver package created in a lab site | Approved (R4) |
 | 11. BIOS hubs | Config editors, Apply/Clear/Get scripts with Dell cctk, HPCMSL and Lenovo TBCT v2; secret store; redacted logs | Apply package runs on one model per vendor; no password appears in scripts or logs | Approved (R1–R4) |
 | 12. Hardening | Retries, resume, docs | | |
+
+### Phase 2 notes
+
+**Built:**
+- `AUP.Security` (Scan), `AUP.Analysis` (Analyze), `AUP.Package` (Package), plus catalog stages and CLI stages `Scan`, `Override`, `Analyze`, `Approve` and `Package`.
+- Recipes are editable with `Set-AUPAppRecipe` and the Export/Import CSV columns `Format`, `InstallArgs`, `UninstallArgs`, `UninstallCommand` and `CloseProcesses`.
+- New settings: `PackageRoot` and `SevenZipPath`.
+
+**Gates:**
+- A Blocked scan stops packaging until `Override` (tied to the file's SHA256).
+- EXE installers need `Approve`. The approval covers the switches, uninstall method and detection, and lapses when any of them change. MSI installers need no approval.
+
+**Verified on real installers:** these were downloaded through the pipeline, scanned, analysed, packaged and dry-checked:
+- 7-Zip MSI (unsigned, so Review)
+- Notepad++ MSI
+- PuTTY MSI
+- WinMerge (Inno Setup, PSADT)
+- VC++ 2015-2022 x64 (WiX Burn, PSADT)
+
+Two more were analysed: Notepad++ (NSIS) and 7-Zip's setup EXE.
+
+**Detection scripts:** the generated scripts were run against this machine's registry, with no installs. They behaved correctly for MSI product code, Add/Remove Programs entry and file detection, including the version threshold.
+
+**Dry check:** the check is static plus a toolkit check. A separate Windows PowerShell process loads the PSADT toolkit bundled in the package and confirms every PSADT command and parameter the script uses exists there. It caught a wrong parameter and an unknown command in tests.
+
+**7-Zip (installed by you, 26.06):**
+- **Self-extractor:** a real 7-Zip self-extractor wrapping the PuTTY MSI was unpacked and analysed (inner MSI and product code found), then packaged. The whole payload went into `Files\`, the wrapper runs the inner MSI, and the dry check passed. Tests now build a real self-extractor whenever 7-Zip is present.
+- **7-Zip's own setup:** it has no installer inside, so it is correctly handled as a custom EXE that needs switches.
+- **MSI icons:** taken from the Icon table, or else from the largest EXE inside the MSI. Notepad++'s MSI names its files by internal ID, so it gets no icon.
+
+**Open, needs your go-ahead (it installs software on this machine):**
+1. **A real install/uninstall run** of one PSADT package (e.g. WinMerge) with `-DeployMode Silent`. The exit criterion said "local dry check"; the toolkit check covers that without installing. A real run belongs with phase 4 (lab VM or test collection) unless you want one here.
+
+**Design choices made in phase 2:**
+- **Add/Remove Programs patterns** keep the architecture and replace versions with `*`: `7-Zip 24.08 (x64)` becomes `7-Zip*(x64)*`. This stops an x64 package's uninstall from also matching the x86 entry, which happened with the VC++ redistributable. A pattern that would match everything (`*`) is refused.
+- **Per-user MSI.** An MSI without `ALLUSERS` gets `ALLUSERS=1` added, because ConfigMgr installs as SYSTEM.
+- **Review verdict.** An unsigned installer (Review) is still packaged, with a warning. Only Blocked stops it.
+- **Path length.** Package folder names are capped at 40 characters of the app name. Windows PowerShell 5.1 cannot create paths over 260 characters, and PSADT nests files 96 characters deep, so a package root that is too long is refused with a clear message.
+- **Not packaged in this version:** MSIX, MSP, ZIP and portable apps are analysed but marked not packageable.
 
 ## Risks and open items
 

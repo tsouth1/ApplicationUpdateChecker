@@ -63,8 +63,9 @@ function ConvertFrom-YamlValue {
 
 function Read-InstallerManifest {
     # Minimal reader for winget installer manifests. Returns the top-level values and one
-    # hashtable per entry under Installers:. Only the scalar keys directly on each installer are
-    # kept; nested blocks such as InstallerSwitches are not needed here and are skipped.
+    # hashtable per entry under Installers:. Scalar keys are kept, plus the scalar keys of the
+    # InstallerSwitches block, as 'InstallerSwitches.Silent' and so on. Other nested blocks and
+    # lists are skipped.
     param([string]$Yaml)
 
     $root = @{}
@@ -72,6 +73,8 @@ function Read-InstallerManifest {
     $inInstallers = $false
     $itemIndent = -1
     $current = $null
+    $rootBlock = ''      # InstallerSwitches block at the top level
+    $itemBlock = ''      # InstallerSwitches block inside an installer
 
     foreach ($line in ($Yaml -split "`r?`n")) {
         if ($line -match '^\s*(#|$)') { continue }
@@ -81,6 +84,7 @@ function Read-InstallerManifest {
         if ($inInstallers -and $line -match '^(\s*)-\s+(\w+):\s*(.*)$' -and ($itemIndent -lt 0 -or $Matches[1].Length -eq $itemIndent)) {
             $itemIndent = $Matches[1].Length
             $current = @{}
+            $itemBlock = ''
             [void]$installers.Add($current)
             if ($Matches[3]) { $current[$Matches[2]] = ConvertFrom-YamlValue $Matches[3] }
             continue
@@ -88,14 +92,26 @@ function Read-InstallerManifest {
 
         if ($indent -eq 0) {
             $inInstallers = $false
+            $rootBlock = ''
             if ($line -match '^Installers:\s*$') { $inInstallers = $true; $itemIndent = -1; continue }
+            if ($line -match '^InstallerSwitches:\s*$') { $rootBlock = 'InstallerSwitches'; continue }
             if ($line -match '^(\w+):\s*(.*)$' -and $Matches[2]) { $root[$Matches[1]] = ConvertFrom-YamlValue $Matches[2] }
             continue
         }
-        if (-not $inInstallers) { continue }
 
-        if ($current -and $indent -eq ($itemIndent + 2) -and $line -match '^\s*(\w+):\s*(.*)$' -and $Matches[2]) {
-            $current[$Matches[1]] = ConvertFrom-YamlValue $Matches[2]
+        if ($rootBlock) {
+            if ($line -match '^\s*(\w+):\s*(.+)$') { $root["$rootBlock.$($Matches[1])"] = ConvertFrom-YamlValue $Matches[2] }
+            continue
+        }
+        if (-not $inInstallers -or -not $current) { continue }
+
+        if ($indent -eq ($itemIndent + 2)) {
+            $itemBlock = ''
+            if ($line -match '^\s*InstallerSwitches:\s*$') { $itemBlock = 'InstallerSwitches'; continue }
+            if ($line -match '^\s*(\w+):\s*(.*)$' -and $Matches[2]) { $current[$Matches[1]] = ConvertFrom-YamlValue $Matches[2] }
+        }
+        elseif ($itemBlock -and $indent -gt ($itemIndent + 2) -and $line -match '^\s*(\w+):\s*(.+)$') {
+            $current["$itemBlock.$($Matches[1])"] = ConvertFrom-YamlValue $Matches[2]
         }
     }
 
@@ -126,6 +142,11 @@ function Select-Installer {
             Url       = $url
             Sha256    = & $value 'InstallerSha256'
             Type      = $type
+            Scope     = $installerScope
+            ProductCode = & $value 'ProductCode'
+            Silent    = & $value 'InstallerSwitches.Silent'
+            SilentWithProgress = & $value 'InstallerSwitches.SilentWithProgress'
+            Custom    = & $value 'InstallerSwitches.Custom'
             ArchRank  = $archRank[$installerArch]
             ScopeRank = if ($installerScope -eq $PreferredScope) { 0 } elseif (-not $installerScope) { 1 } else { 2 }
             LocaleRank = if (-not $locale -or $locale -eq 'en-US') { 0 } elseif ($locale -like 'en*') { 1 } else { 2 }

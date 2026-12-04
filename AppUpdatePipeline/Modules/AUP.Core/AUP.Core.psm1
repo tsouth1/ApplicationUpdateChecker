@@ -105,6 +105,10 @@ function Install-RequiredModule {
     # the calling script can use it. Returns $true when it is loaded.
     param([string]$Name)
 
+    # Already loaded: importing again is not needed, and some modules (PSAppDeployToolkit)
+    # define read-only functions that make a second import fail
+    if (Get-Module -Name $Name) { return $true }
+
     if (-not (Get-Module -ListAvailable -Name $Name)) {
         Write-AUPLog "$Name module not found, installing from PSGallery"
         try {

@@ -39,9 +39,36 @@ Describe 'Read-InstallerManifest' {
         $manifest.Installers.Count | Should Be 3
         $manifest.Installers[1]['InstallerUrl'] | Should BeExactly 'https://example.test/app-x64.msi'
     }
-    It 'skips nested blocks and unquotes values' {
+    It 'keeps InstallerSwitches values under a prefixed key and unquotes values' {
         $manifest.Installers[1].ContainsKey('Silent') | Should Be $false
+        $manifest.Installers[1]['InstallerSwitches.Silent'] | Should BeExactly '/qn'
         $manifest.Installers[2]['InstallerUrl'] | Should BeExactly 'https://example.test/app-x64.exe'
+    }
+    It 'reads top-level InstallerSwitches and skips other nested blocks' {
+        $yaml = @'
+PackageIdentifier: Test.Exe
+InstallerSwitches:
+  Silent: /S
+  Custom: /NoDesktop
+AppsAndFeaturesEntries:
+- DisplayName: Test
+Installers:
+  - Architecture: x64
+    InstallerType: nullsoft
+    InstallerUrl: https://example.test/setup.exe
+    Dependencies:
+      PackageDependencies:
+      - PackageIdentifier: Other.App
+ManifestType: installer
+'@
+        $parsed = Read-InstallerManifest -Yaml $yaml
+        $parsed.Root['InstallerSwitches.Silent'] | Should BeExactly '/S'
+        $parsed.Root['InstallerSwitches.Custom'] | Should BeExactly '/NoDesktop'
+        $parsed.Root['ManifestType'] | Should BeExactly 'installer'
+        $parsed.Installers.Count | Should Be 1
+        $parsed.Installers[0]['InstallerType'] | Should BeExactly 'nullsoft'
+        $parsed.Installers[0].ContainsKey('PackageIdentifier') | Should Be $false
+        $parsed.Installers[0].ContainsKey('Dependencies.PackageIdentifier') | Should Be $false
     }
 }
 
@@ -56,6 +83,11 @@ Describe 'Select-Installer' {
     }
     It 'inherits the top-level installer type' {
         (Select-Installer -Manifest $manifest -Arch 'x64' -PreferredScope 'machine').Type | Should BeExactly 'msi'
+    }
+    It 'returns the silent switches and scope of the chosen installer' {
+        $chosen = Select-Installer -Manifest $manifest -Arch 'x64' -PreferredScope 'machine'
+        $chosen.Silent | Should BeExactly '/qn'
+        $chosen.Scope | Should BeExactly 'machine'
     }
 }
 

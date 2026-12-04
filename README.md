@@ -20,7 +20,10 @@ Both scripts are thin wrappers over the modules in `AppUpdatePipeline\Modules`. 
 | `AUP.Sources` | The 8 version sources, automatic WinGet/Evergreen/Chocolatey ID lookup, per-row check and report |
 | `AUP.Download` | winget manifest parsing and installer selection, downloads with hash and web-page checks, winget download fallback |
 | `AUP.ConfigMgr` | ConfigMgr site connection and the deployed-application list |
-| `AUP.Catalog` | The persistent app catalog, settings, audit log, and catalog-driven check and download |
+| `AUP.Security` | Scan stage: Authenticode signature, signer tracking, Pass/Review/Blocked verdicts |
+| `AUP.Analysis` | Analyze stage: installer type, PE and MSI metadata, 7-Zip payloads, silent switches, detection |
+| `AUP.Package` | Package stage: plain msiexec wrappers, PSAppDeployToolkit 4 packages, detection scripts, icons, stage manifests, dry check |
+| `AUP.Catalog` | The persistent app catalog, settings, audit log, and the catalog-driven stages |
 
 ### Catalog CLI
 
@@ -36,7 +39,25 @@ Both scripts are thin wrappers over the modules in `AppUpdatePipeline\Modules`. 
 .\AppUpdatePipeline\Invoke-AppUpdatePipeline.ps1 -Stage Import -CsvPath .\catalog.csv
 ```
 
-The data folder is `AppUpdatePipeline\Data` (git-ignored), or `-DataPath`, or `$env:AUP_DATA`. It holds `catalog.json` (plus `catalog.json.bak`), `settings.json` (defaults for every parameter, and the ConfigMgr site after the first `-FromSccm`), `audit.jsonl`, `Downloads\` and `Reports\`.
+The data folder is `AppUpdatePipeline\Data` (git-ignored), or `-DataPath`, or `$env:AUP_DATA`. It holds `catalog.json` (plus `catalog.json.bak`), `settings.json` (defaults for every parameter, and the ConfigMgr site after the first `-FromSccm`), `audit.jsonl`, `Downloads\`, `Packages\` and `Reports\`.
+
+### Scan, analyze and package
+
+```powershell
+# Check signatures, work out switches and detection, and build packages for downloaded updates
+.\AppUpdatePipeline\Invoke-AppUpdatePipeline.ps1 -Stage Scan, Analyze, Package, Status
+# EXE installers wait until an operator confirms the analysed switches, uninstall and detection
+.\AppUpdatePipeline\Invoke-AppUpdatePipeline.ps1 -Stage Approve, Package -AppName winmerge
+# Accept an installer the scan blocked (changed signer, bad signature) after checking it
+.\AppUpdatePipeline\Invoke-AppUpdatePipeline.ps1 -Stage Override, Package -AppName 7-zip -Reason 'Unsigned upstream; hash matches the winget manifest'
+```
+
+- **Scan:** a valid signature from the app's trusted signer passes; the first valid signer seen becomes the trusted one. A changed signer or an invalid signature is **Blocked** until overridden. An unsigned installer is marked **Review** and still packaged.
+- **Analyze:** MSI, NSIS, Inno Setup, InstallShield, WiX Burn, Advanced Installer, BitRock, Squirrel, and 7-Zip/WinRAR self-extractors (unpacked with 7-Zip). Switches come from the winget manifest when the download came from it, otherwise from the switch database.
+- **Package:** each package lands in `Packages\<App>_<Version>_<Arch>` with `Files\`, `Detect-Application.ps1`, `stage-manifest.json` and `icon.png`. MSI installers get plain `install.cmd`/`uninstall.cmd` wrappers. EXE installers, and apps with processes to close or extra steps, get a PSAppDeployToolkit 4 package (`Invoke-AppDeployToolkit.exe -DeploymentType Install -DeployMode Silent`). Every package is dry-checked, and PSADT scripts are checked against the toolkit bundled in the package. Nothing is installed.
+- **Recipes:** per-app overrides (`Format` Auto/Plain/PSADT, `InstallArgs`, `UninstallArgs`, `UninstallCommand`, `CloseProcesses`, plus pre/post steps and detection) are set with `Set-AUPAppRecipe`, or through the Export/Import CSV columns.
+
+PSADT packages need the PSAppDeployToolkit 4 module, which is installed from PSGallery when missing. Self-extracting installers need 7-Zip. Third-party notices are in [AppUpdatePipeline/THIRD-PARTY-NOTICES.md](AppUpdatePipeline/THIRD-PARTY-NOTICES.md).
 
 ### Tests
 

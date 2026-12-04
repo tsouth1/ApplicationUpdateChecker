@@ -15,8 +15,50 @@
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Core\AUP.Core.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Sources\AUP.Sources.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Download\AUP.Download.psd1')
+Import-Module (Join-Path $PSScriptRoot '..\AUP.Security\AUP.Security.psd1')
+Import-Module (Join-Path $PSScriptRoot '..\AUP.Analysis\AUP.Analysis.psd1')
+Import-Module (Join-Path $PSScriptRoot '..\AUP.Package\AUP.Package.psd1')
 
 $script:CatalogSchemaVersion = 1
+
+# Per-app packaging overrides. Blank values fall back to the analysis.
+$script:RecipeFields = [ordered]@{
+    Format           = 'Auto'     # Auto (MSI: Plain, else PSADT), Plain or PSADT
+    InstallArgs      = ''
+    UninstallArgs    = ''
+    UninstallCommand = ''
+    CloseProcesses   = @()
+    SuccessExitCodes = @()
+    PreInstall       = ''
+    PostInstall      = ''
+    PreUninstall     = ''
+    PostUninstall    = ''
+    Detection        = $null
+}
+
+# Recipe fields that can be set from CSV columns, in column order
+$script:RecipeCsvFields = @('Format', 'InstallArgs', 'UninstallArgs', 'UninstallCommand', 'CloseProcesses')
+
+$script:SecurityFields = [ordered]@{
+    File             = ''
+    Sha256           = ''
+    Signature        = ''
+    SignatureMessage = ''
+    Signer           = ''
+    Thumbprint       = ''
+    TrustedSigner    = ''
+    Verdict          = ''
+    Reason           = ''
+    LastScanned      = ''
+    Override         = $null
+}
+
+$script:ApprovalFields = [ordered]@{
+    SwitchesConfirmed = $false
+    SwitchKey         = ''
+    ConfirmedBy       = ''
+    ConfirmedAt       = ''
+}
 
 # Per-app fields that select and identify the version source, in input CSV column order
 $script:LookupFields = @('Source', 'SourceId', 'Architecture', 'Type', 'Channel',
@@ -41,6 +83,10 @@ $script:StateFields = [ordered]@{
     LastDownloaded      = ''
     DownloadError       = ''
     PackagedVersion     = ''
+    PackagePath         = ''
+    PackageFormat       = ''
+    LastPackaged        = ''
+    PackageError        = ''
 }
 
 $script:DefaultSettings = [ordered]@{
@@ -52,6 +98,8 @@ $script:DefaultSettings = [ordered]@{
     SkipHashCheck       = $false
     DownloadRoot        = ''
     ReportRoot          = ''
+    PackageRoot         = ''
+    SevenZipPath        = ''
     ReviewEveryDays     = 30
     SiteCode            = ''
     SiteServer          = ''
@@ -133,6 +181,7 @@ function Get-AUPSettings {
     $settings['DataPath'] = $dataPath
     if (-not $settings.DownloadRoot) { $settings.DownloadRoot = Join-Path $dataPath 'Downloads' }
     if (-not $settings.ReportRoot)   { $settings.ReportRoot = Join-Path $dataPath 'Reports' }
+    if (-not $settings.PackageRoot)  { $settings.PackageRoot = Join-Path $dataPath 'Packages' }
     return [pscustomobject]$settings
 }
 
@@ -146,6 +195,7 @@ function Save-AUPSettings {
     foreach ($key in $script:DefaultSettings.Keys) { $out[$key] = $Settings.$key }
     if ($out.DownloadRoot -eq (Join-Path $dataPath 'Downloads')) { $out.DownloadRoot = '' }
     if ($out.ReportRoot -eq (Join-Path $dataPath 'Reports'))     { $out.ReportRoot = '' }
+    if ($out.PackageRoot -eq (Join-Path $dataPath 'Packages'))   { $out.PackageRoot = '' }
     $out.Sources = @($out.Sources)
 
     Write-AUPJsonFile -Path (Join-Path $dataPath 'settings.json') -Json ($out | ConvertTo-Json -Depth 5)
@@ -194,8 +244,15 @@ function New-AUPAppRecord {
 
     $lookup = [ordered]@{}
     foreach ($field in $script:LookupFields) { $lookup[$field] = '' }
-    $state = [ordered]@{}
-    foreach ($key in $script:StateFields.Keys) { $state[$key] = $script:StateFields[$key] }
+    $copy = {
+        param($defaults)
+        $section = [ordered]@{}
+        foreach ($key in $defaults.Keys) {
+            # A new empty array per record; 'if' as an expression would turn @() into $null
+            if ($defaults[$key] -is [array]) { $section[$key] = @() } else { $section[$key] = $defaults[$key] }
+        }
+        [pscustomobject]$section
+    }
 
     [pscustomobject][ordered]@{
         Id              = $Id
@@ -206,7 +263,11 @@ function New-AUPAppRecord {
         ReviewEveryDays = $null
         Lookup          = [pscustomobject]$lookup
         ConfigMgr       = [pscustomobject][ordered]@{ ApplicationName = ''; DeployedVersion = '' }
-        State           = [pscustomobject]$state
+        State           = & $copy $script:StateFields
+        Recipe          = & $copy $script:RecipeFields
+        Security        = & $copy $script:SecurityFields
+        Analysis        = $null
+        Approvals       = & $copy $script:ApprovalFields
     }
 }
 
@@ -219,15 +280,21 @@ function ConvertTo-AUPAppRecord {
     foreach ($name in 'Enabled', 'Added', 'ReviewEveryDays') {
         if ($InputObject.PSObject.Properties[$name]) { $record.$name = $InputObject.$name }
     }
-    foreach ($section in 'Lookup', 'ConfigMgr', 'State') {
+    foreach ($section in 'Lookup', 'ConfigMgr', 'State', 'Recipe', 'Security', 'Approvals') {
+        if (-not $InputObject.PSObject.Properties[$section]) { continue }
         $source = $InputObject.$section
         if (-not $source) { continue }
         foreach ($property in $record.$section.PSObject.Properties) {
             if ($source.PSObject.Properties[$property.Name] -and $null -ne $source.($property.Name)) {
-                $record.$section.($property.Name) = $source.($property.Name)
+                $value = $source.($property.Name)
+                # JSON turns a one-item array into a scalar; keep list fields as arrays
+                if ($property.Value -is [array]) { $value = @($value) }
+                $record.$section.($property.Name) = $value
             }
         }
     }
+    # The analysis is stored as the Analyze stage returned it
+    if ($InputObject.PSObject.Properties['Analysis'] -and $InputObject.Analysis) { $record.Analysis = $InputObject.Analysis }
     return $record
 }
 
@@ -375,6 +442,19 @@ function Import-AUPCatalogRows {
             $text = & $value $field
             if ($text) { $app.Lookup.$field = $text }
         }
+        foreach ($field in $script:RecipeCsvFields) {
+            $text = & $value $field
+            if (-not $text) { continue }
+            switch ($field) {
+                'CloseProcesses' { $app.Recipe.CloseProcesses = @(ConvertTo-AUPStringArray $text) }
+                'Format' {
+                    $canonical = @{ auto = 'Auto'; plain = 'Plain'; psadt = 'PSADT' }[$text.Trim().ToLower()]
+                    if ($canonical) { $app.Recipe.Format = $canonical }
+                    else { Write-AUPLog "$appName`: Format '$text' ignored; use Auto, Plain or PSADT" 'WARN' }
+                }
+                default { $app.Recipe.$field = $text }
+            }
+        }
         $enabled = & $value 'Enabled'
         if ($enabled -match '^(?i)(true|false|yes|no|1|0)$') { $app.Enabled = $enabled -match '^(?i)(true|yes|1)$' }
 
@@ -433,6 +513,38 @@ function Set-AUPCatalogApp {
     return $app
 }
 
+function Set-AUPAppRecipe {
+    # Changes an app's packaging recipe. Only the parameters given are changed; pass '' (or @()
+    # for lists, $null for Detection) to go back to the analysed value. Changing anything that
+    # the switch confirmation covers clears it at the next Analyze or Package.
+    # Call Save-AUPCatalog afterwards.
+    param(
+        [Parameter(Mandatory)]$Catalog,
+        [Parameter(Mandatory)][string]$Id,
+        [ValidateSet('Auto', 'Plain', 'PSADT')][string]$Format,
+        [string]$InstallArgs, [string]$UninstallArgs, [string]$UninstallCommand,
+        [string[]]$CloseProcesses, [int[]]$SuccessExitCodes,
+        [string]$PreInstall, [string]$PostInstall, [string]$PreUninstall, [string]$PostUninstall,
+        $Detection
+    )
+
+    $app = $Catalog.Apps | Where-Object { $_.Id -eq $Id } | Select-Object -First 1
+    if (-not $app) { throw "No app with Id '$Id' in the catalog." }
+
+    $changes = @()
+    foreach ($name in @($PSBoundParameters.Keys | Where-Object { $_ -notin 'Catalog', 'Id' })) {
+        $value = $PSBoundParameters[$name]
+        if ($name -eq 'CloseProcesses') { $value = @(ConvertTo-AUPStringArray $value) }
+        elseif ($name -eq 'SuccessExitCodes') { $value = @($value) }
+        elseif ($name -eq 'Detection' -and $value -is [hashtable]) { $value = [pscustomobject]$value }
+        $app.Recipe.$name = $value
+        $shown = if ($value -is [array]) { $value -join ';' } elseif ($value -is [pscustomobject]) { $value | ConvertTo-Json -Compress } else { $value }
+        $changes += "$name=$shown"
+    }
+    if ($changes) { Write-AUPAudit -DataPath $Catalog.DataPath -Action 'RecipeEdit' -AppId $Id -Detail ($changes -join '; ') }
+    return $app
+}
+
 function Remove-AUPCatalogApp {
     param([Parameter(Mandatory)]$Catalog, [Parameter(Mandatory)][string]$Id)
 
@@ -454,6 +566,9 @@ function Export-AUPCatalogCsv {
             InstalledVersion = $app.ConfigMgr.DeployedVersion
         }
         foreach ($field in $script:LookupFields) { $row[$field] = $app.Lookup.$field }
+        foreach ($field in $script:RecipeCsvFields) {
+            $row[$field] = if ($field -eq 'CloseProcesses') { @($app.Recipe.CloseProcesses) -join ';' } else { $app.Recipe.$field }
+        }
         $row['Enabled'] = $app.Enabled
         [pscustomobject]$row
     }
@@ -663,6 +778,348 @@ function Invoke-AUPCatalogDownload {
 
 #endregion
 
+#region Scan
+
+function Get-AUPDownloadedApps {
+    # Enabled apps (or those matching -AppName) whose downloaded installer is still on disk
+    param([Parameter(Mandatory)]$Catalog, [string[]]$AppName)
+
+    foreach ($app in Get-AUPCatalogApp -Catalog $Catalog -Name $AppName -EnabledOnly) {
+        if ($app.State.DownloadedFile -and (Test-Path -LiteralPath $app.State.DownloadedFile -PathType Leaf)) { $app }
+    }
+}
+
+function Update-AUPAppScanState {
+    # Scans the downloaded installer and stores the result. The first valid signer becomes the
+    # trusted signer; an override also makes its (valid) signer the trusted one.
+    param([Parameter(Mandatory)]$App, [Parameter(Mandatory)][string]$DataPath)
+
+    $security = $App.Security
+    $scan = Invoke-AUPFileScan -Path $App.State.DownloadedFile -TrustedSigner $security.TrustedSigner -Override $security.Override
+
+    $security.File = $scan.File
+    $security.Sha256 = $scan.Sha256
+    $security.Signature = $scan.Signature.Status
+    $security.SignatureMessage = $scan.Signature.StatusMessage
+    $security.Signer = $scan.Signature.Signer
+    $security.Thumbprint = $scan.Signature.Thumbprint
+    $security.Verdict = $scan.Verdict
+    $security.Reason = $scan.Reason
+    $security.LastScanned = Format-AUPTime (Get-AUPUtcNow)
+    if ($scan.Verdict -eq 'Pass' -and $scan.Signature.Status -eq 'Valid' -and $security.TrustedSigner -ne $scan.Signature.Signer) {
+        $security.TrustedSigner = $scan.Signature.Signer
+    }
+
+    $level = if ($scan.Verdict -eq 'Pass') { 'INFO' } else { 'WARN' }
+    Write-AUPLog "  $($App.AppName): $($scan.Verdict) - $($scan.Reason)" $level
+    Write-AUPAudit -DataPath $DataPath -Action 'Scan' -AppId $App.Id -Detail "$($scan.Verdict): $($scan.Reason) ($([IO.Path]::GetFileName($scan.File)), SHA256 $($scan.Sha256))"
+    return $scan
+}
+
+function Invoke-AUPCatalogScan {
+    # Scans the downloaded installer of each enabled app (or those matching -AppName), stores
+    # the verdicts in the catalog and saves it. Returns one row per app.
+    param([Parameter(Mandatory)]$Catalog, [string[]]$AppName)
+
+    $apps = @(Get-AUPDownloadedApps -Catalog $Catalog -AppName $AppName)
+    if ($apps.Count -eq 0) {
+        Write-AUPLog 'Nothing to scan: no downloaded installers. Run the Download stage first.'
+        return
+    }
+    Write-AUPLog "Scanning $($apps.Count) installer(s)"
+    $rows = foreach ($app in $apps) {
+        $scan = Update-AUPAppScanState -App $app -DataPath $Catalog.DataPath
+        [pscustomobject]@{ Id = $app.Id; AppName = $app.AppName; Verdict = $scan.Verdict; Signer = $scan.Signature.Signer; Reason = $scan.Reason }
+    }
+    Save-AUPCatalog $Catalog
+    $summary = (@($rows) | Group-Object Verdict | ForEach-Object { "$($_.Name): $($_.Count)" }) -join ' | '
+    Write-AUPLog "Scan done. $summary"
+    return @($rows)
+}
+
+function Set-AUPScanOverride {
+    # Lets an operator accept the scanned installer: a changed signer, an invalid signature or
+    # an unsigned file. The override applies to this file's SHA256 only. Call Save-AUPCatalog afterwards.
+    param([Parameter(Mandatory)]$Catalog, [Parameter(Mandatory)][string]$Id, [Parameter(Mandatory)][string]$Reason)
+
+    $app = $Catalog.Apps | Where-Object { $_.Id -eq $Id } | Select-Object -First 1
+    if (-not $app) { throw "No app with Id '$Id' in the catalog." }
+    if (-not $app.Security.Sha256) { throw "$($app.AppName) has not been scanned; run the Scan stage first." }
+
+    $security = $app.Security
+    $previous = "$($security.Verdict): $($security.Reason)"
+    $security.Override = [pscustomobject][ordered]@{
+        Sha256 = $security.Sha256
+        By     = "$env:USERDOMAIN\$env:USERNAME"
+        At     = Format-AUPTime (Get-AUPUtcNow)
+        Reason = $Reason
+    }
+    $security.Verdict = 'Pass'
+    $security.Reason = "Override by $($security.Override.By): $Reason"
+    if ($security.Signature -eq 'Valid' -and $security.Signer) { $security.TrustedSigner = $security.Signer }
+
+    Write-AUPAudit -DataPath $Catalog.DataPath -Action 'ScanOverride' -AppId $Id -Detail "Was $previous. Reason: $Reason (SHA256 $($security.Sha256))"
+    return $app
+}
+
+#endregion
+
+#region Analyze and approve
+
+function Get-AUPManifestHint {
+    # The installer entry from the winget manifest the download came from, or $null. Only
+    # downloads made from the manifest (or by winget from the winget source) qualify.
+    param([Parameter(Mandatory)]$App, [string]$Architecture = 'x64', [string]$Scope = 'machine')
+
+    if ($App.State.DownloadMethod -notin 'WinGetManifest', 'winget:winget') { return $null }
+    $row = [pscustomobject]@{
+        DownloadUrl   = $App.State.DownloadUrl
+        SourceId      = $App.Lookup.SourceId
+        WinGetId      = $App.Lookup.WinGetId
+        LatestVersion = $App.State.DownloadedVersion
+    }
+    try {
+        $plan = Resolve-DownloadPlan -Row $row
+        if (-not $plan.ManifestFolder) { return $null }
+        return Get-InstallerFromManifest -Folder $plan.ManifestFolder -Id $plan.Id -Architecture $Architecture -Scope $Scope
+    }
+    catch {
+        Write-AUPLog "  Could not read the winget manifest: $($_.Exception.Message)" 'WARN'
+        return $null
+    }
+}
+
+function Get-AUPAppArchitecture {
+    param([Parameter(Mandatory)]$App, [string]$Default = 'x64')
+    if ($App.Lookup.Architecture) { return [string]$App.Lookup.Architecture }
+    return $Default
+}
+
+function Update-AUPAppAnalysis {
+    # Analyses the downloaded installer and stores the result. A confirmation of the switches
+    # is kept only while the switches, uninstall and detection it covered are unchanged.
+    param([Parameter(Mandatory)]$App, [Parameter(Mandatory)][string]$DataPath, [string]$SevenZipPath,
+          [string]$Architecture = 'x64', [string]$Scope = 'machine')
+
+    $hint = Get-AUPManifestHint -App $App -Architecture (Get-AUPAppArchitecture $App $Architecture) -Scope $Scope
+    $analysis = Get-AUPInstallerAnalysis -Path $App.State.DownloadedFile -AppName $App.AppName -Version $App.State.DownloadedVersion `
+        -SevenZipPath $SevenZipPath -ManifestHint $hint -WorkFolder (Join-Path $DataPath 'Work')
+    $analysis | Add-Member -NotePropertyName ForVersion -NotePropertyValue $App.State.DownloadedVersion
+    $analysis | Add-Member -NotePropertyName LastAnalyzed -NotePropertyValue (Format-AUPTime (Get-AUPUtcNow))
+    $App.Analysis = $analysis
+
+    $spec = Resolve-AUPPackageSpec -Analysis $analysis -Recipe $App.Recipe
+    if ($App.Approvals.SwitchesConfirmed -and $App.Approvals.SwitchKey -ne $spec.SwitchKey) {
+        $App.Approvals.SwitchesConfirmed = $false
+        Write-AUPLog "  $($App.AppName): switches or detection changed since they were confirmed; confirm them again" 'WARN'
+    }
+
+    $type = Get-AUPEffectiveInstallerType $analysis
+    $detail = "$($analysis.InstallerType)" + $(if ($type -ne $analysis.InstallerType) { " -> $type" }) +
+        ", format $($spec.Format), install '$($spec.InstallArgs)' ($($analysis.SwitchSource)), uninstall $($spec.UninstallMethod)"
+    Write-AUPLog "  $($App.AppName): $detail"
+    if ($analysis.Notes) { Write-AUPLog "    $($analysis.Notes)" }
+    Write-AUPAudit -DataPath $DataPath -Action 'Analyze' -AppId $App.Id -Detail $detail
+    return $spec
+}
+
+function Invoke-AUPCatalogAnalyze {
+    # Analyses the downloaded installer of each enabled app (or those matching -AppName),
+    # stores the results and saves the catalog. Returns one row per app.
+    param([Parameter(Mandatory)]$Catalog, [string[]]$AppName, [string]$SevenZipPath,
+          [string]$Architecture = 'x64', [string]$Scope = 'machine')
+
+    $apps = @(Get-AUPDownloadedApps -Catalog $Catalog -AppName $AppName)
+    if ($apps.Count -eq 0) {
+        Write-AUPLog 'Nothing to analyse: no downloaded installers. Run the Download stage first.'
+        return
+    }
+    if (-not (Find-AUP7Zip -PreferredPath $SevenZipPath)) {
+        Write-AUPLog '7-Zip was not found, so self-extracting installers cannot be unpacked. Install 7-Zip or set SevenZipPath in settings.json.' 'WARN'
+    }
+    Write-AUPLog "Analysing $($apps.Count) installer(s)"
+    $rows = foreach ($app in $apps) {
+        try {
+            $spec = Update-AUPAppAnalysis -App $app -DataPath $Catalog.DataPath -SevenZipPath $SevenZipPath -Architecture $Architecture -Scope $Scope
+            [pscustomobject]@{
+                Id = $app.Id; Type = $spec.Type; Format = $spec.Format; InstallArgs = $spec.InstallArgs
+                NeedsConfirmation = $spec.NeedsConfirmation -and -not $app.Approvals.SwitchesConfirmed; Error = ''
+            }
+        }
+        catch {
+            Write-AUPLog "  $($app.AppName): analysis failed: $($_.Exception.Message)" 'WARN'
+            Write-AUPAudit -DataPath $Catalog.DataPath -Action 'Analyze' -AppId $app.Id -Detail "Failed: $($_.Exception.Message)"
+            [pscustomobject]@{ Id = $app.Id; Type = ''; Format = ''; InstallArgs = ''; NeedsConfirmation = $false; Error = $_.Exception.Message }
+        }
+    }
+    Save-AUPCatalog $Catalog
+
+    $pending = @($rows | Where-Object { $_.NeedsConfirmation })
+    if ($pending) {
+        Write-AUPLog "Switches to confirm before packaging: $(($pending | ForEach-Object { $_.Id }) -join ', '). Review them, then run -Stage Approve -AppName <id>."
+    }
+    return @($rows)
+}
+
+function Approve-AUPAppSwitches {
+    # Records that an operator checked the install switches, uninstall method and detection of
+    # an app's current analysis. Needed before an EXE installer is packaged. Call Save-AUPCatalog afterwards.
+    param([Parameter(Mandatory)]$Catalog, [Parameter(Mandatory)][string]$Id)
+
+    $app = $Catalog.Apps | Where-Object { $_.Id -eq $Id } | Select-Object -First 1
+    if (-not $app) { throw "No app with Id '$Id' in the catalog." }
+    if (-not $app.Analysis) { throw "$($app.AppName) has not been analysed; run the Analyze stage first." }
+
+    $spec = Resolve-AUPPackageSpec -Analysis $app.Analysis -Recipe $app.Recipe
+    $problems = @(Test-AUPPackageSpec -Spec $spec -Analysis $app.Analysis)
+    if ($problems) { throw "$($app.AppName) cannot be approved yet: $($problems -join ' ')" }
+
+    $app.Approvals.SwitchesConfirmed = $true
+    $app.Approvals.SwitchKey = $spec.SwitchKey
+    $app.Approvals.ConfirmedBy = "$env:USERDOMAIN\$env:USERNAME"
+    $app.Approvals.ConfirmedAt = Format-AUPTime (Get-AUPUtcNow)
+
+    $detection = $spec.Detection | ConvertTo-Json -Compress -Depth 4
+    Write-AUPAudit -DataPath $Catalog.DataPath -Action 'SwitchesConfirmed' -AppId $Id -Detail (
+        "$($spec.Type) $($app.Analysis.ForVersion): install '$($spec.InstallArgs)', uninstall $($spec.UninstallMethod) '$($spec.UninstallArgs)$($spec.UninstallCommand)', detection $detection")
+    return $spec
+}
+
+#endregion
+
+#region Package
+
+function Get-AUPPackageCandidates {
+    # Apps to package: downloaded, with an update (or named by -AppName), not yet packaged at
+    # the downloaded version (or -Force)
+    param([Parameter(Mandatory)]$Catalog, [string[]]$AppName, [switch]$Force)
+
+    foreach ($app in Get-AUPDownloadedApps -Catalog $Catalog -AppName $AppName) {
+        if (-not $AppName -and $app.State.Status -ne 'UpdateAvailable') { continue }
+        if (-not $Force -and $app.State.PackagedVersion -eq $app.State.DownloadedVersion -and
+            $app.State.PackagePath -and (Test-Path -LiteralPath $app.State.PackagePath)) { continue }
+        $app
+    }
+}
+
+function Invoke-AUPAppPackage {
+    # Packages one app: scans and analyses first when the downloaded file changed, applies
+    # the scan and confirmation gates, builds the package and dry-checks it.
+    # Returns a row with Status Packaged, Skipped or Failed.
+    param([Parameter(Mandatory)]$App, [Parameter(Mandatory)][string]$DataPath, [Parameter(Mandatory)][string]$PackageRoot,
+          [string]$SevenZipPath, [string]$Architecture = 'x64', [string]$Scope = 'machine')
+
+    $row = [pscustomobject][ordered]@{ Id = $App.Id; AppName = $App.AppName; Version = $App.State.DownloadedVersion; Status = ''; Format = ''; Path = ''; Reason = '' }
+    $skip = {
+        param($reason)
+        $row.Status = 'Skipped'; $row.Reason = $reason
+        $App.State.PackageError = $reason
+        Write-AUPLog "  Skipped: $reason" 'WARN'
+        Write-AUPAudit -DataPath $DataPath -Action 'Package' -AppId $App.Id -Detail "Skipped $($row.Version): $reason"
+        $row
+    }
+    Write-AUPLog "$($App.AppName) $($row.Version)"
+
+    $file = $App.State.DownloadedFile
+    if ($App.Security.File -ne $file -or -not $App.Security.Sha256 -or
+        (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $App.Security.Sha256) {
+        [void](Update-AUPAppScanState -App $App -DataPath $DataPath)
+    }
+    if ($App.Security.Verdict -eq 'Blocked') { return (& $skip "Scan verdict Blocked: $($App.Security.Reason). After checking the installer, run -Stage Override -AppName $($App.Id) -Reason '...'.") }
+    if ($App.Security.Verdict -eq 'Review') { Write-AUPLog "  Scan verdict Review: $($App.Security.Reason)" 'WARN' }
+
+    if (-not $App.Analysis -or $App.Analysis.File -ne $file -or $App.Analysis.ForVersion -ne $App.State.DownloadedVersion) {
+        [void](Update-AUPAppAnalysis -App $App -DataPath $DataPath -SevenZipPath $SevenZipPath -Architecture $Architecture -Scope $Scope)
+    }
+    $spec = Resolve-AUPPackageSpec -Analysis $App.Analysis -Recipe $App.Recipe
+    $row.Format = $spec.Format
+    $problems = @(Test-AUPPackageSpec -Spec $spec -Analysis $App.Analysis)
+    if ($problems) { return (& $skip ($problems -join ' ')) }
+    if ($spec.NeedsConfirmation -and -not ($App.Approvals.SwitchesConfirmed -and $App.Approvals.SwitchKey -eq $spec.SwitchKey)) {
+        return (& $skip "Switches not confirmed for this $($spec.Type) installer (install '$($spec.InstallArgs)', uninstall $($spec.UninstallMethod)). Check them, then run -Stage Approve -AppName $($App.Id).")
+    }
+
+    $arch = Get-AUPAppArchitecture $App $Architecture
+    # "7-Zip 24.08 (x64)" is packaged as "7-Zip", in 7-Zip_26.06_x64
+    $name = Get-SearchName $App.AppName
+    if (-not $name) { $name = $App.AppName }
+    # Short folder names keep the PSADT toolkit's nested files under the 260-character limit
+    $folderName = Get-FolderName -Application $(if ($name.Length -gt 40) { $name.Substring(0, 40).Trim() } else { $name }) -Version $row.Version
+    $destination = Join-Path $PackageRoot "${folderName}_$arch"
+    $metadata = @{
+        AppId        = $App.Id
+        ScanVerdict  = $App.Security.Verdict
+        ScanReason   = $App.Security.Reason
+        Signer       = $App.Security.Signer
+        SwitchSource = $App.Analysis.SwitchSource
+        ConfirmedBy  = if ($spec.NeedsConfirmation) { $App.Approvals.ConfirmedBy } else { '' }
+    }
+    try {
+        $package = New-AUPPackage -InstallerPath $file -Analysis $App.Analysis -Spec $spec -Destination $destination `
+            -AppName $name -Publisher $App.Publisher -Version $row.Version -Architecture $arch `
+            -SevenZipPath $SevenZipPath -ManifestData $metadata -Force
+        $issues = @(Test-AUPPackage -Path $package.Path)
+        if ($issues) { throw "Dry check failed: $($issues -join '; ')" }
+    }
+    catch {
+        $row.Status = 'Failed'; $row.Reason = $_.Exception.Message
+        $App.State.PackageError = $row.Reason
+        Write-AUPLog "  Failed: $($row.Reason)" 'WARN'
+        Write-AUPAudit -DataPath $DataPath -Action 'Package' -AppId $App.Id -Detail "Failed $($row.Version): $($row.Reason)"
+        return $row
+    }
+
+    $App.State.PackagedVersion = $row.Version
+    $App.State.PackagePath = $package.Path
+    $App.State.PackageFormat = $package.Format
+    $App.State.LastPackaged = Format-AUPTime (Get-AUPUtcNow)
+    $App.State.PackageError = ''
+    $row.Status = 'Packaged'; $row.Path = $package.Path
+    Write-AUPLog "  $($package.Format) package: $($package.Path)"
+    Write-AUPAudit -DataPath $DataPath -Action 'Package' -AppId $App.Id -Detail "$($package.Format) $($row.Version) at $($package.Path)"
+    return $row
+}
+
+function Invoke-AUPCatalogPackage {
+    # Packages the apps from Get-AUPPackageCandidates into -PackageRoot, saves the catalog and
+    # writes PackageLog_<timestamp>.csv to -ReportDirectory. Returns one row per app.
+    param(
+        [Parameter(Mandatory)]$Catalog,
+        [string[]]$AppName,
+        [Parameter(Mandatory)][string]$PackageRoot,
+        [string]$SevenZipPath,
+        [string]$Architecture = 'x64',
+        [string]$Scope = 'machine',
+        [switch]$Force,
+        [string]$ReportDirectory
+    )
+
+    $apps = @(Get-AUPPackageCandidates -Catalog $Catalog -AppName $AppName -Force:$Force)
+    if ($apps.Count -eq 0) {
+        Write-AUPLog 'Nothing to package. Download updates first, or every download is already packaged (use -Force to rebuild).'
+        return
+    }
+    New-Item -ItemType Directory -Force -Path $PackageRoot | Out-Null
+    Write-AUPLog "Packaging $($apps.Count) application(s) into $PackageRoot"
+
+    $rows = @(foreach ($app in $apps) {
+        Invoke-AUPAppPackage -App $app -DataPath $Catalog.DataPath -PackageRoot $PackageRoot -SevenZipPath $SevenZipPath -Architecture $Architecture -Scope $Scope
+    })
+    Save-AUPCatalog $Catalog
+
+    if ($ReportDirectory) {
+        New-Item -ItemType Directory -Force -Path $ReportDirectory | Out-Null
+        $logPath = Join-Path $ReportDirectory "PackageLog_$(Get-AUPTimestamp).csv"
+        $rows | Export-Csv -Path $logPath -NoTypeInformation
+        Write-AUPLog "Package log: $logPath"
+    }
+    $summary = ($rows | Group-Object Status | ForEach-Object { "$($_.Name): $($_.Count)" }) -join ' | '
+    Write-AUPLog "Package done. $summary"
+    return $rows
+}
+
+#endregion
+
 #region Status
 
 function Get-AUPCatalogStatus {
@@ -687,7 +1144,11 @@ function Get-AUPCatalogStatus {
             Status      = $app.State.Status
             Source      = $app.State.LatestSource
             Downloaded  = $app.State.DownloadedVersion
+            Scan        = $app.Security.Verdict
+            Installer   = if ($app.Analysis) { Get-AUPEffectiveInstallerType $app.Analysis } else { '' }
+            Confirmed   = [bool]$app.Approvals.SwitchesConfirmed
             Packaged    = $app.State.PackagedVersion
+            Format      = $app.State.PackageFormat
             DaysPending = $days
             Overdue     = ($null -ne $days -and $days -ge $limit)
             LastChecked = $app.State.LastChecked

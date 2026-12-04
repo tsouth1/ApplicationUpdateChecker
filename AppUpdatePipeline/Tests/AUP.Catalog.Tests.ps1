@@ -1,8 +1,9 @@
 # Pester 3.4 tests (the version that ships with Windows PowerShell 5.1)
 $moduleRoot = Join-Path $PSScriptRoot '..\Modules'
-foreach ($name in 'AUP.Core', 'AUP.Sources', 'AUP.Download', 'AUP.Catalog') {
+foreach ($name in 'AUP.Core', 'AUP.Sources', 'AUP.Download', 'AUP.Security', 'AUP.Analysis', 'AUP.Package', 'AUP.Catalog') {
     Import-Module (Join-Path $moduleRoot "$name\$name.psd1") -Force
 }
+. (Join-Path $PSScriptRoot 'TestHelpers.ps1')
 
 function New-UtcTime([int]$Year, [int]$Month, [int]$Day) {
     New-Object DateTime($Year, $Month, $Day, 0, 0, 0, [DateTimeKind]::Utc)
@@ -346,5 +347,190 @@ Describe 'Settings' {
         New-Item -ItemType Directory -Force -Path $data | Out-Null
         Set-Content -Path (Join-Path $data 'settings.json') -Value '{ bad'
         { Get-AUPSettings -DataPath $data } | Should Throw 'settings.json is not valid JSON'
+    }
+    It 'puts packages in the data folder unless PackageRoot is set' {
+        $data = Join-Path $TestDrive 'settings4'
+        $settings = Get-AUPSettings -DataPath $data
+        $settings.PackageRoot | Should BeExactly (Join-Path ([IO.Path]::GetFullPath($data)) 'Packages')
+        Save-AUPSettings $settings
+        (Get-Content (Join-Path $data 'settings.json') -Raw | ConvertFrom-Json).PackageRoot | Should BeExactly ''
+    }
+}
+
+function New-DownloadedApp {
+    # A catalog app with an update downloaded to -File
+    param($Catalog, [string]$Id, [string]$AppName, [string]$File, [string]$Version = '2.0')
+    $app = New-AUPAppRecord -Id $Id -AppName $AppName -Publisher 'Test'
+    $app.ConfigMgr.DeployedVersion = '1.0'
+    $app.State.Status = 'UpdateAvailable'
+    $app.State.LatestVersion = $Version
+    $app.State.DownloadedVersion = $Version
+    $app.State.DownloadedFile = $File
+    $Catalog.Apps.Add($app)
+    return $app
+}
+
+# Global: mock bodies run inside the module, where functions of this file are not visible
+function global:New-ScanResult([string]$File, [string]$Status, [string]$Signer, [string]$Sha256 = 'AA', [string]$TrustedSigner, $Override) {
+    $signature = [pscustomobject]@{ Status = $Status; StatusMessage = ''; Signer = $Signer; Thumbprint = 'T' }
+    $verdict = Get-AUPScanVerdict -Signature $signature -Sha256 $Sha256 -TrustedSigner $TrustedSigner -Override $Override
+    [pscustomobject]@{ File = $File; Sha256 = $Sha256; Signature = $signature; Verdict = $verdict.Verdict; Reason = $verdict.Reason }
+}
+
+Describe 'Recipes' {
+    It 'new records have empty recipe, security and approval sections' {
+        $record = New-AUPAppRecord -Id 'a' -AppName 'A'
+        $record.Recipe.Format | Should BeExactly 'Auto'
+        ,$record.Recipe.CloseProcesses | Should BeOfType [array]
+        $record.Security.Verdict | Should BeExactly ''
+        $record.Approvals.SwitchesConfirmed | Should Be $false
+        $record.Analysis | Should BeNullOrEmpty
+    }
+    It 'keeps one-item lists as lists through a save and load' {
+        $catalog = New-TestCatalog
+        $catalog.Apps.Add((New-AUPAppRecord -Id 'a' -AppName 'A'))
+        [void](Set-AUPAppRecipe -Catalog $catalog -Id 'a' -CloseProcesses 'app.exe' -InstallArgs '/S')
+        Save-AUPCatalog $catalog
+        $loaded = (Get-AUPCatalog -DataPath $catalog.DataPath).Apps[0]
+        ,$loaded.Recipe.CloseProcesses | Should BeOfType [array]
+        $loaded.Recipe.CloseProcesses[0] | Should BeExactly 'app.exe'
+        $loaded.Recipe.InstallArgs | Should BeExactly '/S'
+        (Get-AUPAuditLog -DataPath $catalog.DataPath -AppId 'a' -Last 1).Action | Should BeExactly 'RecipeEdit'
+    }
+    It 'imports and exports the recipe columns' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @(
+            New-InputRow @{ AppName = 'A'; Format = 'psadt'; InstallArgs = '/S'; CloseProcesses = 'a.exe;b' }
+        ))
+        $app = $catalog.Apps[0]
+        $app.Recipe.Format | Should BeExactly 'PSADT'
+        ($app.Recipe.CloseProcesses -join ',') | Should BeExactly 'a.exe,b'
+        $path = Join-Path $catalog.DataPath 'export.csv'
+        Export-AUPCatalogCsv -Catalog $catalog -Path $path
+        $row = (Import-Csv $path)[0]
+        $row.Format | Should BeExactly 'PSADT'
+        $row.CloseProcesses | Should BeExactly 'a.exe;b'
+        (Import-AUPCatalogRows -Catalog $catalog -Rows @(Import-Csv $path)).Unchanged | Should Be 1
+    }
+}
+
+Describe 'Invoke-AUPCatalogScan and Set-AUPScanOverride' {
+    Mock -ModuleName AUP.Catalog Write-AUPLog { }
+
+    It 'records the first signer, blocks a new one, and accepts an override' {
+        $catalog = New-TestCatalog
+        $file = Join-Path $TestDrive 'scan-setup.exe'
+        Set-Content -Path $file -Value 'x' -Encoding ASCII
+        $app = New-DownloadedApp -Catalog $catalog -Id 'a' -AppName 'A' -File $file
+
+        Mock -ModuleName AUP.Catalog Invoke-AUPFileScan { New-ScanResult $Path 'Valid' 'Contoso' 'AA' $TrustedSigner $Override }
+        $rows = Invoke-AUPCatalogScan -Catalog $catalog
+        $rows[0].Verdict | Should BeExactly 'Pass'
+        $app.Security.TrustedSigner | Should BeExactly 'Contoso'
+
+        Mock -ModuleName AUP.Catalog Invoke-AUPFileScan { New-ScanResult $Path 'Valid' 'Fabrikam' 'BB' $TrustedSigner $Override }
+        [void](Invoke-AUPCatalogScan -Catalog $catalog)
+        $app.Security.Verdict | Should BeExactly 'Blocked'
+        $app.Security.TrustedSigner | Should BeExactly 'Contoso'
+
+        [void](Set-AUPScanOverride -Catalog $catalog -Id 'a' -Reason 'Vendor changed certificate')
+        $app.Security.Verdict | Should BeExactly 'Pass'
+        $app.Security.TrustedSigner | Should BeExactly 'Fabrikam'
+        $app.Security.Override.Sha256 | Should BeExactly 'BB'
+        (Get-AUPAuditLog -DataPath $catalog.DataPath -AppId 'a' -Last 1).Action | Should BeExactly 'ScanOverride'
+
+        # A rescan of the same file keeps the override
+        [void](Invoke-AUPCatalogScan -Catalog $catalog)
+        $app.Security.Verdict | Should BeExactly 'Pass'
+    }
+    It 'needs a scan before an override' {
+        $catalog = New-TestCatalog
+        $catalog.Apps.Add((New-AUPAppRecord -Id 'b' -AppName 'B'))
+        { Set-AUPScanOverride -Catalog $catalog -Id 'b' -Reason 'x' } | Should Throw 'run the Scan stage first'
+    }
+}
+
+Describe 'Analyze, Approve and Package' {
+    Mock -ModuleName AUP.Catalog Write-AUPLog { }
+    Mock -ModuleName AUP.Catalog Get-AUPManifestHint { $null }
+    Mock -ModuleName AUP.Analysis Find-AUP7Zip { $null }
+
+    It 'packages an MSI without approval, and records it' {
+        $catalog = New-TestCatalog
+        $msi = New-TestMsi -Path (Join-Path $TestDrive 'pkg-app.msi')
+        $app = New-DownloadedApp -Catalog $catalog -Id 'msi-app' -AppName 'Msi App 1.0' -File $msi -Version '1.2.3'
+        $root = Join-Path $TestDrive 'pk1'
+
+        $rows = @(Invoke-AUPCatalogPackage -Catalog $catalog -PackageRoot $root -ReportDirectory (Join-Path $TestDrive 'rep1'))
+        $rows[0].Status | Should BeExactly 'Packaged'
+        $rows[0].Format | Should BeExactly 'Plain'
+        $app.State.PackagedVersion | Should BeExactly '1.2.3'
+        $app.State.PackagePath | Should BeExactly (Join-Path $root 'Msi App_1.2.3_x64')
+        Test-Path (Join-Path $app.State.PackagePath 'install.cmd') | Should Be $true
+        $app.Security.Verdict | Should BeExactly 'Review'   # the test MSI is unsigned
+        $app.Analysis.ProductCode | Should BeExactly '{11111111-2222-3333-4444-555555555555}'
+        @(Get-ChildItem (Join-Path $TestDrive 'rep1') -Filter 'PackageLog_*.csv').Count | Should Be 1
+
+        # Already packaged at this version: nothing to do without -Force
+        @(Get-AUPPackageCandidates -Catalog $catalog).Count | Should Be 0
+        @(Get-AUPPackageCandidates -Catalog $catalog -Force).Count | Should Be 1
+    }
+    It 'holds an EXE until its switches are approved, and again when they change' {
+        Mock -ModuleName AUP.Catalog New-AUPPackage {
+            New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+            [pscustomobject]@{ Path = $Destination; Format = $Spec.Format; ManifestPath = ''; Icon = ''; Commands = $null }
+        }
+        Mock -ModuleName AUP.Catalog Test-AUPPackage { @() }
+        # The fake EXE is not a valid PE file, so a real scan would block it
+        Mock -ModuleName AUP.Catalog Invoke-AUPFileScan { New-ScanResult $Path 'Valid' 'Contoso' (Get-FileHash $Path -Algorithm SHA256).Hash $TrustedSigner $Override }
+
+        $catalog = New-TestCatalog
+        $exe = New-TestInstallerFile -Path (Join-Path $TestDrive 'nsis-app.exe') -Marker 'NullsoftInst'
+        $app = New-DownloadedApp -Catalog $catalog -Id 'exe-app' -AppName 'Exe App' -File $exe
+        $root = Join-Path $TestDrive 'pk2'
+
+        $analysis = @(Invoke-AUPCatalogAnalyze -Catalog $catalog)
+        $analysis[0].Type | Should BeExactly 'NSIS'
+        $analysis[0].NeedsConfirmation | Should Be $true
+
+        $first = @(Invoke-AUPCatalogPackage -Catalog $catalog -PackageRoot $root)
+        $first[0].Status | Should BeExactly 'Skipped'
+        $first[0].Reason | Should Match 'Switches not confirmed'
+
+        $spec = Approve-AUPAppSwitches -Catalog $catalog -Id 'exe-app'
+        $spec.InstallArgs | Should BeExactly '/S'
+        $app.Approvals.ConfirmedBy | Should BeExactly "$env:USERDOMAIN\$env:USERNAME"
+        $second = @(Invoke-AUPCatalogPackage -Catalog $catalog -PackageRoot $root)
+        $second[0].Reason | Should BeNullOrEmpty
+        $second[0].Status | Should BeExactly 'Packaged'
+        $second[0].Format | Should BeExactly 'PSADT'
+
+        # A recipe change after approval needs a new approval
+        [void](Set-AUPAppRecipe -Catalog $catalog -Id 'exe-app' -InstallArgs '/S /NCRC')
+        $third = @(Invoke-AUPCatalogPackage -Catalog $catalog -PackageRoot $root -Force)
+        $third[0].Status | Should BeExactly 'Skipped'
+        [void](Invoke-AUPCatalogAnalyze -Catalog $catalog)
+        $app.Approvals.SwitchesConfirmed | Should Be $false
+    }
+    It 'skips an installer whose scan is blocked' {
+        Mock -ModuleName AUP.Catalog Invoke-AUPFileScan { New-ScanResult $Path 'HashMismatch' 'Contoso' (Get-FileHash $Path -Algorithm SHA256).Hash }
+        $catalog = New-TestCatalog
+        $msi = New-TestMsi -Path (Join-Path $TestDrive 'blocked.msi')
+        $app = New-DownloadedApp -Catalog $catalog -Id 'blocked' -AppName 'Blocked' -File $msi
+        $rows = @(Invoke-AUPCatalogPackage -Catalog $catalog -PackageRoot (Join-Path $TestDrive 'pk3'))
+        $rows[0].Status | Should BeExactly 'Skipped'
+        $rows[0].Reason | Should Match 'Blocked'
+        $app.State.PackagedVersion | Should BeExactly ''
+        $app.State.PackageError | Should Match 'Override'
+    }
+    It 'refuses to approve an app that has not been analysed or cannot be packaged' {
+        $catalog = New-TestCatalog
+        $catalog.Apps.Add((New-AUPAppRecord -Id 'none' -AppName 'None'))
+        { Approve-AUPAppSwitches -Catalog $catalog -Id 'none' } | Should Throw 'Analyze stage first'
+
+        $exe = New-TestInstallerFile -Path (Join-Path $TestDrive 'unknown-app.exe')
+        [void](New-DownloadedApp -Catalog $catalog -Id 'unknown' -AppName 'Unknown App' -File $exe)
+        [void](Invoke-AUPCatalogAnalyze -Catalog $catalog -AppName 'unknown')
+        { Approve-AUPAppSwitches -Catalog $catalog -Id 'unknown' } | Should Throw 'InstallArgs'
     }
 }

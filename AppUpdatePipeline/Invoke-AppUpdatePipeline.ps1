@@ -16,19 +16,37 @@
                 Writes UpdateStatus, UpdatesRequired and UpdateReport files to the report folder.
       Download  Downloads installers for apps with an update that is not downloaded yet.
                 Writes DownloadLog_<timestamp>.csv to the report folder.
+      Scan      Checks the Authenticode signature of each downloaded installer. A changed signer
+                or an invalid signature blocks packaging; an unsigned installer is flagged for
+                review. The first valid signer seen becomes the app's trusted signer.
+      Override  Accepts a blocked or flagged installer after an operator has checked it.
+                Needs -AppName (one app) and -Reason. Applies to that exact file only.
+      Analyze   Works out the installer type, silent switches, uninstall method and detection.
+                Self-extractors are unpacked with 7-Zip.
+      Approve   Confirms the analysed switches, uninstall and detection of an EXE installer.
+                Needs -AppName. EXE installers are packaged only after this; MSI need no approval.
+      Package   Builds a package folder for each downloaded update in the package folder:
+                plain msiexec wrappers for MSI, PSAppDeployToolkit 4 for EXE (or as the app's
+                recipe says), with Files\, Detect-Application.ps1, stage-manifest.json and
+                icon.png, then dry-checks it. Writes PackageLog_<timestamp>.csv.
       Export    Writes the catalog as an editable CSV to -ExportPath, for re-import.
-      Status    Shows one line per app: deployed, latest, downloaded, days pending, overdue.
+      Status    Shows one line per app: deployed, latest, downloaded, scan, packaged, overdue.
 
     Data folder: -DataPath, else $env:AUP_DATA, else AppUpdatePipeline\Data.
     Defaults come from settings.json in the data folder; parameters given here override them.
     -SiteCode and -SiteServer given with -FromSccm are saved to settings.json for later runs.
 
 .PARAMETER Stage
-    One or more of Import, Check, Download, Export, Status.
+    One or more of Import, Check, Download, Scan, Override, Analyze, Approve, Package, Export,
+    Status.
 
 .PARAMETER AppName
-    Limits Check, Download and Status to apps whose Id or name matches (wildcards allowed).
-    With Download, a named app is downloaded even when it is not marked UpdateAvailable.
+    Limits the stages to apps whose Id or name matches (wildcards allowed). With Download and
+    Package, a named app is processed even when it is not marked UpdateAvailable. Override and
+    Approve need it, and it must match exactly one app.
+
+.PARAMETER Reason
+    Why the scan result is overridden; recorded in the catalog and the audit log.
 
 .EXAMPLE
     .\Invoke-AppUpdatePipeline.ps1 -Stage Import -CsvPath .\apps.csv
@@ -42,14 +60,25 @@
 .EXAMPLE
     .\Invoke-AppUpdatePipeline.ps1 -Stage Download -AppName '7-Zip*' -Force
 
+.EXAMPLE
+    .\Invoke-AppUpdatePipeline.ps1 -Stage Scan, Analyze, Package, Status
+    Scans, analyses and packages every downloaded update. EXE installers wait for approval.
+
+.EXAMPLE
+    .\Invoke-AppUpdatePipeline.ps1 -Stage Approve, Package -AppName winmerge
+
+.EXAMPLE
+    .\Invoke-AppUpdatePipeline.ps1 -Stage Override, Package -AppName 7-zip -Reason 'Unsigned upstream; hash matches the winget manifest'
+
 .NOTES
     Requires PowerShell 5.1 or later. Prerequisites are those of Get-AppVersions1.ps1 and
-    Save-AppInstallers.ps1.
+    Save-AppInstallers.ps1. PSADT packages need the PSAppDeployToolkit module (installed from
+    PSGallery when missing). Self-extracting installers need 7-Zip.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Import', 'Check', 'Download', 'Export', 'Status')]
+    [ValidateSet('Import', 'Check', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'Export', 'Status')]
     [string[]]$Stage,
 
     [string]$DataPath,
@@ -74,12 +103,15 @@ param(
     [switch]$Force,
     [switch]$SkipHashCheck,
 
+    # Override
+    [string]$Reason,
+
     # Export
     [string]$ExportPath
 )
 
 $moduleRoot = Join-Path $PSScriptRoot 'Modules'
-foreach ($name in 'AUP.Core', 'AUP.Sources', 'AUP.Download', 'AUP.ConfigMgr', 'AUP.Catalog') {
+foreach ($name in 'AUP.Core', 'AUP.Sources', 'AUP.Download', 'AUP.ConfigMgr', 'AUP.Security', 'AUP.Analysis', 'AUP.Package', 'AUP.Catalog') {
     Import-Module (Join-Path $moduleRoot "$name\$name.psd1") -Force
 }
 
@@ -97,7 +129,23 @@ $effective = @{
     SkipHashCheck = $SkipHashCheck.IsPresent -or [bool]$settings.SkipHashCheck
 }
 
-$order = 'Import', 'Check', 'Download', 'Export', 'Status'
+function Get-SingleApp {
+    # Override and Approve act on one app, named exactly enough to match only it
+    param([string]$StageName)
+    if (-not $AppName) { throw "$StageName needs -AppName for the app to act on." }
+    $matched = @(Get-AUPCatalogApp -Catalog $catalog -Name $AppName)
+    if ($matched.Count -ne 1) { throw "$StageName needs -AppName to match exactly one app; it matches $($matched.Count)." }
+    return $matched[0]
+}
+
+# Check that the single-app stages have what they need before any stage runs
+if ('Override' -in $Stage) {
+    if (-not $Reason) { throw 'Override needs -Reason.' }
+    [void](Get-SingleApp 'Override')
+}
+if ('Approve' -in $Stage) { [void](Get-SingleApp 'Approve') }
+
+$order = 'Import', 'Check', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'Export', 'Status'
 foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
     Write-AUPLog "=== $current ==="
     switch ($current) {
@@ -142,6 +190,30 @@ foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
                 -Architecture $effective.Architecture -Scope $effective.Scope -Force:$Force -SkipHashCheck:$effective.SkipHashCheck `
                 -ReportDirectory $settings.ReportRoot)
         }
+        'Scan' {
+            [void](Invoke-AUPCatalogScan -Catalog $catalog -AppName $AppName)
+        }
+        'Override' {
+            $app = Get-SingleApp 'Override'
+            [void](Set-AUPScanOverride -Catalog $catalog -Id $app.Id -Reason $Reason)
+            Save-AUPCatalog $catalog
+            Write-AUPLog "Scan result for $($app.AppName) overridden: $($app.Security.Reason)"
+        }
+        'Analyze' {
+            [void](Invoke-AUPCatalogAnalyze -Catalog $catalog -AppName $AppName -SevenZipPath $settings.SevenZipPath `
+                -Architecture $effective.Architecture -Scope $effective.Scope)
+        }
+        'Approve' {
+            $app = Get-SingleApp 'Approve'
+            $spec = Approve-AUPAppSwitches -Catalog $catalog -Id $app.Id
+            Save-AUPCatalog $catalog
+            Write-AUPLog "Confirmed for $($app.AppName): $($spec.Type), install '$($spec.InstallArgs)', uninstall $($spec.UninstallMethod) '$($spec.UninstallArgs)$($spec.UninstallCommand)', detection $($spec.Detection | ConvertTo-Json -Compress -Depth 4)"
+        }
+        'Package' {
+            [void](Invoke-AUPCatalogPackage -Catalog $catalog -AppName $AppName -PackageRoot $settings.PackageRoot `
+                -SevenZipPath $settings.SevenZipPath -Architecture $effective.Architecture -Scope $effective.Scope -Force:$Force `
+                -ReportDirectory $settings.ReportRoot)
+        }
         'Export' {
             $path = if ($ExportPath) { $ExportPath } else { Join-Path $settings.ReportRoot "CatalogExport_$(Get-AUPTimestamp).csv" }
             $folder = Split-Path -Parent ([IO.Path]::GetFullPath($path))
@@ -151,7 +223,7 @@ foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
         }
         'Status' {
             Get-AUPCatalogStatus -Catalog $catalog -AppName $AppName -ReviewEveryDays $settings.ReviewEveryDays |
-                Format-Table Id, Deployed, Latest, Status, Source, Downloaded, DaysPending, Overdue -AutoSize |
+                Format-Table Id, Deployed, Latest, Status, Downloaded, Scan, Installer, Confirmed, Packaged, Format, DaysPending, Overdue -AutoSize |
                 Out-String -Width 250
         }
     }
