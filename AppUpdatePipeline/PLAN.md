@@ -1,163 +1,259 @@
 # AppUpdatePipeline – integration plan
 
-Working name for an end-to-end tool built on ApplicationUpdateChecker: **check → download → package → test → publish**, with a WPF GUI.
+Working name for an end-to-end tool built on ApplicationUpdateChecker: **check → download → scan → package → test → publish**, with a WPF GUI.
 "AppUpdatePipeline" is a placeholder name and can be renamed.
 
-## Decisions made (2026-12-04)
+> **Revision 3 (2026-12-04, plan only).** Review items R1–R6 are approved. R7 is **not** approved: VirusTotal's API docs bar the free key from business workflows, which was your condition. See [Review outcome](#review-outcome-rev-3). No code has changed.
+>
+> **Revision 2 (2026-12-04, plan only).** The dependency rules are relaxed: 7-Zip, IntuneWinAppUtil, Microsoft Graph, CVE lookups, VirusTotal, PSADT 4.x, MahApps.Metro, ControlzEx and Xaml.Behaviors are now allowed. PowerShell 7 is allowed if it earns its place. Revision 2 records the review of each one, the review of the mecm-packaging-manager hubs, and the items that still need your approval. No code has been changed for this revision. Phases 0 and 1 were built under revision 1 and are unaffected.
 
-| Topic | Decision |
-|---|---|
-| Testing | Deploy to a ConfigMgr **test collection** and read the deployment status back. Nothing new is installed. |
-| Packaging target | A ConfigMgr Application, with its content on a UNC share and distributed to DPs. No Intune or WSUS. |
-| App catalog | Generic and data-driven: your CSV or ConfigMgr list, plus per-app JSON overrides. No per-app packager scripts. |
-| GUI and repo | Plain WPF (no MahApps) in a new `AppUpdatePipeline/` folder in this repo. The existing scripts keep working. |
+## Decisions
 
-## Dependency budget (hard rule)
+| Topic | Decision | Date |
+|---|---|---|
+| Testing | Deploy to a ConfigMgr **test collection** and read the deployment status back. Optional lab VM pre-test over **WinRM or SSH** (OpenSSH Server approved, R5), chosen per VM; **WinRM is the default**. | rev 1, rev 3 |
+| Packaging target | **ConfigMgr** Application, with content on a UNC share and distributed to DPs. | rev 1 |
+| Intune | **In scope, built later and switched off.** Graph sign-in uses a **certificate**. The code can be built early, but it stays disabled until you are ready for Intune. | rev 2 |
+| App catalog | Generic and data-driven: CSV or ConfigMgr list, plus per-app overrides. No per-app packager scripts. | rev 1 |
+| Package format | **PSADT 4.x by default for EXE installers** and for any app with pre/post steps. **Plain msiexec wrappers for MSI.** Can be changed per app. | rev 2 |
+| VirusTotal | **Not used.** You allowed it only if the free key may be used in an enterprise setting, and VirusTotal's docs say it may not. The Scan stage uses Authenticode only. | rev 3 (rev 2: hash only) |
+| Reminders | SMTP relay **approved and optional**. With no relay configured, reminders are skipped with a log line, and nothing else is affected. | rev 3 |
+| Drivers and BIOS hubs | **In scope** for **Dell, HP and Lenovo** (the whole fleet), with the vendor tools and sites approved (R1–R4). **Lenovo is added to the drivers hub**, which mecm covers only for Dell and HP. | rev 3 |
+| Lab VM transport | **WinRM is the default** for a new lab VM. SSH can be chosen per VM. | rev 3 |
+| WSUS publishing, script signing | **Out of scope** | rev 3 |
+| VirusTotal Premium | **Not expected.** VirusTotal is left out entirely; no placeholder in the Scan stage. | rev 3 |
+| Users | **Shared catalog on a file share.** Roles come from AD security groups, and NTFS permissions enforce them. | rev 2 |
+| GUI | WPF with **MahApps.Metro** (ControlzEx, Xaml.Behaviors), in `AppUpdatePipeline/` in this repo. | rev 2 (was plain WPF) |
+| Runtime | **Windows PowerShell 5.1** stays the runtime. PowerShell 7 is not adopted; see the [assessment](#powershell-7-assessment). | rev 2 |
 
-Allowed, because the current code already uses them:
-- Windows PowerShell 5.1 and the .NET Framework that ships with Windows (WPF, System.Drawing, WindowsInstaller COM, `Get-AuthenticodeSignature`, `Get-FileHash`)
-- Evergreen and Nevergreen modules from PSGallery, winget/App Installer, and the ConfigMgr console module (`ConfigurationManager.psd1`)
-- Data sources: winget CDN and msstore, the raw files and API of GitHub `microsoft/winget-pkgs`, GitHub releases, Scoop buckets, the Chocolatey OData feed, vendor download URLs, and an optional `GITHUB_TOKEN`
+## Dependency budget
 
-New *access*, which comes with the decisions above. These are permissions on infrastructure you already run, not new tools:
-- ConfigMgr RBAC rights to create applications, deployment types and deployments, and to distribute content
-- Write access to a UNC content share
-- A test device collection that holds at least one ConfigMgr client
+### Allowed: already used by the existing code (rev 1)
+- Windows PowerShell 5.1 and the .NET Framework that ships with Windows (WPF, System.Drawing, WindowsInstaller COM, `Get-AuthenticodeSignature`, `Get-FileHash`, runspaces)
+- Evergreen and Nevergreen modules (PSGallery), winget/App Installer, the ConfigMgr console module
+- Version data sources: winget CDN and msstore, GitHub (`microsoft/winget-pkgs`, releases, API with optional `GITHUB_TOKEN`), Scoop buckets, the Chocolatey OData feed, vendor download URLs
+- Access: ConfigMgr RBAC to create apps, deployment types and deployments; write access to the content share; a test collection with at least one client
 
-Not allowed. Each item below is used by one of the other repos and is dropped:
-- MahApps.Metro, ControlzEx and Xaml.Behaviors DLLs (app-packager GUI)
-- 7-Zip CLI (app-packager payload extraction and the Adobe packager)
-- IntuneWinAppUtil, Microsoft Graph and Intune (app-packager)
-- WSUS publishing and signing certificates (app-packager)
-- NVD, EPSS, KEV and Shodan CVE lookups (app-packager VersionMonitor). These services provide vulnerability data, not version data.
-- VirusTotal (mecm-packaging-manager)
-- PHP, Apache, Docker, Composer, ImageMagick, librsvg and SSH/sshpass (mecm-packaging-manager)
-- PSADT
+### Allowed: added in rev 2, and what each one brings with it
+Each was checked against how the two repos use it. "Brings" lists everything else the item needs: tools, sites and accounts.
 
-Pester 3.4 ships with Windows PowerShell 5.1. The tests use it on developer machines only; the tool itself never needs it.
+| Item | Used for | Brings | Additional 3rd-party tools |
+|---|---|---|---|
+| **7-Zip** (`7z.exe`) | Unpacking SFX and nested installer payloads during analysis (app-packager `InstallerAnalysisCommon`), Adobe Reader extraction, and optionally driver packs | 7-Zip installed on the packaging machine (7-zip.org, or packaged by this tool). Path auto-detected the way app-packager does it, from ARP or PATH. | None |
+| **PSADT 4.x** | Package format for EXE installers and complex apps | `PSAppDeployToolkit` module from PSGallery (already a source). `New-ADTTemplate` creates the toolkit folder. Clients need PowerShell 5.1 and .NET Framework 4.7.2 or later, as PSADT 4 requires. | None |
+| **MahApps.Metro** 2.4.10 | GUI theme and controls (light/dark), as app-packager uses it | References only **ControlzEx** and **Microsoft.Xaml.Behaviors**, plus .NET Framework assemblies built into Windows. Checked against the DLLs app-packager ships. All three are MIT-licensed and come from nuget.org or app-packager's `Lib\`. | **None**. The three DLLs need nothing else. |
+| **ControlzEx** 4.4 | Required by MahApps | Microsoft.Xaml.Behaviors and built-in .NET assemblies only | None |
+| **Microsoft.Xaml.Behaviors** 1.1 | Required by MahApps and ControlzEx | Built-in .NET assemblies only | None |
+| **IntuneWinAppUtil** | Building `.intunewin` files (deferred with Intune) | Downloaded from `github.com/microsoft/Microsoft-Win32-Content-Prep-Tool` and kept only if its Microsoft Authenticode signature is valid. This is app-packager's approach. | None |
+| **Microsoft Graph** | Intune Win32 app publishing (deferred) | An Entra **app registration** with application permission `DeviceManagementApps.ReadWrite.All` and admin consent, plus a **certificate** credential. Hosts: `login.microsoftonline.com`, `graph.microsoft.com`, and **Azure Blob Storage (`*.blob.core.windows.net`)**, which Intune uses for the content upload. Sign-in uses a certificate-signed JWT built with .NET's RSA classes, so the Microsoft.Graph PowerShell SDK is **not** needed. | None |
+| **CVE lookups** | Vulnerability status per app: CVEs fixed by the update, CVSS, EPSS, known-exploited flag | Hosts: `services.nvd.nist.gov` (NVD API 2.0; optional free API key, 5 requests per 30 s without a key and 50 with one), `api.first.org` (EPSS), `www.cisa.gov` (KEV JSON feed), `cvedb.shodan.io` (fallback when NVD fails). Each app needs a **CPE** name; app-packager's 317 packager headers carry CPEs we can import as seed data (MIT). | None |
+| ~~**VirusTotal**~~ (withdrawn in rev 3) | Reputation check of each downloaded installer, by SHA-256 hash only | Host `www.virustotal.com/api/v3` and an API key. The free API is not permitted for business workflows, so it was not approved (R7). It would need a Premium license. | None |
 
-## What each repo contributes
+### Review outcome (rev 3)
 
-### ApplicationUpdateChecker (this repo) – the base
-- `Get-AppVersions1.ps1`: input from CSV or ConfigMgr, 8 version sources, `FirstMatch` or `Highest` search mode, automatic WinGet, Evergreen and Chocolatey ID lookup, publisher-based skipping, prerequisite bootstrap, CSV and HTML reports
-- `Save-AppInstallers.ps1`: installer selection from winget manifests (architecture, scope, locale, type ranking), SHA256 verification, detection of HTML pages served in place of a file, and a fallback chain from manifest to direct URL to `winget download`
-- Missing: installer analysis, wrappers, detection rules, ConfigMgr write operations, testing, GUI, persistent state
+| # | Item | Outcome | Condition, and how the plan meets it |
+|---|---|---|---|
+| R1 | Dell Command \| Configure | **Approved** | |
+| R2 | HPCMSL | **Approved** | |
+| R3 | Lenovo Think BIOS Config Tool v2 | **Approved** | |
+| R4 | Vendor driver and BIOS sites, including the catalog files | **Approved** | The vendor catalog files (`DriverPackCatalog.cab`, `HPClientDriverPackCatalog.cab`, `catalogv2.xml`) are the primary source. Page scraping (Dell KB, HP matrix) is a fallback only. |
+| R5 | OpenSSH Server on lab VMs | **Approved** | Each lab VM picks WinRM or SSH. SSH uses the Windows built-in `ssh.exe`/`scp.exe` with **key-based** login, so `sshpass` is never needed. |
+| R6 | SMTP relay | **Approved, optional** | Reminders are a separate module that runs only when a relay is configured. A missing or unreachable relay logs a warning and never fails a check, download, package, test or publish. Graph `Mail.Send` stays an alternative once Intune and Graph are switched on. |
+| R7 | VirusTotal free key | **Not approved** | Your condition was "only if the free key can be used in an enterprise setting". VirusTotal's docs (docs.virustotal.com/reference/public-vs-premium-api, updated 2025-12-23) say: *"The Public API must not be used in commercial products or services."* and *"The Public API must not be used in business workflows that do not contribute new files."* A hash lookup before deployment is such a workflow. The Terms of Service, which bind, were not reviewed; your legal team can confirm. Nothing is built for VirusTotal. |
 
-### app-packager (MIT, code may be ported with attribution)
+### Pending your review (rev 2, all now decided above)
+Each item below was needed by a feature you asked to have reviewed but wasn't on the allowed list. Details are in [Review notes](#review-notes-mecm-packaging-manager-features).
+
+| # | Item | Type | Needed by |
+|---|---|---|---|
+| R1 | **Dell Command \| Configure** (`cctk.exe` and its DLLs) | Vendor tool (Dell) | BIOS hub, Dell |
+| R2 | **HP Client Management Script Library** (HPCMSL: `HP.ClientManagement` and related modules, PSGallery or hp.com) | Vendor tool (HP) | BIOS hub, HP |
+| R3 | **Lenovo Think BIOS Config Tool v2** (`Lenovo.BIOS.Config` module) | Vendor tool (Lenovo) | BIOS hub, Lenovo |
+| R4 | **Vendor driver and BIOS sites:** `ftp.hp.com` (SoftPaq driver-pack matrix and downloads), `www.dell.com/support` (driver-pack KB pages), `downloads.dell.com` and `dl.dell.com` (packs), and for the BIOS tools `dell.com`, `hp.com` and `download.lenovo.com`. Alternatives that hold up better than page scraping: Dell `DriverPackCatalog.cab` (downloads.dell.com/catalog), HP `HPClientDriverPackCatalog.cab` (hpia.hpcloud.hp.com) and Lenovo `catalogv2.xml` (download.lenovo.com). | Website access | Drivers hub, BIOS hub |
+| R5 | **OpenSSH Server on lab VMs** (a Windows optional feature from Microsoft). `sshpass` is *not* needed: it exists only because mecm runs on Linux with password logins. | OS component / service | SSH lab VM |
+| R6 | **SMTP relay** (your mail server), or Graph `Mail.Send` application permission as an alternative | Service / permission | SMTP reminders |
+| R7 | **VirusTotal license**: confirm a free key is acceptable for this use, or obtain Premium | Licensing | VirusTotal |
+
+### Still not allowed or not requested
+- **WSUS publishing** and **code-signing of generated scripts** (app-packager): **out of scope** (confirmed in rev 3).
+- **PHP, Apache, Docker, Composer, ImageMagick, librsvg** (mecm-packaging-manager runtime and icon tools): not needed. Icons use the built-in System.Drawing.
+- **PowerShell 7** as the runtime: see the assessment below.
+
+### PowerShell 7 assessment
+You allowed it on two conditions: it brings considerable benefit, and the repos need it.
+- **Do the repos need it?** No.
+  - app-packager is written for Windows PowerShell 5.1 throughout ("built entirely in PowerShell 5.1"). It mentions `pwsh` only as an app it packages and as a launcher name it recognizes.
+  - mecm-packaging-manager's PowerShell (`deploy.ps1`, BIOS scripts, `Validate-Package.ps1`) runs on 5.1 clients.
+- **Benefits.** `ForEach-Object -Parallel` and faster web cmdlets would speed up checks across hundreds of apps. 5.1 can get the same parallelism from runspace pools, which are built in.
+- **Costs.**
+  - The MahApps, ControlzEx and Behaviors DLLs that app-packager ships are .NET Framework builds and would need to be replaced with .NET builds.
+  - The ConfigMgr console module is built for Windows PowerShell; check PowerShell 7 support against your site version.
+  - PSADT and generated wrappers run under 5.1 on clients regardless.
+- **Conclusion.** Neither condition is met, so PowerShell 7 is not adopted. The code stays 5.1-compatible, so a move to 7 stays possible later.
+
+## Review notes: mecm-packaging-manager features
+
+| Feature | What mecm uses | Allowed items it uses | Items for review | Notes for our design |
+|---|---|---|---|---|
+| **Drivers hub** (Dell, HP; beta) | Scrapes the Dell KB page and the HP SoftPaq matrix HTML for the current pack version without downloading it. `deploy-drivers.ps1` downloads the pack on the admin machine, expands Dell CAB/ZIP (`expand.exe`, `Expand-Archive`), runs HP SoftPaq self-extraction (`/s /e /f`), then `Import-CMDriver`, `New-CMDriverPackage`, `Add-CMDriverToDriverPackage` and `Start-CMContentDistribution`. | 7-Zip (optional extraction), ConfigMgr cmdlets (existing) | **R4** (vendor sites). Lenovo is not covered by mecm. | No vendor tools needed: `expand.exe` is built in and SoftPaqs extract themselves. Recommend the vendor **catalog files** (R4) over page scraping. Lenovo could be added the same way. |
+| **BIOS hubs** (HP, Dell, Lenovo; beta) | Generates versioned config files (HP BCU `.cfg`, Dell `.ini` for `cctk -i`, Lenovo `.ini`), plus Apply, Clear-password and Get-all scripts, packaged with the vendor tool in a ZIP for a task sequence or package. | ConfigMgr (packages or task sequences) | **R1** Dell Command \| Configure, **R2** HPCMSL, **R3** Lenovo TBCT v2, **R4** vendor sites | **Security:** mecm generates BIOS passwords and writes them into scripts and logs. Our version would need a secret store and log redaction. Recommend a separate, later phase. |
+| **Multi-user ACL** | Its own user database (bcrypt passwords), roles admin/operator/viewer, and per-module none/read/write rights, all enforced by the web server | n/a | **None** | Decided: shared catalog on a UNC share. Roles map to **AD security groups**, read with built-in `System.DirectoryServices.AccountManagement`. **NTFS permissions on the share are the real enforcement**; checks in the app are for convenience, since a desktop app cannot stop a user editing JSON they can write. Needs a lock file with owner and expiry for saves, plus per-user secret storage (DPAPI secrets do not work across users). |
+| **SMTP reminders** | A built-in minimal SMTP client (STARTTLS/SSL, AUTH LOGIN) and a cron job that emails the last packager when an app's review period passes | n/a | **R6** SMTP relay, or Graph `Mail.Send` | Windows Task Scheduler (built in) runs a nightly check. Mail goes through `System.Net.Mail.SmtpClient` (built in) to your relay, or Graph `sendMail` once Graph is configured. Exchange Online is retiring SMTP basic auth, so an internal relay or Graph is preferable. |
+| **VirusTotal** | VT API v3: URL check and SHA-256 lookup in the software and driver pipelines; the operator must confirm to continue on a malicious verdict | VirusTotal | **R7: not approved** | Not built. The Scan stage uses Authenticode (valid, signer, chain) with an operator override for unsigned installers. |
+| **SSH lab VM** | Per-user lab VM: SCP the ZIP over, run install, check detection, wait for the operator, run uninstall, check detection is gone, clean up. Uses `sshpass` + OpenSSH from a Linux container. | n/a | **R5** OpenSSH Server on the VMs | **Alternative with nothing to review: PowerShell remoting (WinRM)**, built into Windows, using the same flow and pass criteria (exit 0/3010, detection after install, gone after uninstall). Recommend WinRM, alongside the ConfigMgr test collection as a faster pre-check before ConfigMgr. |
+
+## What each repo contributes (updated)
+
+### ApplicationUpdateChecker (this repo): the base
+Version lookup (8 sources, ID matching) and downloads (winget manifests, hash and web-page checks, winget fallback). Since phases 0 and 1 these are modules, with a persistent catalog and CLI.
+
+### app-packager (MIT; code may be ported with attribution)
 | Feature | Take? | Notes |
 |---|---|---|
-| Installer analysis (`InstallerAnalysisCommon.psm1`): engine detection, MSI properties through COM, PE version and architecture, NSIS and Inno Setup header parsing, per-user vs per-machine | **Yes** | Port without the 7-Zip payload extraction. Installers that are 7z SFX archives get flagged as "manual". |
-| Silent-switch database (`Get-SilentSwitchDatabase`) and predicted switches that you confirm | **Yes** | Predicted values for EXE installers must be confirmed in the GUI before packaging is enabled. This is the same rule app-packager uses. |
-| Wrapper generation (`New-MsiWrapperContent`, `New-ExeWrapperContent`) and the stage manifest (`stage-manifest.json`) | **Yes** | Simplified |
-| Detection rules: MSI ProductCode, ARP registry key and version, file version | **Yes** | `Find-UninstallEntry`, `Get-MsiPropertyMap` |
-| `Connect-CMSite`, share copy with hash verification, `New-CMApplication` plus deployment type plus detection | **Yes** | |
-| Supersedence of the previous version (`Set-CMApplicationSupersedence`) | **Yes** | Simplified. Their implementation is very large. |
-| Authenticode verification of downloads (`Assert-InstallerSignature`) | **Yes** | Uses the built-in `Get-AuthenticodeSignature` |
-| Download retry and cache | **Yes** | |
-| Icon extraction from the MSI or EXE for the ConfigMgr app | Optional | System.Drawing is built in |
-| WPF layout ideas (grid, sidebar, background runspaces) | Ideas | Their main script is about 18k lines; we won't copy it |
-| 317 per-app packager scripts, Intune, WSUS, CVE, MahApps | **No** | Out of scope, or blocked by the dependency rule |
+| Installer analysis: engine detection, MSI properties, PE info, NSIS/Inno headers, per-user vs per-machine | **Yes** | **Now including 7-Zip payload extraction** for SFX and nested installers |
+| Silent-switch database and predicted switches you confirm | **Yes** | EXE predictions must be confirmed before packaging |
+| Wrappers, detection rules, stage manifest | **Yes** | Plain wrappers for MSI. EXE goes to PSADT 4 (new, see below). |
+| `Test-PsadtLayout` (detects PSADT v3/v4 folders) | **Yes** | For vendor apps that already ship as PSADT |
+| ConfigMgr publish: connect, share copy with hash check, app/DT/detection, supersedence | **Yes** | |
+| Authenticode verification, download retry and cache | **Yes** | |
+| CVE module (NVD, EPSS, KEV, Shodan CVEDB) and CPE data from the packager headers | **Yes** | New phase |
+| `Install-IntuneWinAppUtil`, `New-IntuneWinPackage`, Graph Win32 upload | **Yes, deferred** | Sign-in rewritten to use a certificate; app-packager uses a client secret |
+| `Convert-CMApplicationToIntune.ps1` | **Later** | Useful once Intune is switched on |
+| MahApps GUI patterns (theme, dialogs, grid, background jobs) | **Yes** | Patterns and DLLs. Their 18k-line main script is not copied. |
+| Icon extraction | **Yes** | System.Drawing |
+| 317 per-app packager scripts | **No** | Generic data-driven approach (rev 1); only their CPE and ARP headers are reused as data |
+| WSUS publishing, signing | **No** | Not requested |
 
-### mecm-packaging-manager (no license file, so ideas only and the code is rewritten from scratch)
+### mecm-packaging-manager (no license file: ideas only, all code new)
 | Idea | Take? | How it maps here |
 |---|---|---|
-| Per-app "procedure" recipe: install and uninstall steps, `success_paths` and `success_gone_paths`, timeouts | **Yes** | A per-app JSON override file in the catalog |
-| Separate "synced version" (latest downloaded) from "packaged version" (latest built) | **Yes** | Catalog state fields |
-| Pipeline with operator confirmation gates (sync → check → package → test → publish) | **Yes** | Each GUI stage has an Approve step |
-| Pass criteria for install tests: exit 0 or 3010, detection present after install, gone after uninstall | **Yes** | Used to judge the ConfigMgr test-collection results |
-| Review frequency and an "overdue" flag per app | **Yes** | Catalog field, shown in the GUI |
-| Audit log of every action | **Yes** | JSONL file |
-| 512×512 icon normalization | Optional | System.Drawing |
-| Handoff with `deploy.json` and `deploy.ps1` | Partial | We publish directly. The generated deploy script remains available as an export. |
-| Drivers and BIOS hubs, multi-user ACL, SMTP reminders, VirusTotal, SSH lab VM | **No** | Out of scope, or needs new tools |
+| Per-app recipe (install/uninstall steps, success paths, timeouts) | **Yes** | Recipe overrides in the catalog record |
+| Synced vs packaged version | **Yes** | Done in phase 1 (`DownloadedVersion`, `PackagedVersion`) |
+| Operator confirmation gates | **Yes** | Approve steps in the GUI and CLI |
+| Install-test pass criteria | **Yes** | Test collection and WinRM lab VM |
+| Review frequency and overdue flag | **Yes** | Done in phase 1 |
+| Audit log | **Yes** | Done in phase 1 (`audit.jsonl`) |
+| Scan step with an operator override | **Yes** | Authenticode only; VirusTotal not approved (R7) |
+| Roles and per-module rights | **Yes** | AD groups + NTFS on the shared catalog |
+| Renewal reminders | **Yes, optional** (R6) | Scheduled task + SMTP relay; skipped when no relay is set |
+| Lab VM test | **Yes** | WinRM or SSH (key-based, built-in `ssh.exe`), per VM |
+| `deploy.json` / `deploy.ps1` handoff | Partial | We publish directly; the script stays available as an export |
+| Drivers hub | **Yes** (R4) | Vendor catalogs first, page scraping as fallback |
+| BIOS hubs | **Yes** (R1–R4) | With a secret store and log redaction for BIOS passwords |
 
 ## Target architecture
 
 ```
 AppUpdatePipeline/
-  Start-AppUpdatePipeline.ps1        # GUI launcher (STA, WPF)
-  Invoke-AppUpdatePipeline.ps1       # headless CLI: -Stage Import|Check|Download|Export|Status (Package|Test|Publish later)
+  Start-AppUpdatePipeline.ps1        # GUI launcher (STA, WPF + MahApps)
+  Invoke-AppUpdatePipeline.ps1       # CLI: -Stage Import|Check|Download|Export|Status (+ Scan|Analyze|Package|Publish|Test|Promote|Cve later)
+  Lib/                               # MahApps.Metro, ControlzEx, Microsoft.Xaml.Behaviors DLLs (MIT, with notices)
   Modules/
-    AUP.Core/        logging, version compare, name matching, HTTP helpers
-    AUP.Catalog/     catalog store, settings, audit log, catalog-driven check and download
-    AUP.Sources/     8 source providers + ID lookup (from Get-AppVersions1.ps1)
-    AUP.Download/    manifest selection, hash, signature, retry, winget fallback (from Save-AppInstallers.ps1)
-    AUP.Analysis/    installer type, MSI/PE/NSIS/Inno metadata, silent switches (port from app-packager)
-    AUP.Package/     wrappers, detection, stage manifest, icon
-    AUP.ConfigMgr/   connect, read inventory, create app/DT, content copy+distribute, supersedence, deployments, status
-    AUP.Test/        test-collection install/uninstall runs and result evaluation
+    AUP.Core/        logging, version compare, name matching, HTTP helpers                      (done)
+    AUP.Catalog/     catalog store, settings, audit log, catalog-driven check and download     (done; + shared-mode locking, roles)
+    AUP.Sources/     8 version sources + ID lookup                                             (done)
+    AUP.Download/    manifests, hash, web-page check, winget fallback                          (done; + Authenticode, retry, cache)
+    AUP.Security/    Authenticode policy (signer, chain), scan verdicts and overrides
+    AUP.Analysis/    installer type, MSI/PE/NSIS/Inno metadata, 7-Zip extraction, silent switches
+    AUP.Package/     plain MSI wrappers, PSADT 4 package generation, detection, stage manifest, icon
+    AUP.ConfigMgr/   connect, inventory, app/DT creation, content, supersedence, deployments, status
+    AUP.Test/        test-collection runs, WinRM lab-VM runs, result evaluation
+    AUP.Vulnerability/ NVD, EPSS, KEV, Shodan CVEDB, CPE mapping, cache, rate limits
+    AUP.Intune/      certificate Graph sign-in, IntuneWinAppUtil, Win32 app publish            (deferred, disabled)
+    AUP.Notify/      reminder rules, SMTP relay (optional; never blocks other stages)
+    AUP.Drivers/     Dell/HP/Lenovo driver-pack catalogs, ConfigMgr driver packages
+    AUP.Bios/        HP (HPCMSL), Dell (cctk), Lenovo (TBCT v2) config and Apply packages, secret store
   Gui/
-    MainWindow.xaml  + view code (runspace-based background jobs)
-  Data/              catalog.json (+ .bak), settings.json, audit.jsonl, Downloads/, Reports/  (gitignored)
-  Tests/             Pester 3.4-compatible unit tests
+    MainWindow.xaml + views (runspace-based background jobs)
+  Data/              catalog.json (+ .bak), settings.json, audit.jsonl, Downloads/, Reports/   (local, or a UNC share in shared mode)
+  Tests/             Pester 3.4-compatible tests
 ```
 
-The existing `Get-AppVersions1.ps1` and `Save-AppInstallers.ps1` become thin wrappers over `AUP.Sources` and `AUP.Download`, so the current command-line workflow keeps working.
-
-### Catalog record (one per app)
+### Catalog record (as built in phase 1, with planned additions marked)
 ```json
 {
-  "Id": "7zip-x64",
-  "AppName": "7-Zip", "Publisher": "Igor Pavlov",
-  "Sources": [{"Source": "WinGet", "SourceId": "7zip.7zip"}, {"Source": "Evergreen", "SourceId": "7zip"}],
-  "Architecture": "x64", "InstallerTypePreference": ["msi", "exe"],
-  "ConfigMgr": {"ApplicationName": "7-Zip", "DeployedVersion": "24.08"},
-  "Recipe": {"InstallArgs": null, "UninstallCommand": null, "Detection": null, "SuccessPaths": [], "TimeoutMin": 30},
-  "State": {"LatestVersion": "26.02", "DownloadedVersion": "26.02", "PackagedVersion": "24.08",
-            "TestResult": null, "LastChecked": "...", "ReviewEveryDays": 30},
-  "Approvals": {"SwitchesConfirmed": false}
+  "Id": "7-zip", "AppName": "7-Zip", "Publisher": "Igor Pavlov", "Enabled": true, "ReviewEveryDays": null,
+  "Lookup":    { "Source": "", "SourceId": "7zip.7zip", "Architecture": "", "Type": "", "Channel": "",
+                 "WinGetId": "", "IdMatch": "", "EvergreenName": "", "EvergreenMatch": "", "ChocolateyId": "", "ChocolateyMatch": "" },
+  "ConfigMgr": { "ApplicationName": "7-Zip", "DeployedVersion": "24.08" },
+  "State":     { "Status": "UpdateAvailable", "LatestVersion": "26.06", "LatestFirstSeen": "...", "DownloadedVersion": "26.06",
+                 "DownloadedFile": "...", "DownloadHashChecked": true, "PackagedVersion": "", "...": "..." },
+  "Cpe": "cpe:2.3:a:7-zip:7-zip:*:*:*:*:*:*:*:*",                                     // planned: CVE phase
+  "Recipe":    { "Format": "Auto|Plain|PSADT", "InstallArgs": null, "UninstallCommand": null,
+                 "CloseProcesses": [], "Detection": null, "SuccessPaths": [], "TimeoutMin": 30 },  // planned: phase 2
+  "Security":  { "Sha256": "...", "Signature": "Valid", "Signer": "...", "Verdict": "Pass|Review|Blocked", "Override": null }, // planned
+  "Approvals": { "SwitchesConfirmed": false }                                             // planned: phase 2
 }
 ```
-A null `Recipe` field means "use the analysis result". A non-null value overrides it.
+`Recipe.Format = Auto` means PSADT 4 for EXE installers and for apps with pre/post steps, and plain wrappers for MSI.
 
 ## Pipeline stages
 
-1. **Check** (existing logic): read the catalog, or import from CSV or ConfigMgr, then resolve the latest version and compare it with the deployed version.
-2. **Download** (existing logic plus Authenticode): save to `Data/Staging/<App>/<Version>/source`, verify SHA256 and the signature, and record the result.
-3. **Analyze** (new, app-packager port): detect the installer type and predict switches, scope, detection and the uninstall command. MSI values count as authoritative. EXE values stay "predicted" until you confirm them in the GUI.
-4. **Package** (new): generate `install.ps1` and `uninstall.ps1` wrappers (exit-code passthrough, logging to `%WINDIR%\Logs\AUP`), the detection definition and `stage-manifest.json`, plus an icon.
-5. **Publish to ConfigMgr** (new): copy to `\\share\Applications\<Publisher>\<App>\<Version>` and verify hashes, run `New-CMApplication` and `Add-CMScriptDeploymentType` or `Add-CMMsiDeploymentType` with the detection clauses, distribute to a DP group, then optionally supersede the previous version.
-6. **Test** (new):
-   - Run `New-CMApplicationDeployment` with Install, Required, as soon as possible, to the configured **test collection**.
-   - Run `Invoke-CMClientAction` (machine policy) on the collection.
-   - Poll `Get-CMDeploymentStatus` and `Get-CMDeploymentStatusDetails` (or the `SMS_AppDeploymentAssetDetails` WMI class) until the timeout. Pass = every test device reports Success and none reports Error.
-   - Optionally, deploy Uninstall to the same collection and check that detection reports "not installed".
-   - Optional supersedence check: a device that has the old version upgrades.
-   - Results are stored in the catalog and the audit log. The GUI shows them per device, with the error codes.
-7. **Promote** (gated): after you approve, create the production deployment, available or required, to the configured collection(s).
-8. **Report**: keep the CSV and HTML reports, and add package and test columns.
+1. **Check** (done): resolve the latest version and compare it with the deployed one. *Plus, in the CVE phase:* CVEs in the deployed version and how many the update fixes.
+2. **Download** (done): verify SHA256 and catch web pages served in place of files.
+3. **Scan** (new): Authenticode signature (valid, signer, chain), compared with the signer last seen for the app. A changed signer or an invalid signature blocks the app until an operator overrides it. An unsigned installer is flagged for review. Everything is recorded in the catalog and the audit log. No VirusTotal (R7).
+4. **Analyze** (new): installer type, MSI properties, NSIS/Inno data, **7-Zip extraction** of SFX and nested payloads, predicted switches, detection and the uninstall command.
+5. **Package** (new):
+   - **MSI:** plain msiexec install/uninstall wrappers.
+   - **EXE, or any app with pre/post steps:** a **PSADT 4** package, built from `New-ADTTemplate` with a generated `Invoke-AppDeployToolkit.ps1` that uses `Start-ADTProcess`/`Start-ADTMsiProcess`, `Show-ADTInstallationWelcome -CloseProcesses` and `Uninstall-ADTApplication`.
+   - **Every app:** a detection definition, `stage-manifest.json` and an icon.
+6. **Publish to ConfigMgr** (new): share copy with hash check, application and deployment type (Script DT pointing at `Invoke-AppDeployToolkit.exe` for PSADT), detection, DP distribution, optional supersedence.
+7. **Test** (new): deploy Required to the test collection, trigger policy, poll status, then run the uninstall test. Optionally run a **WinRM lab-VM pre-test** first, with the same pass criteria.
+8. **Promote** (gated): production deployment after approval.
+9. **Publish to Intune** (deferred and disabled): `.intunewin` plus a Graph Win32 app, signed in with a certificate.
+10. **Report and notify**: CSV/HTML reports with package, test, scan and CVE columns. Reminders for overdue apps are mailed when an SMTP relay is configured; otherwise they are skipped with a log line.
 
-## GUI (WPF, no third-party DLLs)
+## GUI (WPF + MahApps.Metro)
 
-- **Applications grid**: name, deployed, latest, downloaded, packaged, test status, overdue flag and source. Filter by status, select several rows, and use the action bar (Check / Download / Package / Publish / Test / Promote).
-- **App detail pane**: sources and candidates, analysis results, editable recipe overrides, the switch-confirmation checkbox and test history.
-- **Settings**: site code and server, content share, DP group, test and production collections, default architecture and scope, search mode, `GITHUB_TOKEN` (stored with DPAPI through `ConvertFrom-SecureString`) and timeouts.
-- **Log pane**: a live log stream. Long tasks run in a background runspace, and a dispatcher keeps the UI responsive. Each run can be cancelled.
+- **Applications grid:** deployed, latest, downloaded, packaged, scan, test, CVE (count, max CVSS, KEV) and overdue columns. Multi-select actions.
+- **App detail pane:** sources and candidates, analysis results, recipe overrides (format Auto/Plain/PSADT, switches, close-processes), switch confirmation, scan results with the override button, test and audit history.
+- **Settings:**
+  - ConfigMgr: site, share, DP group, collections, test and lab VMs
+  - Keys (stored per user): `GITHUB_TOKEN`, NVD API key; SMTP relay settings (optional); lab VMs with WinRM or SSH transport
+  - Intune (hidden until enabled): tenant, client ID, certificate thumbprint
+  - Shared-mode data path
+- **Theme:** MahApps light/dark. **Log pane** with runspace background jobs and cancel.
+- **Role-aware:** viewers read only; operators check, download, package and test; admins publish, promote, override scans and change settings.
 
 ## Phased delivery
 
-| Phase | Scope | Exit criteria |
-|---|---|---|
-| 0. Refactor (**done 2026-12-04**) | Split the two scripts into `AUP.Core`, `AUP.Sources`, `AUP.Download` and `AUP.ConfigMgr` (read side only). The old scripts become wrappers. Add Pester tests for version comparison, ID lookup, manifest parsing and installer selection. | The old command lines produce the same CSVs as before. Verified for the CSV, ConfigMgr and download paths. 93 Pester tests pass. |
-| 1. Catalog (**done 2026-12-04**) | `catalog.json` store, CSV and ConfigMgr import into it, state fields, audit log | Check and Download run from the catalog through the CLI. Verified: the catalog check gives reports identical to the phase 0 baseline; saved id matches are reused; the download, export/re-import round trip and ConfigMgr import work. 136 Pester tests pass. |
-| 2. Analysis and packaging | Port the analysis functions (without 7-Zip), the switch database, wrappers, detection and the stage manifest | Correct staged folders for MSI, NSIS, Inno and plain EXE samples |
-| 3. ConfigMgr publish | Connect, share copy, app and deployment type creation, detection, distribution, supersedence | App created in a lab site, content distributed |
-| 4. Test-collection testing | Deploy, trigger, poll and evaluate; uninstall test; results | Pass and fail show up correctly for a good app and a deliberately broken one |
-| 5. GUI | WPF shell, grid, detail pane, settings, background jobs | The full pipeline can be run from the GUI |
-| 6. Hardening | Retries, resume after restart, reports, docs, signing the tool's own scripts (optional, uses an existing cert) | |
+| Phase | Scope | Exit criteria | Status |
+|---|---|---|---|
+| 0. Refactor | Scripts split into modules, Pester tests | Old command lines produce the same output | **Done** (93 tests) |
+| 1. Catalog | `catalog.json`, import, state, settings, audit log, CLI | Check and Download from the catalog match the old output | **Done** (136 tests) |
+| 2. Scan, analysis and packaging | Authenticode scan with signer tracking; analysis port **with 7-Zip**; switch database; plain MSI wrappers; **PSADT 4 generation**; detection; stage manifest; icon | Correct staged folders for MSI, NSIS, Inno, plain EXE and SFX samples; PSADT packages pass a local `-DeployMode Silent` dry check | Next |
+| 3. ConfigMgr publish | App/DT/detection, content, distribution, supersedence | App created in a lab site, content distributed | Needs the phase 3 confirmations |
+| 4. Testing | Test collection plus optional lab-VM pre-test over WinRM or SSH (key-based) | Pass and fail detected correctly for a good and a broken app, over both transports | |
+| 5. GUI | MahApps shell, grid, detail pane, settings, background jobs, roles | Full pipeline usable from the GUI | |
+| 6. Shared mode and roles | UNC data path, lock file, AD-group roles, per-user secrets | Two users working at once without losing an edit; viewers can't change anything | |
+| 7. CVE lookups | NVD/EPSS/KEV/Shodan, CPE mapping (seeded from app-packager), cache and rate limits | CVE columns for every app that has a CPE | |
+| 8. Reminders | Scheduled task, SMTP relay (Graph mail once Graph is on) | Overdue apps produce one mail per review period; with no relay configured every other stage still runs | Approved (R6), optional |
+| 9. Intune | Certificate Graph sign-in, IntuneWinAppUtil, Win32 publish | Built and tested against a test tenant, disabled by default | Deferred |
+| 10. Drivers hub | Driver-pack version tracking from the Dell (`DriverPackCatalog.cab`), HP (`HPClientDriverPackCatalog.cab`) and **Lenovo** (`catalogv2.xml`) catalog files, scraping as fallback; ConfigMgr driver packages | Current pack per model detected without downloading it; driver package created in a lab site | Approved (R4) |
+| 11. BIOS hubs | Config editors, Apply/Clear/Get scripts with Dell cctk, HPCMSL and Lenovo TBCT v2; secret store; redacted logs | Apply package runs on one model per vendor; no password appears in scripts or logs | Approved (R1–R4) |
+| 12. Hardening | Retries, resume, docs | | |
 
 ## Risks and open items
 
-- **Status latency.** ConfigMgr state messages take minutes or longer to arrive, so test runs are asynchronous and can be resumed. Plan on 15–60 minutes per test cycle.
-- **Test devices.** The test collection needs reachable clients. Snapshot or reimage them outside the tool, or rely on the uninstall test to clean up.
-- **EXE switch accuracy.** Predicted switches can be wrong. The confirmation gate plus the test-collection run catch this.
-- **Installers the tool can't handle.** Without 7-Zip, SFX archives and nested payloads can't be unpacked. They're flagged for a manual recipe.
-- **msstore and winget in system context.** Store apps still need the existing interactive `winget download` path and can't be fully automated.
-- **Licensing.** Ported app-packager code keeps its MIT notice in a `THIRD-PARTY-NOTICES.md`. Nothing is copied from mecm-packaging-manager.
-- **Encoding.** Windows PowerShell 5.1 reads BOM-less .ps1 files as ANSI, so module files are saved as UTF-8 with BOM.
+- **Status latency.** ConfigMgr state messages are slow; test runs are asynchronous and can be resumed (15–60 minutes per cycle).
+- **Test devices** need reachable clients. The lab VM pre-test needs WinRM enabled and an account with local admin.
+- **EXE switch accuracy.** The confirmation gate plus testing catch wrong predictions.
+- **No reputation scan.** Without VirusTotal (R7), malware detection rests on Authenticode, signer tracking, hash checks against winget manifests, and your endpoint protection on the packaging machine and the test devices.
+- **SSH key management.** SSH lab VMs need a key pair per operator, with the public key in the VM's `administrators_authorized_keys`. The private key stays in the operator's profile, never on the shared catalog.
+- **NVD rate limits.** 6 seconds between requests without a key; get a free NVD key.
+- **Shared mode.** Two people saving at once is prevented with a lock file. DPAPI secrets are per user, so keys live in each user's profile, not on the share.
+- **BIOS passwords** (later phase) need a secret store and redacted logs.
+- **Intune upload** needs outbound access to `*.blob.core.windows.net` as well as Graph.
+- **MahApps DLLs** are .NET Framework builds, which ties the GUI to Windows PowerShell 5.1 (consistent with the runtime decision).
+- **Licensing.** Ported app-packager code and the MahApps, ControlzEx and Behaviors DLLs keep their MIT notices in `THIRD-PARTY-NOTICES.md`. PSADT is LGPL-3.0: its files are used unmodified and referenced, not merged into our code. Nothing is copied from mecm-packaging-manager.
+- **Encoding.** Files stay ASCII, or UTF-8 with BOM, for Windows PowerShell 5.1.
 
-## Things still to confirm before phase 3
-- Site code and server, content share path, and DP group name
-- Test collection name, and whether it uses device or user targeting
+## Open questions
+
+All rev 2 and rev 3 questions are answered: R1–R6 approved, R7 not approved, fleet is Dell, HP and Lenovo (Lenovo added to the drivers hub), WinRM is the lab VM default, WSUS and script signing stay out, and there is no VirusTotal Premium.
+
+### Still to confirm before phase 3 (unchanged)
+- Site code and server, content share path, DP group name
+- Test collection name, and device or user targeting
 - Naming convention for ConfigMgr applications, e.g. `Publisher App Version`
-- Whether to supersede the old app automatically or to ask each time
+- Supersede the old app automatically, or ask each time
