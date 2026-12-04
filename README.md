@@ -23,6 +23,7 @@ Both scripts are thin wrappers over the modules in `AppUpdatePipeline\Modules`. 
 | `AUP.Security` | Scan stage: Authenticode signature, signer tracking, Pass/Review/Blocked verdicts |
 | `AUP.Analysis` | Analyze stage: installer type, PE and MSI metadata, 7-Zip payloads, silent switches, detection |
 | `AUP.Package` | Package stage: plain msiexec wrappers, PSAppDeployToolkit 4 packages, detection scripts, icons, stage manifests, dry check |
+| `AUP.Test` | Lab-VM install/uninstall tests over WinRM or SSH, and the ConfigMgr client channel for test deployments |
 | `AUP.Catalog` | The persistent app catalog, settings, audit log, and the catalog-driven stages |
 
 ### Catalog CLI
@@ -80,6 +81,24 @@ Publishing copies the package to `ContentShare` in the folder from `ContentFolde
 | `SupersedenceMode` | `Manual` (default) or `Automatic` |
 | `CMApplicationFolder` (optional console folder under Application) | `AppUpdatePipeline` |
 | `EstimatedRuntimeMins`, `MaximumRuntimeMins` | `15`, `60` |
+
+### Test and promote
+
+```powershell
+# Pre-test on lab VMs (install, detect, uninstall, detect), then test on the test collection
+.\AppUpdatePipeline\Invoke-AppUpdatePipeline.ps1 -Stage LabTest, Publish, Test, Status
+# A test still running after TestWaitMinutes is picked up by the next run
+.\AppUpdatePipeline\Invoke-AppUpdatePipeline.ps1 -Stage Test
+# Deploy a tested app to the promote collection
+.\AppUpdatePipeline\Invoke-AppUpdatePipeline.ps1 -Stage Promote -AppName putty
+```
+
+- **LabTest** copies the package to each lab VM in `LabVms` and runs it the way ConfigMgr would: it checks the app isn't already there, installs (exit codes 0, 3010 and 1641 pass), detects, uninstalls and detects again. The VM is left as it was.
+  - Transports: WinRM (the default), or SSH with the built-in `ssh.exe`/`scp.exe` and key-based login only. An entry looks like `{ "Name": "CLIENT1", "Transport": "WinRM" }`, or `{ "Name": "VM2", "Transport": "SSH", "User": "CORP\\op", "KeyFile": "~\\.ssh\\aup_lab_ed25519" }`.
+- **Test** deploys the published application Required to `TestCollection` and waits until every device has installed it. It then deploys an uninstall and waits until the app is gone, then removes the test deployments.
+  - Device results come from the client itself over WinRM when it answers (`UseClientChannel`), otherwise from the site's deployment status.
+  - Any device error fails the test, and so does a phase that runs longer than `TestPhaseTimeoutMinutes`.
+- **Promote** deploys only apps whose test passed at the published version, to `PromoteCollection`, as `PromotePurpose` (`Available` by default).
 
 PSADT packages need the PSAppDeployToolkit 4 module, which is installed from PSGallery when missing. Self-extracting installers need 7-Zip. Third-party notices are in [AppUpdatePipeline/THIRD-PARTY-NOTICES.md](AppUpdatePipeline/THIRD-PARTY-NOTICES.md).
 

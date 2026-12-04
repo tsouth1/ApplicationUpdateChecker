@@ -49,6 +49,14 @@
         'Invoke-AUPCatalogPublish'
         'Get-AUPSupersedeTarget'
         'Set-AUPCatalogSupersedence'
+        'Invoke-AUPCatalogLabTest'
+        'Get-AUPTestCandidates'
+        'Start-AUPAppTest'
+        'Start-AUPTestPhase'
+        'Request-AUPTestDevices'
+        'Update-AUPAppTest'
+        'Invoke-AUPCatalogTest'
+        'Invoke-AUPCatalogPromote'
         'Get-AUPCatalogStatus'
     )
     CmdletsToExport   = @()

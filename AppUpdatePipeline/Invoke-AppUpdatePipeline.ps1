@@ -29,6 +29,10 @@
                 plain msiexec wrappers for MSI, PSAppDeployToolkit 4 for EXE (or as the app's
                 recipe says), with Files\, Detect-Application.ps1, stage-manifest.json and
                 icon.png, then dry-checks it. Writes PackageLog_<timestamp>.csv.
+      LabTest   Pre-tests packages on the lab VMs in settings (LabVms; -LabVm to pick some):
+                copies the package over WinRM or SSH, installs, detects, uninstalls, detects.
+                Leaves the VM as it was. Apps already lab-tested at the packaged version are
+                skipped unless named with -AppName.
       TestSite  Checks the ConfigMgr settings: site, content share (reachable, writable, readable
                 by the site server), DP group, test and promote collections. Changes nothing.
       Publish   Copies each new package to ContentShare (folder from ContentFolderPattern,
@@ -40,6 +44,12 @@
       Supersede Makes the published application of one app (-AppName) supersede the version
                 before it, or -Supersedes '<application name>'. -UninstallPrevious removes the
                 old version first.
+      Test      Tests published apps on TestCollection: deploys Required, waits until every
+                device has installed it, then deploys an uninstall and waits until it is gone,
+                then removes the test deployments. Polls for up to -WaitMinutes (TestWaitMinutes);
+                a test still running is picked up by the next run. Any device error fails it.
+      Promote   Deploys apps named in -AppName whose test passed to PromoteCollection
+                (PromotePurpose: Available or Required).
       Export    Writes the catalog as an editable CSV to -ExportPath, for re-import.
       Status    Shows one line per app: deployed, latest, downloaded, scan, packaged, overdue.
 
@@ -58,6 +68,12 @@
 
 .PARAMETER Reason
     Why the scan result is overridden; recorded in the catalog and the audit log.
+
+.PARAMETER LabVm
+    With LabTest: the lab VMs to use, by Name or "Name:Transport" (default: every entry in LabVms).
+
+.PARAMETER WaitMinutes
+    With Test: how long to poll before leaving running tests for the next run.
 
 .PARAMETER Supersedes
     With Supersede: the ConfigMgr application to supersede, when it is not the previous
@@ -91,6 +107,12 @@
 .EXAMPLE
     .\Invoke-AppUpdatePipeline.ps1 -Stage Supersede -AppName 7-zip -UninstallPrevious
 
+.EXAMPLE
+    .\Invoke-AppUpdatePipeline.ps1 -Stage LabTest, Publish, Test, Status -AppName putty
+
+.EXAMPLE
+    .\Invoke-AppUpdatePipeline.ps1 -Stage Promote -AppName putty
+
 .NOTES
     Publishing needs the ConfigMgr console on this machine and the ConfigMgr settings in
     settings.json (SiteCode, SiteServer, ContentShare, DistributionPointGroup, ...).
@@ -101,7 +123,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Import', 'Check', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'TestSite', 'Publish', 'Supersede', 'Export', 'Status')]
+    [ValidateSet('Import', 'Check', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'LabTest', 'TestSite', 'Publish', 'Supersede', 'Test', 'Promote', 'Export', 'Status')]
     [string[]]$Stage,
 
     [string]$DataPath,
@@ -129,6 +151,10 @@ param(
     # Override
     [string]$Reason,
 
+    # LabTest, Test
+    [string[]]$LabVm,
+    [int]$WaitMinutes = -1,
+
     # Supersede
     [string]$Supersedes,
     [switch]$UninstallPrevious,
@@ -138,7 +164,7 @@ param(
 )
 
 $moduleRoot = Join-Path $PSScriptRoot 'Modules'
-foreach ($name in 'AUP.Core', 'AUP.Sources', 'AUP.Download', 'AUP.ConfigMgr', 'AUP.Security', 'AUP.Analysis', 'AUP.Package', 'AUP.Catalog') {
+foreach ($name in 'AUP.Core', 'AUP.Sources', 'AUP.Download', 'AUP.ConfigMgr', 'AUP.Security', 'AUP.Analysis', 'AUP.Package', 'AUP.Test', 'AUP.Catalog') {
     Import-Module (Join-Path $moduleRoot "$name\$name.psd1") -Force
 }
 
@@ -172,8 +198,9 @@ if ('Override' -in $Stage) {
 }
 if ('Approve' -in $Stage) { [void](Get-SingleApp 'Approve') }
 if ('Supersede' -in $Stage) { [void](Get-SingleApp 'Supersede') }
+if ('Promote' -in $Stage -and -not $AppName) { throw 'Promote needs -AppName for the apps to promote.' }
 
-$order = 'Import', 'Check', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'TestSite', 'Publish', 'Supersede', 'Export', 'Status'
+$order = 'Import', 'Check', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'LabTest', 'TestSite', 'Publish', 'Supersede', 'Test', 'Promote', 'Export', 'Status'
 foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
     Write-AUPLog "=== $current ==="
     switch ($current) {
@@ -242,6 +269,10 @@ foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
                 -SevenZipPath $settings.SevenZipPath -Architecture $effective.Architecture -Scope $effective.Scope -Force:$Force `
                 -ReportDirectory $settings.ReportRoot)
         }
+        'LabTest' {
+            $rows = @(Invoke-AUPCatalogLabTest -Catalog $catalog -Settings $settings -AppName $AppName -Vm $LabVm)
+            if ($rows) { $rows | Format-Table Id, Version, Vm, Transport, Status, Reason -AutoSize | Out-String -Width 250 }
+        }
         'TestSite' {
             $checks = @(Test-AUPCMEnvironment -Settings $settings)
             $checks | Format-Table Check, Ok, Detail -AutoSize | Out-String -Width 250
@@ -258,6 +289,14 @@ foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
             [void](Set-AUPCatalogSupersedence -App $app -Settings $settings -DataPath $catalog.DataPath -Supersedes $Supersedes -Uninstall:$UninstallPrevious)
             Save-AUPCatalog $catalog
         }
+        'Test' {
+            $rows = @(Invoke-AUPCatalogTest -Catalog $catalog -Settings $settings -AppName $AppName -WaitMinutes $WaitMinutes -Force:$Force)
+            if ($rows) { $rows | Format-Table Id, Name, Status, Phase, Devices, Reason -AutoSize -Wrap | Out-String -Width 250 }
+        }
+        'Promote' {
+            $rows = @(Invoke-AUPCatalogPromote -Catalog $catalog -Settings $settings -AppName $AppName)
+            if ($rows) { $rows | Format-Table Id, Name, Status, Reason -AutoSize | Out-String -Width 250 }
+        }
         'Export' {
             $path = if ($ExportPath) { $ExportPath } else { Join-Path $settings.ReportRoot "CatalogExport_$(Get-AUPTimestamp).csv" }
             $folder = Split-Path -Parent ([IO.Path]::GetFullPath($path))
@@ -267,7 +306,7 @@ foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
         }
         'Status' {
             Get-AUPCatalogStatus -Catalog $catalog -AppName $AppName -ReviewEveryDays $settings.ReviewEveryDays |
-                Format-Table Id, Deployed, Latest, Status, Downloaded, Scan, Installer, Confirmed, Packaged, Format, Published, DaysPending, Overdue -AutoSize |
+                Format-Table Id, Deployed, Latest, Status, Scan, Installer, Confirmed, Packaged, Format, Published, Lab, Test, Promoted, DaysPending, Overdue -AutoSize |
                 Out-String -Width 250
         }
     }

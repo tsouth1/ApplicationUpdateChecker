@@ -3,6 +3,8 @@
 Working name for an end-to-end tool built on ApplicationUpdateChecker: **check → download → scan → package → test → publish**, with a WPF GUI.
 "AppUpdatePipeline" is a placeholder name and can be renamed.
 
+> **Phase 4 built (2026-12-04).** Lab-VM pre-test over WinRM or SSH, test-collection install and uninstall test, and promote. Verified over WinRM and on the Pilot collection, both pass and fail. SSH still needs OpenSSH Server on a lab VM. See [Phase 4 notes](#phase-4-notes).
+>
 > **Phase 3 built (2026-12-04).** Publish to ConfigMgr: content copy, application and deployment type, distribution, manual supersedence, and a site check. Verified in CHQ with two apps. See [Phase 3 notes](#phase-3-notes).
 >
 > **Phase 2 built (2026-12-04).** Scan, Analyze, Approve and Package stages, with plain MSI wrappers and PSADT 4 packages. 7-Zip is installed and the self-extractor path is verified. A real PSADT install run waits for your go-ahead. See [Phase 2 notes](#phase-2-notes).
@@ -237,7 +239,7 @@ AppUpdatePipeline/
 | 1. Catalog | `catalog.json`, import, state, settings, audit log, CLI | Check and Download from the catalog match the old output | **Done** (136 tests) |
 | 2. Scan, analysis and packaging | Authenticode scan with signer tracking; analysis port **with 7-Zip**; switch database; plain MSI wrappers; **PSADT 4 generation**; detection; stage manifest; icon | Correct staged folders for MSI, NSIS, Inno, plain EXE and SFX samples; PSADT packages pass a local `-DeployMode Silent` dry check | **Built** (250 tests); one check open, see [Phase 2 notes](#phase-2-notes) |
 | 3. ConfigMgr publish | App/DT/detection, content, distribution, manual supersedence; environment settings added to `settings.json` | App created in site CHQ under the name template, content in `\\gw1\Sources\Applications\...`, distributed to Corp DPs | **Built and verified in CHQ** (273 tests), see [Phase 3 notes](#phase-3-notes) |
-| 4. Testing | Test collection plus optional lab-VM pre-test over WinRM or SSH (key-based) | Pass and fail detected correctly for a good and a broken app, over both transports | |
+| 4. Testing | Test collection plus optional lab-VM pre-test over WinRM or SSH (key-based) | Pass and fail detected correctly for a good and a broken app, over both transports | **Built**; verified for WinRM and the test collection. SSH waits for OpenSSH Server on a VM, see [Phase 4 notes](#phase-4-notes) |
 | 5. GUI | MahApps shell, grid, detail pane, settings, background jobs, roles | Full pipeline usable from the GUI | |
 | 6. Shared mode and roles | UNC data path, lock file, AD-group roles, per-user secrets | Two users working at once without losing an edit; viewers can't change anything | |
 | 7. CVE lookups | NVD/EPSS/KEV/Shodan, CPE mapping (seeded from app-packager), cache and rate limits | CVE columns for every app that has a CPE | |
@@ -308,6 +310,35 @@ Two more were analysed: Notepad++ (NSIS) and 7-Zip's setup EXE.
 - **Content folders** are per version. A folder that already holds the same files is reused; a folder with different files is replaced only with `-Force`.
 - **Folder move and distribution** problems after the application exists are logged as warnings, not thrown, so the catalog still records the application.
 - **App names** come from the ConfigMgr application name the app was imported with, with version and architecture removed, then the template is applied.
+
+### Phase 4 notes
+
+**Built:**
+- `AUP.Test`: lab-VM test over WinRM or SSH, and the client channel. Over WinRM the client channel reads `CCM_Application` and triggers machine policy and application evaluation.
+- `AUP.ConfigMgr`: test and promote deployments, the collection's devices, policy requests, and per-device results from `SMS_AppDeploymentAssetDetails`, filtered by the deployment's AssignmentID.
+- Catalog stages `LabTest`, `Test` (resumable across runs) and `Promote` (gated on a passed test), and the matching CLI stages.
+- New settings: `LabVms`, `TestWaitMinutes`, `TestPollSeconds`, `TestPhaseTimeoutMinutes`, `UseClientChannel` and `PromotePurpose`.
+
+**Verified on 2026-12-04, with CLIENT1 as both lab VM and Pilot device:**
+
+| Check | PuTTY (plain MSI) | WinMerge (PSADT) | AUP Broken Test (install exits 1603) |
+|---|---|---|---|
+| Lab VM over WinRM | Passed | Passed | Failed: exit 1603, not detected |
+| Pilot collection | Passed (install, then uninstall) | Passed (install, then uninstall) | Failed: install error, read from the client |
+
+- **Timing:** the whole collection run took under 5 minutes, because the client channel nudges and reads CLIENT1 directly.
+- **Cleanup:** afterwards Pilot holds only its original ZZTest deployments, and CLIENT1 has no PuTTY, WinMerge or test folders. The broken app, its content and its catalog entry were removed, as agreed.
+- **Promote** is unit-tested but has not been run in the lab. Prod has no devices yet.
+
+**Bugs found and fixed in the lab:**
+- A missing detection script counted as "detected". Detection now needs exit code 0 plus output, as in ConfigMgr.
+- On machines with `NoDefaultCurrentDirectoryInExePath` set (GW1 has it), `cmd.exe` could not find `install.cmd`. Package commands now run as `.\install.cmd`.
+
+**SSH, open:**
+- The transport is built and unit-tested: `ssh.exe`/`scp.exe`, key only, `BatchMode`, no password.
+- A key pair is at `%USERPROFILE%\.ssh\aup_lab_ed25519` on GW1.
+- OpenSSH Server could not be added to CLIENT1. Windows fetches that feature from Windows Update, but CLIENT1's updates are managed by WSUS/ConfigMgr (`0x800f0954`). Changing that policy temporarily was refused by the session's permission rules.
+- **Needed:** OpenSSH Server installed on a lab VM, or approval for the temporary policy change. Then add the public key to `C:\ProgramData\ssh\administrators_authorized_keys` and set `PasswordAuthentication no`.
 
 ## Risks and open items
 

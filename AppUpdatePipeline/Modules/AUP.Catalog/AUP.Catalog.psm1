@@ -19,6 +19,7 @@ Import-Module (Join-Path $PSScriptRoot '..\AUP.Security\AUP.Security.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Analysis\AUP.Analysis.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Package\AUP.Package.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.ConfigMgr\AUP.ConfigMgr.psd1')
+Import-Module (Join-Path $PSScriptRoot '..\AUP.Test\AUP.Test.psd1')
 
 $script:CatalogSchemaVersion = 1
 
@@ -52,6 +53,25 @@ $script:SecurityFields = [ordered]@{
     Reason           = ''
     LastScanned      = ''
     Override         = $null
+}
+
+$script:TestFields = [ordered]@{
+    Status        = ''       # Running, Passed, Failed (test collection)
+    Phase         = ''       # Install, Uninstall, Done
+    ForVersion    = ''
+    CMName        = ''
+    Collection    = ''
+    Started       = ''
+    PhaseStarted  = ''
+    AssignmentID  = ''       # the deployment of the current phase
+    Devices       = @()      # Device, Install, Uninstall, Source
+    Reason        = ''
+    LabStatus     = ''       # Passed, Failed, Inconclusive (lab VMs)
+    LabForVersion = ''
+    LabResults    = @()      # Vm, Transport, Status, Reason, At
+    PromotedVersion = ''
+    PromotedTo    = ''
+    PromotedAt    = ''
 }
 
 $script:ApprovalFields = [ordered]@{
@@ -123,6 +143,13 @@ $script:DefaultSettings = [ordered]@{
     CMApplicationFolder    = ''
     EstimatedRuntimeMins   = 15
     MaximumRuntimeMins     = 60
+    # Testing and promotion
+    LabVms                 = @()          # @{ Name; Transport = WinRM|SSH; User; KeyFile; Port }
+    TestWaitMinutes        = 30           # how long one Test run polls before leaving the test running
+    TestPollSeconds        = 30
+    TestPhaseTimeoutMinutes = 180         # an install or uninstall phase that takes longer fails
+    UseClientChannel       = $true        # read and nudge test devices over WinRM when they answer
+    PromotePurpose         = 'Available'  # Available or Required
 }
 
 #region Time and paths
@@ -198,6 +225,7 @@ function Get-AUPSettings {
     }
 
     $settings.Sources = @($settings.Sources | Where-Object { $_ })
+    $settings.LabVms = @($settings.LabVms | Where-Object { $_ })
     $settings['DataPath'] = $dataPath
     if (-not $settings.DownloadRoot) { $settings.DownloadRoot = Join-Path $dataPath 'Downloads' }
     if (-not $settings.ReportRoot)   { $settings.ReportRoot = Join-Path $dataPath 'Reports' }
@@ -217,6 +245,7 @@ function Save-AUPSettings {
     if ($out.ReportRoot -eq (Join-Path $dataPath 'Reports'))     { $out.ReportRoot = '' }
     if ($out.PackageRoot -eq (Join-Path $dataPath 'Packages'))   { $out.PackageRoot = '' }
     $out.Sources = @($out.Sources)
+    $out.LabVms = @($out.LabVms)
 
     Write-AUPJsonFile -Path (Join-Path $dataPath 'settings.json') -Json ($out | ConvertTo-Json -Depth 5)
 }
@@ -288,6 +317,7 @@ function New-AUPAppRecord {
         Security        = & $copy $script:SecurityFields
         Analysis        = $null
         Approvals       = & $copy $script:ApprovalFields
+        Test            = & $copy $script:TestFields
     }
 }
 
@@ -300,7 +330,7 @@ function ConvertTo-AUPAppRecord {
     foreach ($name in 'Enabled', 'Added', 'ReviewEveryDays') {
         if ($InputObject.PSObject.Properties[$name]) { $record.$name = $InputObject.$name }
     }
-    foreach ($section in 'Lookup', 'ConfigMgr', 'State', 'Recipe', 'Security', 'Approvals') {
+    foreach ($section in 'Lookup', 'ConfigMgr', 'State', 'Recipe', 'Security', 'Approvals', 'Test') {
         if (-not $InputObject.PSObject.Properties[$section]) { continue }
         $source = $InputObject.$section
         if (-not $source) { continue }
@@ -1276,6 +1306,297 @@ function Set-AUPCatalogSupersedence {
 
 #endregion
 
+#region Lab VM test
+
+function Invoke-AUPCatalogLabTest {
+    # Runs the lab-VM pre-test (install, detect, uninstall, detect) for packaged apps on the lab
+    # VMs in settings (or those named in -Vm). Apps already lab-tested at the packaged version
+    # are skipped unless named in -AppName. Saves the catalog; returns one row per app and VM.
+    param([Parameter(Mandatory)]$Catalog, [Parameter(Mandatory)]$Settings, [string[]]$AppName, [string[]]$Vm,
+          [pscredential]$Credential)
+
+    $vms = @(Select-AUPLabVm -LabVms $Settings.LabVms -Name $Vm)
+    if (-not $vms) { throw 'No lab VMs: add LabVms to settings.json, e.g. [{ "Name": "CLIENT1", "Transport": "WinRM" }].' }
+
+    $apps = @(foreach ($app in Get-AUPCatalogApp -Catalog $Catalog -Name $AppName -EnabledOnly) {
+        if (-not $app.State.PackagePath -or -not (Test-Path -LiteralPath $app.State.PackagePath)) { continue }
+        if (-not $AppName -and $app.Test.LabForVersion -eq $app.State.PackagedVersion -and $app.Test.LabStatus) { continue }
+        $app
+    })
+    if (-not $apps) {
+        Write-AUPLog 'Nothing to lab-test. Package updates first, or every package has been lab-tested (name apps with -AppName to test again).'
+        return
+    }
+
+    $rows = foreach ($app in $apps) {
+        Write-AUPLog "$($app.AppName) $($app.State.PackagedVersion): lab test on $(($vms | ForEach-Object { "$($_.Name) [$($_.Transport)]" }) -join ', ')"
+        $codes = @($app.Recipe.SuccessExitCodes | Where-Object { $null -ne $_ } | ForEach-Object { [int]$_ })
+        if ($codes) { $codes = @($codes + 3010, 1641 | Select-Object -Unique) }
+        $results = foreach ($machine in $vms) {
+            Invoke-AUPLabTest -PackagePath $app.State.PackagePath -Vm $machine -TimeoutMinutes $Settings.MaximumRuntimeMins -SuccessCodes $codes -Credential $Credential
+        }
+        $results = @($results)
+
+        $app.Test.LabResults = @($results | ForEach-Object {
+            [pscustomobject][ordered]@{ Vm = $_.Vm; Transport = $_.Transport; Status = $_.Status; Reason = $_.Reason; At = Format-AUPTime (Get-AUPUtcNow) }
+        })
+        $app.Test.LabForVersion = $app.State.PackagedVersion
+        $app.Test.LabStatus = if (@($results | Where-Object { $_.Status -eq 'Failed' }).Count) { 'Failed' }
+                              elseif (@($results | Where-Object { $_.Status -ne 'Passed' }).Count) { 'Inconclusive' }
+                              else { 'Passed' }
+        $level = if ($app.Test.LabStatus -eq 'Passed') { 'INFO' } else { 'WARN' }
+        Write-AUPLog "  Lab test $($app.Test.LabStatus)" $level
+        foreach ($failed in $results | Where-Object { $_.LogTail }) { $failed.LogTail | Select-Object -Last 8 | ForEach-Object { Write-AUPLog "      $_" } }
+        Write-AUPAudit -DataPath $Catalog.DataPath -Action 'LabTest' -AppId $app.Id -Detail (
+            "$($app.Test.LabStatus) $($app.State.PackagedVersion): " + (($results | ForEach-Object { "$($_.Vm) [$($_.Transport)] $($_.Status)$(if ($_.Reason) { " - $($_.Reason)" })" }) -join '; '))
+        Save-AUPCatalog $Catalog
+
+        foreach ($result in $results) {
+            [pscustomobject][ordered]@{ Id = $app.Id; Version = $app.State.PackagedVersion; Vm = $result.Vm; Transport = $result.Transport; Status = $result.Status; Reason = $result.Reason }
+        }
+    }
+    return @($rows)
+}
+
+#endregion
+
+#region Test collection
+
+function Get-AUPTestCandidates {
+    # Published apps whose collection test has not run at the published version, or is still
+    # running. With -AppName and -Force a finished test is run again.
+    param([Parameter(Mandatory)]$Catalog, [string[]]$AppName, [switch]$Force)
+
+    foreach ($app in Get-AUPCatalogApp -Catalog $Catalog -Name $AppName -EnabledOnly) {
+        if (-not $app.State.PublishedName) { continue }
+        $current = $app.Test.ForVersion -eq $app.State.PublishedVersion -and $app.Test.CMName -eq $app.State.PublishedName
+        if ($current -and $app.Test.Status -eq 'Running') { $app; continue }
+        if ($current -and $app.Test.Status -and -not ($Force -and $AppName)) { continue }
+        $app
+    }
+}
+
+function Start-AUPAppTest {
+    # Starts the collection test of one app: deploys it Required to the test collection and asks
+    # the devices to evaluate it now
+    param([Parameter(Mandatory)]$App, [Parameter(Mandatory)]$Settings, [Parameter(Mandatory)][string]$DataPath)
+
+    $test = $App.Test
+    $test.ForVersion = $App.State.PublishedVersion
+    $test.CMName = $App.State.PublishedName
+    $test.Collection = $Settings.TestCollection
+    $test.Started = Format-AUPTime (Get-AUPUtcNow)
+    $test.Reason = ''
+
+    $devices = @(Get-AUPCMCollectionDevices -SiteCode $Settings.SiteCode -Collection $Settings.TestCollection)
+    if (-not $devices) {
+        $test.Status = 'Failed'; $test.Phase = 'Done'
+        $test.Reason = "The test collection '$($Settings.TestCollection)' has no devices"
+        return
+    }
+    $test.Devices = @($devices | ForEach-Object { [pscustomobject][ordered]@{ Device = $_; Install = 'Unknown'; Uninstall = ''; Source = '' } })
+    Start-AUPTestPhase -App $App -Settings $Settings -Action Install
+    Write-AUPAudit -DataPath $DataPath -Action 'TestStarted' -AppId $App.Id -Detail "'$($test.CMName)' deployed Required to '$($test.Collection)' ($($devices -join ', '))"
+}
+
+function Start-AUPTestPhase {
+    # Deploys the app with -Action to the test collection and nudges the devices
+    param([Parameter(Mandatory)]$App, [Parameter(Mandatory)]$Settings, [ValidateSet('Install', 'Uninstall')][string]$Action)
+
+    $test = $App.Test
+    if ($Action -eq 'Uninstall') {
+        [void](Remove-AUPCMDeployment -SiteCode $Settings.SiteCode -SiteServer $Settings.SiteServer -AppName $test.CMName -Collection $test.Collection)
+    }
+    $deployment = New-AUPCMDeployment -SiteCode $Settings.SiteCode -SiteServer $Settings.SiteServer -AppName $test.CMName `
+        -Collection $test.Collection -Action $Action -Purpose Required -Comment "AppUpdatePipeline test ($Action)"
+    $test.AssignmentID = [string]$deployment.AssignmentID
+    $test.Status = 'Running'
+    $test.Phase = $Action
+    $test.PhaseStarted = Format-AUPTime (Get-AUPUtcNow)
+    Write-AUPLog "  $($test.CMName): $Action deployment to '$($test.Collection)' created"
+    Request-AUPTestDevices -App $App -Settings $Settings
+}
+
+function Request-AUPTestDevices {
+    # Asks the test devices to fetch policy and evaluate deployments: through the client
+    # notification channel, and over WinRM when UseClientChannel is on
+    param([Parameter(Mandatory)]$App, [Parameter(Mandatory)]$Settings)
+
+    try { Request-AUPCMPolicy -SiteCode $Settings.SiteCode -Collection $App.Test.Collection } catch { Write-AUPLog "  Policy request failed: $($_.Exception.Message)" 'WARN' }
+    if ($Settings.UseClientChannel) {
+        foreach ($device in $App.Test.Devices) { [void](Request-AUPClientEvaluation -ComputerName $device.Device) }
+    }
+}
+
+function Update-AUPAppTest {
+    # Reads the device results of a running test once and moves it on: all Success in the
+    # install phase starts the uninstall phase; all Success in the uninstall phase passes the
+    # test; any Error or RequirementsNotMet fails it. Test deployments are removed when the test ends.
+    # Returns $true while the test is still running.
+    param([Parameter(Mandatory)]$App, [Parameter(Mandatory)]$Settings, [Parameter(Mandatory)][string]$DataPath)
+
+    $test = $App.Test
+    $action = $test.Phase
+    $site = @{}
+    try {
+        # Only the rows of this phase's deployment: the install deployment's rows must not be
+        # read as the uninstall result
+        foreach ($row in Get-AUPCMDeploymentResults -SiteCode $Settings.SiteCode -SiteServer $Settings.SiteServer -AppName $test.CMName `
+                -Collection $test.Collection -AssignmentID $test.AssignmentID) {
+            $site[$row.Device] = $row.Status
+        }
+    }
+    catch { Write-AUPLog "  Site status not available: $($_.Exception.Message)" 'WARN' }
+
+    foreach ($device in $test.Devices) {
+        $client = if ($Settings.UseClientChannel) { Get-AUPClientAppState -ComputerName $device.Device -AppName $test.CMName } else { $null }
+        $siteStatus = $site[$device.Device]
+        $status = Resolve-AUPDeviceStatus -Action $action -ClientState $client -SiteStatus $siteStatus
+        $device.$action = $status.Status
+        $device.Source = $status.Source
+    }
+
+    $states = @($test.Devices | ForEach-Object { $_.$action })
+    $finish = {
+        param($status, $reason)
+        $test.Status = $status; $test.Phase = 'Done'; $test.Reason = $reason
+        try { [void](Remove-AUPCMDeployment -SiteCode $Settings.SiteCode -SiteServer $Settings.SiteServer -AppName $test.CMName -Collection $test.Collection) }
+        catch { Write-AUPLog "  Could not remove the test deployment: $($_.Exception.Message)" 'WARN' }
+        $level = if ($status -eq 'Passed') { 'INFO' } else { 'WARN' }
+        Write-AUPLog "  $($test.CMName): test $status$(if ($reason) { " - $reason" })" $level
+        Write-AUPAudit -DataPath $DataPath -Action 'Test' -AppId $App.Id -Detail "$status '$($test.CMName)' on '$($test.Collection)'$(if ($reason) { ": $reason" })"
+    }
+
+    $bad = @($test.Devices | Where-Object { $_.$action -in 'Error', 'RequirementsNotMet' })
+    if ($bad) {
+        & $finish 'Failed' ("$action failed on " + (($bad | ForEach-Object { "$($_.Device) ($($_.$action), from $($_.Source))" }) -join ', '))
+        return $false
+    }
+    if (@($states | Where-Object { $_ -ne 'Success' }).Count -eq 0) {
+        if ($action -eq 'Install') {
+            Write-AUPLog "  $($test.CMName): installed on $(($test.Devices | ForEach-Object { $_.Device }) -join ', '); starting the uninstall test"
+            foreach ($device in $test.Devices) { $device.Uninstall = 'Unknown' }
+            Start-AUPTestPhase -App $App -Settings $Settings -Action Uninstall
+            return $true
+        }
+        & $finish 'Passed' ''
+        return $false
+    }
+
+    $phaseStarted = ConvertFrom-AUPTime $test.PhaseStarted
+    if ($phaseStarted -and ((Get-AUPUtcNow).ToUniversalTime() - $phaseStarted).TotalMinutes -ge $Settings.TestPhaseTimeoutMinutes) {
+        & $finish 'Failed' "$action phase timed out after $($Settings.TestPhaseTimeoutMinutes) minutes ($(($test.Devices | ForEach-Object { "$($_.Device): $($_.$action)" }) -join ', '))"
+        return $false
+    }
+    return $true
+}
+
+function Invoke-AUPCatalogTest {
+    # Runs the test-collection test for published apps (see Get-AUPTestCandidates): starts it,
+    # then polls every TestPollSeconds for up to -WaitMinutes. A test still running then is left
+    # running; the next run picks it up. The catalog is saved after every poll.
+    param([Parameter(Mandatory)]$Catalog, [Parameter(Mandatory)]$Settings, [string[]]$AppName, [int]$WaitMinutes = -1, [switch]$Force)
+
+    foreach ($required in 'SiteCode', 'SiteServer', 'TestCollection') {
+        if (-not $Settings.$required) { throw "Set $required in settings.json before testing." }
+    }
+    if ($WaitMinutes -lt 0) { $WaitMinutes = $Settings.TestWaitMinutes }
+    $apps = @(Get-AUPTestCandidates -Catalog $Catalog -AppName $AppName -Force:$Force)
+    if (-not $apps) {
+        Write-AUPLog 'Nothing to test. Publish packages first, or every published version has been tested (use -AppName with -Force to test again).'
+        return
+    }
+    Connect-AUPCMSite -SiteCode $Settings.SiteCode -SiteServer $Settings.SiteServer
+
+    foreach ($app in $apps) {
+        if ($app.Test.Status -eq 'Running' -and $app.Test.ForVersion -eq $app.State.PublishedVersion -and $app.Test.CMName -eq $app.State.PublishedName) {
+            Write-AUPLog "$($app.AppName): resuming the $($app.Test.Phase) phase on '$($app.Test.Collection)'"
+            continue
+        }
+        Write-AUPLog "$($app.AppName): testing '$($app.State.PublishedName)' on '$($Settings.TestCollection)'"
+        try { Start-AUPAppTest -App $app -Settings $Settings -DataPath $Catalog.DataPath }
+        catch {
+            $app.Test.Status = 'Failed'; $app.Test.Phase = 'Done'; $app.Test.Reason = "Could not start: $($_.Exception.Message)"
+            Write-AUPLog "  $($app.Test.Reason)" 'WARN'
+        }
+    }
+    Save-AUPCatalog $Catalog
+
+    $deadline = (Get-Date).AddMinutes($WaitMinutes)
+    $poll = 0
+    while ($true) {
+        $running = @($apps | Where-Object { $_.Test.Status -eq 'Running' })
+        if (-not $running) { break }
+        foreach ($app in $running) {
+            try { [void](Update-AUPAppTest -App $app -Settings $Settings -DataPath $Catalog.DataPath) }
+            catch { Write-AUPLog "  $($app.AppName): status check failed: $($_.Exception.Message)" 'WARN' }
+        }
+        Save-AUPCatalog $Catalog
+        $running = @($apps | Where-Object { $_.Test.Status -eq 'Running' })
+        if (-not $running -or (Get-Date) -ge $deadline) { break }
+
+        $poll++
+        Write-AUPLog "  Waiting ($poll): $(($running | ForEach-Object { "$($_.Test.CMName) [$($_.Test.Phase)]" }) -join ', ')"
+        # Nudge the devices again every few polls; evaluation can need a second trigger once policy arrives
+        if ($poll % 4 -eq 0) { foreach ($app in $running) { Request-AUPTestDevices -App $app -Settings $Settings } }
+        Start-Sleep -Seconds $Settings.TestPollSeconds
+    }
+
+    $still = @($apps | Where-Object { $_.Test.Status -eq 'Running' })
+    if ($still) { Write-AUPLog "Still running after $WaitMinutes minute(s): $(($still | ForEach-Object { $_.Id }) -join ', '). Run the Test stage again to keep checking." 'WARN' }
+    $rows = @($apps | ForEach-Object {
+        [pscustomobject][ordered]@{
+            Id = $_.Id; Name = $_.Test.CMName; Status = $_.Test.Status; Phase = $_.Test.Phase
+            Devices = (($_.Test.Devices | ForEach-Object { "$($_.Device): install $($_.Install), uninstall $($_.Uninstall)" }) -join '; ')
+            Reason = $_.Test.Reason
+        }
+    })
+    $summary = ($rows | Group-Object Status | ForEach-Object { "$($_.Name): $($_.Count)" }) -join ' | '
+    Write-AUPLog "Test done. $summary"
+    return $rows
+}
+
+#endregion
+
+#region Promote
+
+function Invoke-AUPCatalogPromote {
+    # Deploys apps whose test passed at the published version to the promote collection
+    # (PromotePurpose: Available or Required). Only apps named in -AppName are promoted.
+    param([Parameter(Mandatory)]$Catalog, [Parameter(Mandatory)]$Settings, [Parameter(Mandatory)][string[]]$AppName)
+
+    if (-not $Settings.PromoteCollection) { throw 'Set PromoteCollection in settings.json before promoting.' }
+    $rows = foreach ($app in Get-AUPCatalogApp -Catalog $Catalog -Name $AppName -EnabledOnly) {
+        $row = [pscustomobject][ordered]@{ Id = $app.Id; Name = $app.State.PublishedName; Status = ''; Reason = '' }
+        if (-not $app.State.PublishedName) { $row.Status = 'Skipped'; $row.Reason = 'Not published'; $row; continue }
+        if ($app.Test.Status -ne 'Passed' -or $app.Test.ForVersion -ne $app.State.PublishedVersion) {
+            $row.Status = 'Skipped'
+            $row.Reason = "The test of $($app.State.PublishedVersion) has not passed (test status: $(if ($app.Test.Status) { $app.Test.Status } else { 'not run' }))"
+            Write-AUPLog "$($app.AppName): $($row.Reason)" 'WARN'
+            $row; continue
+        }
+        try {
+            $deployment = New-AUPCMDeployment -SiteCode $Settings.SiteCode -SiteServer $Settings.SiteServer -AppName $app.State.PublishedName `
+                -Collection $Settings.PromoteCollection -Action Install -Purpose $Settings.PromotePurpose -Comment 'AppUpdatePipeline promote'
+            $app.Test.PromotedVersion = $app.State.PublishedVersion
+            $app.Test.PromotedTo = $Settings.PromoteCollection
+            $app.Test.PromotedAt = Format-AUPTime (Get-AUPUtcNow)
+            $row.Status = if ($deployment.Created) { 'Promoted' } else { 'AlreadyPromoted' }
+            Write-AUPLog "$($app.AppName): '$($app.State.PublishedName)' deployed $($Settings.PromotePurpose) to '$($Settings.PromoteCollection)'"
+            Write-AUPAudit -DataPath $Catalog.DataPath -Action 'Promote' -AppId $app.Id -Detail "$($row.Status) '$($app.State.PublishedName)' $($Settings.PromotePurpose) to '$($Settings.PromoteCollection)'"
+        }
+        catch {
+            $row.Status = 'Failed'; $row.Reason = $_.Exception.Message
+            Write-AUPLog "$($app.AppName): promote failed: $($row.Reason)" 'WARN'
+        }
+        $row
+    }
+    Save-AUPCatalog $Catalog
+    return @($rows)
+}
+
+#endregion
+
 #region Status
 
 function Get-AUPCatalogStatus {
@@ -1307,6 +1628,9 @@ function Get-AUPCatalogStatus {
             Format      = $app.State.PackageFormat
             Published   = $app.State.PublishedVersion
             CMName      = $app.State.PublishedName
+            Lab         = $app.Test.LabStatus
+            Test        = if ($app.Test.Status -eq 'Running') { "Running ($($app.Test.Phase))" } else { $app.Test.Status }
+            Promoted    = $app.Test.PromotedVersion
             DaysPending = $days
             Overdue     = ($null -ne $days -and $days -ge $limit)
             LastChecked = $app.State.LastChecked

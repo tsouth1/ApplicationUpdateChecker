@@ -599,3 +599,84 @@ Describe 'Publish and supersede' {
         { Set-AUPCatalogSupersedence -App $app -Settings $settings -DataPath $catalog.DataPath } | Should Throw 'Publish stage first'
     }
 }
+
+Describe 'Collection test and promote' {
+    Mock -ModuleName AUP.Catalog Write-AUPLog { }
+    Mock -ModuleName AUP.Catalog Connect-AUPCMSite { }
+    Mock -ModuleName AUP.Catalog Get-AUPCMCollectionDevices { @('DEV1') }
+    Mock -ModuleName AUP.Catalog New-AUPCMDeployment { $global:Deployments += "$Action"; [pscustomobject]@{ AssignmentID = $global:Deployments.Count; Created = $true } }
+    Mock -ModuleName AUP.Catalog Remove-AUPCMDeployment { $global:Removed++; 1 }
+    Mock -ModuleName AUP.Catalog Request-AUPCMPolicy { }
+    Mock -ModuleName AUP.Catalog Request-AUPClientEvaluation { $true }
+    Mock -ModuleName AUP.Catalog Get-AUPCMDeploymentResults { }
+    # The fake client answers from $global:ClientState
+    Mock -ModuleName AUP.Catalog Get-AUPClientAppState { [pscustomobject]@{ Found = $true; InstallState = $global:ClientState; EvaluationState = $global:ClientEvaluation; ErrorCode = 0 } }
+
+    $settings = [pscustomobject]@{
+        SiteCode = 'TST'; SiteServer = 'cm'; TestCollection = 'Pilot'; PromoteCollection = 'Prod'; PromotePurpose = 'Available'
+        TestWaitMinutes = 0; TestPollSeconds = 0; TestPhaseTimeoutMinutes = 180; UseClientChannel = $true
+    }
+    function New-PublishedApp($Catalog, [string]$Id) {
+        $app = New-AUPAppRecord -Id $Id -AppName $Id
+        $app.State.PublishedVersion = '2.0'
+        $app.State.PublishedName = "$Id x64 2.0"
+        $Catalog.Apps.Add($app)
+        return $app
+    }
+
+    It 'installs, then uninstalls, then passes and removes the test deployments' {
+        $global:Deployments = @(); $global:Removed = 0
+        $catalog = New-TestCatalog
+        $app = New-PublishedApp $catalog 'good'
+
+        $global:ClientState = 'NotInstalled'; $global:ClientEvaluation = 7
+        [void](Invoke-AUPCatalogTest -Catalog $catalog -Settings $settings -WaitMinutes 0)
+        $app.Test.Status | Should BeExactly 'Running'
+        $app.Test.Phase | Should BeExactly 'Install'
+        $app.Test.Devices[0].Install | Should BeExactly 'InProgress'
+
+        # The next run resumes the running test
+        $global:ClientState = 'Installed'
+        [void](Invoke-AUPCatalogTest -Catalog $catalog -Settings $settings -WaitMinutes 0)
+        $app.Test.Phase | Should BeExactly 'Uninstall'
+        ($global:Deployments -join ',') | Should BeExactly 'Install,Uninstall'
+
+        $global:ClientState = 'NotInstalled'; $global:ClientEvaluation = 1
+        [void](Invoke-AUPCatalogTest -Catalog $catalog -Settings $settings -WaitMinutes 0)
+        $app.Test.Status | Should BeExactly 'Passed'
+        $app.Test.Devices[0].Uninstall | Should BeExactly 'Success'
+        $global:Removed | Should Be 2
+        @(Get-AUPTestCandidates -Catalog $catalog).Count | Should Be 0
+    }
+    It 'fails on a device error and removes the deployment' {
+        $global:Deployments = @(); $global:Removed = 0
+        $catalog = New-TestCatalog
+        $app = New-PublishedApp $catalog 'bad'
+        $global:ClientState = 'NotInstalled'; $global:ClientEvaluation = 13
+        [void](Invoke-AUPCatalogTest -Catalog $catalog -Settings $settings -WaitMinutes 0)
+        $app.Test.Status | Should BeExactly 'Failed'
+        $app.Test.Reason | Should Match 'Install failed on DEV1'
+        $global:Removed | Should Be 1
+    }
+    It 'fails when the test collection is empty' {
+        Mock -ModuleName AUP.Catalog Get-AUPCMCollectionDevices { @() }
+        $catalog = New-TestCatalog
+        $app = New-PublishedApp $catalog 'empty'
+        [void](Invoke-AUPCatalogTest -Catalog $catalog -Settings $settings -WaitMinutes 0)
+        $app.Test.Status | Should BeExactly 'Failed'
+        $app.Test.Reason | Should Match 'no devices'
+    }
+    It 'promotes only an app whose test passed at the published version' {
+        Mock -ModuleName AUP.Catalog New-AUPCMDeployment { [pscustomobject]@{ AssignmentID = 9; Created = $true } }
+        $catalog = New-TestCatalog
+        $passed = New-PublishedApp $catalog 'passed'
+        $passed.Test.Status = 'Passed'; $passed.Test.ForVersion = '2.0'
+        $untested = New-PublishedApp $catalog 'untested'
+
+        $rows = @(Invoke-AUPCatalogPromote -Catalog $catalog -Settings $settings -AppName 'passed', 'untested')
+        ($rows | Where-Object { $_.Id -eq 'passed' }).Status | Should BeExactly 'Promoted'
+        ($rows | Where-Object { $_.Id -eq 'untested' }).Status | Should BeExactly 'Skipped'
+        $passed.Test.PromotedVersion | Should BeExactly '2.0'
+        $passed.Test.PromotedTo | Should BeExactly 'Prod'
+    }
+}

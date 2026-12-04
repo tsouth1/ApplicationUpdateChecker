@@ -19,6 +19,12 @@
         'Get-AUPCMApplication'
         'Publish-AUPCMApplication'
         'Set-AUPCMSupersedence'
+        'Get-AUPCMAppDeployment'
+        'New-AUPCMDeployment'
+        'Remove-AUPCMDeployment'
+        'Get-AUPCMCollectionDevices'
+        'Request-AUPCMPolicy'
+        'Get-AUPCMDeploymentResults'
         'Test-AUPCMEnvironment'
     )
     CmdletsToExport   = @()

@@ -437,6 +437,125 @@ function Set-AUPCMSupersedence {
 
 #endregion
 
+#region Deployments and status
+
+$script:AppStatusNames = @{ 1 = 'Success'; 2 = 'InProgress'; 3 = 'RequirementsNotMet'; 4 = 'Unknown'; 5 = 'Error' }
+
+function Get-AUPCMAppDeployment {
+    # Deployments of an application to a collection (both install and uninstall)
+    param([Parameter(Mandatory)][string]$SiteCode, [Parameter(Mandatory)][string]$AppName, [Parameter(Mandatory)][string]$Collection)
+
+    Push-Location "$($SiteCode):\"
+    try {
+        @(Get-CMApplicationDeployment -Name $AppName -CollectionName $Collection -ErrorAction SilentlyContinue)
+    }
+    finally { Pop-Location }
+}
+
+function New-AUPCMDeployment {
+    # Deploys an application to a collection: Required deployments start now with notifications
+    # hidden and may run outside maintenance windows (for test collections); Available ones only
+    # become visible in Software Center. An existing deployment of the app to the collection is
+    # reused when its action matches, and otherwise this throws.
+    param([Parameter(Mandatory)][string]$SiteCode, [Parameter(Mandatory)][string]$SiteServer,
+          [Parameter(Mandatory)][string]$AppName, [Parameter(Mandatory)][string]$Collection,
+          [ValidateSet('Install', 'Uninstall')][string]$Action = 'Install',
+          [ValidateSet('Required', 'Available')][string]$Purpose = 'Required',
+          [string]$Comment = 'AppUpdatePipeline')
+
+    $ErrorActionPreference = 'Stop'
+    Connect-AUPCMSite -SiteCode $SiteCode -SiteServer $SiteServer
+    $desired = if ($Action -eq 'Install') { 1 } else { 2 }   # DesiredConfigType: 1 install, 2 uninstall
+    $existing = @(Get-AUPCMAppDeployment -SiteCode $SiteCode -AppName $AppName -Collection $Collection)
+    if ($existing) {
+        $same = $existing | Where-Object { $_.DesiredConfigType -eq $desired } | Select-Object -First 1
+        if ($same) { return [pscustomobject]@{ AssignmentID = $same.AssignmentID; Created = $false } }
+        throw "'$AppName' already has a deployment with another action to '$Collection'. Remove it first."
+    }
+
+    Push-Location "$($SiteCode):\"
+    try {
+        $now = Get-Date
+        $parameters = @{
+            Name              = $AppName
+            CollectionName    = $Collection
+            DeployAction      = $Action
+            DeployPurpose     = $Purpose
+            AvailableDateTime = $now
+            TimeBaseOn        = 'LocalTime'
+            UserNotification  = 'HideAll'
+            Comment           = $Comment
+        }
+        if ($Purpose -eq 'Required') {
+            $parameters['DeadlineDateTime'] = $now
+            $parameters['OverrideServiceWindow'] = $true
+            $parameters['RebootOutsideServiceWindow'] = $false
+        }
+        elseif ($Action -eq 'Install') {
+            $parameters['UserNotification'] = 'DisplaySoftwareCenterOnly'
+        }
+        $deployment = New-CMApplicationDeployment @parameters
+        return [pscustomobject]@{ AssignmentID = $deployment.AssignmentID; Created = $true }
+    }
+    finally { Pop-Location }
+}
+
+function Remove-AUPCMDeployment {
+    # Removes every deployment of an application to a collection. Returns how many were removed.
+    param([Parameter(Mandatory)][string]$SiteCode, [Parameter(Mandatory)][string]$SiteServer,
+          [Parameter(Mandatory)][string]$AppName, [Parameter(Mandatory)][string]$Collection)
+
+    $ErrorActionPreference = 'Stop'
+    Connect-AUPCMSite -SiteCode $SiteCode -SiteServer $SiteServer
+    $existing = @(Get-AUPCMAppDeployment -SiteCode $SiteCode -AppName $AppName -Collection $Collection)
+    if (-not $existing) { return 0 }
+    Push-Location "$($SiteCode):\"
+    try { foreach ($deployment in $existing) { Remove-CMApplicationDeployment -InputObject $deployment -Force } }
+    finally { Pop-Location }
+    return $existing.Count
+}
+
+function Get-AUPCMCollectionDevices {
+    # Names of the devices in a collection
+    param([Parameter(Mandatory)][string]$SiteCode, [Parameter(Mandatory)][string]$Collection)
+
+    Push-Location "$($SiteCode):\"
+    try { @(Get-CMCollectionMember -CollectionName $Collection -ErrorAction Stop | ForEach-Object { $_.Name } | Sort-Object -Unique) }
+    finally { Pop-Location }
+}
+
+function Request-AUPCMPolicy {
+    # Asks the collection's clients to download policy now, through the client notification channel
+    param([Parameter(Mandatory)][string]$SiteCode, [Parameter(Mandatory)][string]$Collection)
+
+    Push-Location "$($SiteCode):\"
+    try { Invoke-CMClientAction -CollectionName $Collection -ActionType ClientNotificationRequestMachinePolicyNow -ErrorAction Stop }
+    finally { Pop-Location }
+}
+
+function Get-AUPCMDeploymentResults {
+    # Per-device result of an application's deployment to a collection, as the site sees it
+    # (SMS_AppDeploymentAssetDetails, filled from client state messages): Device, Status
+    # (Success, InProgress, RequirementsNotMet, Unknown, Error), EnforcementState.
+    param([Parameter(Mandatory)][string]$SiteCode, [Parameter(Mandatory)][string]$SiteServer,
+          [Parameter(Mandatory)][string]$AppName, [Parameter(Mandatory)][string]$Collection, [string]$AssignmentID)
+
+    $filter = "AppName='$($AppName.Replace("'", "\'"))' AND CollectionName='$($Collection.Replace("'", "\'"))'"
+    if ($AssignmentID) { $filter += " AND AssignmentID=$([int]$AssignmentID)" }
+    $rows = @(Get-CimInstance -ComputerName $SiteServer -Namespace "root\SMS\site_$SiteCode" -ClassName SMS_AppDeploymentAssetDetails -Filter $filter -ErrorAction Stop)
+    foreach ($row in $rows) {
+        $status = $script:AppStatusNames[[int]$row.AppStatusType]
+        [pscustomobject][ordered]@{
+            Device           = [string]$row.MachineName
+            Status           = if ($status) { $status } else { 'Unknown' }
+            EnforcementState = $row.EnforcementState
+            Source           = 'Site'
+        }
+    }
+}
+
+#endregion
+
 #region Environment check
 
 function Test-AUPCMEnvironment {
