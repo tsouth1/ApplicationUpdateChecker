@@ -3,6 +3,8 @@
 Working name for an end-to-end tool built on ApplicationUpdateChecker: **check → download → scan → package → test → publish**, with a WPF GUI.
 "AppUpdatePipeline" is a placeholder name and can be renamed.
 
+> **Revision 4 (2026-12-04, plan only).** The ConfigMgr environment values are recorded: content share, DP group, collections, app naming, folder layout and supersedence. Every one of them is a setting, editable in the GUI, so the tool can run in other environments. See [Environment settings](#environment-settings-rev-4). No code has changed.
+>
 > **Revision 3 (2026-12-04, plan only).** Review items R1–R6 are approved. R7 is **not** approved: VirusTotal's API docs bar the free key from business workflows, which was your condition. See [Review outcome](#review-outcome-rev-3). No code has changed.
 >
 > **Revision 2 (2026-12-04, plan only).** The dependency rules are relaxed: 7-Zip, IntuneWinAppUtil, Microsoft Graph, CVE lookups, VirusTotal, PSADT 4.x, MahApps.Metro, ControlzEx and Xaml.Behaviors are now allowed. PowerShell 7 is allowed if it earns its place. Revision 2 records the review of each one, the review of the mecm-packaging-manager hubs, and the items that still need your approval. No code has been changed for this revision. Phases 0 and 1 were built under revision 1 and are unaffected.
@@ -12,7 +14,9 @@ Working name for an end-to-end tool built on ApplicationUpdateChecker: **check �
 | Topic | Decision | Date |
 |---|---|---|
 | Testing | Deploy to a ConfigMgr **test collection** and read the deployment status back. Optional lab VM pre-test over **WinRM or SSH** (OpenSSH Server approved, R5), chosen per VM; **WinRM is the default**. | rev 1, rev 3 |
-| Packaging target | **ConfigMgr** Application, with content on a UNC share and distributed to DPs. | rev 1 |
+| Packaging target | **ConfigMgr** Application, with content on a UNC share and distributed to DPs. Values for this environment are under [Environment settings](#environment-settings-rev-4). | rev 1, rev 4 |
+| Supersedence | **Never automatic.** Superseding the previous version is a separate action an operator chooses per app. A setting allows automatic supersedence in other environments; it is off here. | rev 4 |
+| Environment values | **Every environment-specific value is a setting** (`settings.json`, edited in the GUI Settings view). Code ships with blank or generic defaults; this site's values live in this machine's `settings.json`. | rev 4 |
 | Intune | **In scope, built later and switched off.** Graph sign-in uses a **certificate**. The code can be built early, but it stays disabled until you are ready for Intune. | rev 2 |
 | App catalog | Generic and data-driven: CSV or ConfigMgr list, plus per-app overrides. No per-app packager scripts. | rev 1 |
 | Package format | **PSADT 4.x by default for EXE installers** and for any app with pre/post steps. **Plain msiexec wrappers for MSI.** Can be changed per app. | rev 2 |
@@ -197,9 +201,9 @@ AppUpdatePipeline/
    - **MSI:** plain msiexec install/uninstall wrappers.
    - **EXE, or any app with pre/post steps:** a **PSADT 4** package, built from `New-ADTTemplate` with a generated `Invoke-AppDeployToolkit.ps1` that uses `Start-ADTProcess`/`Start-ADTMsiProcess`, `Show-ADTInstallationWelcome -CloseProcesses` and `Uninstall-ADTApplication`.
    - **Every app:** a detection definition, `stage-manifest.json` and an icon.
-6. **Publish to ConfigMgr** (new): share copy with hash check, application and deployment type (Script DT pointing at `Invoke-AppDeployToolkit.exe` for PSADT), detection, DP distribution, optional supersedence.
+6. **Publish to ConfigMgr** (new): share copy with hash check into the folder from `ContentFolderPattern`, application named from `AppNameTemplate`, deployment type (Script DT pointing at `Invoke-AppDeployToolkit.exe` for PSADT), detection, distribution to `DistributionPointGroup`. Supersedence follows `SupersedenceMode`: Manual here, so the operator chooses it per app.
 7. **Test** (new): deploy Required to the test collection, trigger policy, poll status, then run the uninstall test. Optionally run a **WinRM lab-VM pre-test** first, with the same pass criteria.
-8. **Promote** (gated): production deployment after approval.
+8. **Promote** (gated): after approval, deploy to `PromoteCollection` ("ZZTest - Apps Prod" here). The test stage uses `TestCollection` ("ZZTest - Apps Pilot").
 9. **Publish to Intune** (deferred and disabled): `.intunewin` plus a Graph Win32 app, signed in with a certificate.
 10. **Report and notify**: CSV/HTML reports with package, test, scan and CVE columns. Reminders for overdue apps are mailed when an SMTP relay is configured; otherwise they are skipped with a log line.
 
@@ -208,7 +212,7 @@ AppUpdatePipeline/
 - **Applications grid:** deployed, latest, downloaded, packaged, scan, test, CVE (count, max CVSS, KEV) and overdue columns. Multi-select actions.
 - **App detail pane:** sources and candidates, analysis results, recipe overrides (format Auto/Plain/PSADT, switches, close-processes), switch confirmation, scan results with the override button, test and audit history.
 - **Settings:**
-  - ConfigMgr: site, share, DP group, collections, test and lab VMs
+  - ConfigMgr: every setting in [Environment settings](#environment-settings-rev-4) (site, content share and local path, folder pattern, DP group, test and promote collections, name template, supersedence mode), with a **Test connection** button that checks the site, share access for the site server account, the DP group and the collections. Plus lab VMs.
   - Keys (stored per user): `GITHUB_TOKEN`, NVD API key; SMTP relay settings (optional); lab VMs with WinRM or SSH transport
   - Intune (hidden until enabled): tenant, client ID, certificate thumbprint
   - Shared-mode data path
@@ -222,7 +226,7 @@ AppUpdatePipeline/
 | 0. Refactor | Scripts split into modules, Pester tests | Old command lines produce the same output | **Done** (93 tests) |
 | 1. Catalog | `catalog.json`, import, state, settings, audit log, CLI | Check and Download from the catalog match the old output | **Done** (136 tests) |
 | 2. Scan, analysis and packaging | Authenticode scan with signer tracking; analysis port **with 7-Zip**; switch database; plain MSI wrappers; **PSADT 4 generation**; detection; stage manifest; icon | Correct staged folders for MSI, NSIS, Inno, plain EXE and SFX samples; PSADT packages pass a local `-DeployMode Silent` dry check | Next |
-| 3. ConfigMgr publish | App/DT/detection, content, distribution, supersedence | App created in a lab site, content distributed | Needs the phase 3 confirmations |
+| 3. ConfigMgr publish | App/DT/detection, content, distribution, manual supersedence; environment settings added to `settings.json` | App created in site CHQ under the name template, content in `\\gw1\Sources\Applications\...`, distributed to Corp DPs | Ready (values in rev 4) |
 | 4. Testing | Test collection plus optional lab-VM pre-test over WinRM or SSH (key-based) | Pass and fail detected correctly for a good and a broken app, over both transports | |
 | 5. GUI | MahApps shell, grid, detail pane, settings, background jobs, roles | Full pipeline usable from the GUI | |
 | 6. Shared mode and roles | UNC data path, lock file, AD-group roles, per-user secrets | Two users working at once without losing an edit; viewers can't change anything | |
@@ -252,8 +256,22 @@ AppUpdatePipeline/
 
 All rev 2 and rev 3 questions are answered: R1–R6 approved, R7 not approved, fleet is Dell, HP and Lenovo (Lenovo added to the drivers hub), WinRM is the lab VM default, WSUS and script signing stay out, and there is no VirusTotal Premium.
 
-### Still to confirm before phase 3 (unchanged)
-- Site code and server, content share path, DP group name
-- Test collection name, and device or user targeting
-- Naming convention for ConfigMgr applications, e.g. `Publisher App Version`
-- Supersede the old app automatically, or ask each time
+The phase 3 confirmations are answered in rev 4 (below).
+
+## Environment settings (rev 4)
+
+Every value here is a setting in `settings.json` and in the GUI Settings view, so the tool can be pointed at another site, share or naming scheme without code changes. The code ships with the generic defaults; the values for this environment go into this machine's `settings.json`. All of them were checked read-only on 2026-12-04.
+
+| Setting | Generic default | This environment | Checked |
+|---|---|---|---|
+| `SiteCode` / `SiteServer` | blank | `CHQ` / `cm1.corp.contoso.com` | Already saved by the phase 1 ConfigMgr import |
+| `ContentShare` (UNC that ConfigMgr reads) | blank | `\\gw1\Sources` | Share exists; maps to `C:\Sources` on GW1 (this machine) |
+| `ContentLocalPath` (optional: local path of the same share, used for faster copies when the tool runs on the share host) | blank | `C:\Sources` | Exists. The tool uses it only when it runs on GW1, and ConfigMgr is always given the UNC path. |
+| `ContentFolderPattern` | `Applications\{Publisher}\{Name}\{Version}_{Arch}` | same | Example: `\\gw1\Sources\Applications\Igor Pavlov\7-Zip\26.06_x64`. One folder per version, so older content stays for rollback. |
+| `DistributionPointGroup` | blank | `Corp DPs` | Exists, 1 member |
+| `TestCollection` | blank | `ZZTest - Apps Pilot` (CHQ0005C) | Exists, 1 device |
+| `PromoteCollection` | blank | `ZZTest - Apps Prod` (CHQ0005D) | Exists, **0 devices** for now. "ZZTest - OSD" is not used. |
+| `AppNameTemplate` | `{Name} {Arch} {Version}` | same | Example: `7-Zip x64 26.06`. `{Name}` is the original name with any version in it removed, so `WinSCP 6.3.4` at 6.7.1 becomes `WinSCP x64 6.7.1`. |
+| `SupersedenceMode` | `Manual` (choices: `Manual`, `Automatic`) | `Manual` | Never automatic here; the operator supersedes per app |
+
+Share permissions on `Sources` checked: the site server account `CORP\CM1$` has Full on the share and FullControl on `C:\Sources`, so ConfigMgr can read content for distribution. Existing ZZTest apps keep their content on `\\CM1.corp.contoso.com\Sources`, and new apps from this tool use `\\gw1\Sources`. The GUI's **Test connection** repeats these checks for whatever values are set.
