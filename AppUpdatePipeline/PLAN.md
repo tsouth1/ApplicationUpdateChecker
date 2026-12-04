@@ -3,6 +3,8 @@
 Working name for an end-to-end tool built on ApplicationUpdateChecker: **check → download → scan → package → test → publish**, with a WPF GUI.
 "AppUpdatePipeline" is a placeholder name and can be renamed.
 
+> **Phase 3 built (2026-12-04).** Publish to ConfigMgr: content copy, application and deployment type, distribution, manual supersedence, and a site check. Verified in CHQ with two apps. See [Phase 3 notes](#phase-3-notes).
+>
 > **Phase 2 built (2026-12-04).** Scan, Analyze, Approve and Package stages, with plain MSI wrappers and PSADT 4 packages. 7-Zip is installed and the self-extractor path is verified. A real PSADT install run waits for your go-ahead. See [Phase 2 notes](#phase-2-notes).
 >
 > **Revision 4 (2026-12-04, plan only).** The ConfigMgr environment values are recorded: content share, DP group, collections, app naming, folder layout and supersedence. Every one of them is a setting, editable in the GUI, so the tool can run in other environments. See [Environment settings](#environment-settings-rev-4). No code has changed.
@@ -234,7 +236,7 @@ AppUpdatePipeline/
 | 0. Refactor | Scripts split into modules, Pester tests | Old command lines produce the same output | **Done** (93 tests) |
 | 1. Catalog | `catalog.json`, import, state, settings, audit log, CLI | Check and Download from the catalog match the old output | **Done** (136 tests) |
 | 2. Scan, analysis and packaging | Authenticode scan with signer tracking; analysis port **with 7-Zip**; switch database; plain MSI wrappers; **PSADT 4 generation**; detection; stage manifest; icon | Correct staged folders for MSI, NSIS, Inno, plain EXE and SFX samples; PSADT packages pass a local `-DeployMode Silent` dry check | **Built** (250 tests); one check open, see [Phase 2 notes](#phase-2-notes) |
-| 3. ConfigMgr publish | App/DT/detection, content, distribution, manual supersedence; environment settings added to `settings.json` | App created in site CHQ under the name template, content in `\\gw1\Sources\Applications\...`, distributed to Corp DPs | Next (values in rev 4) |
+| 3. ConfigMgr publish | App/DT/detection, content, distribution, manual supersedence; environment settings added to `settings.json` | App created in site CHQ under the name template, content in `\\gw1\Sources\Applications\...`, distributed to Corp DPs | **Built and verified in CHQ** (273 tests), see [Phase 3 notes](#phase-3-notes) |
 | 4. Testing | Test collection plus optional lab-VM pre-test over WinRM or SSH (key-based) | Pass and fail detected correctly for a good and a broken app, over both transports | |
 | 5. GUI | MahApps shell, grid, detail pane, settings, background jobs, roles | Full pipeline usable from the GUI | |
 | 6. Shared mode and roles | UNC data path, lock file, AD-group roles, per-user secrets | Two users working at once without losing an edit; viewers can't change anything | |
@@ -283,6 +285,29 @@ Two more were analysed: Notepad++ (NSIS) and 7-Zip's setup EXE.
 - **Review verdict.** An unsigned installer (Review) is still packaged, with a warning. Only Blocked stops it.
 - **Path length.** Package folder names are capped at 40 characters of the app name. Windows PowerShell 5.1 cannot create paths over 260 characters, and PSADT nests files 96 characters deep, so a package root that is too long is refused with a clear message.
 - **Not packaged in this version:** MSIX, MSP, ZIP and portable apps are analysed but marked not packageable.
+
+### Phase 3 notes
+
+**Built:**
+- `AUP.ConfigMgr` publish functions: content copy with SHA256 verification, Script deployment type with MSI product code or script detection, distribution, supersedence (set and remove), and the environment check.
+- Catalog stages `Publish` and `Supersede`, CLI stages `TestSite`, `Publish` and `Supersede`, and the rev 4 environment settings in `settings.json`, plus `CMApplicationFolder`, `EstimatedRuntimeMins` and `MaximumRuntimeMins`.
+- This machine's values are in `AppUpdatePipeline\Data\settings.json`, which is git-ignored.
+
+**Verified in CHQ on 2026-12-04:**
+- **TestSite:** every check passed. That covers the site, the share and write access to it, `CORP\CM1$` read access, `C:\Sources`, Corp DPs (1 member), Pilot (1 device) and Prod (0 devices).
+- **Published:** `PuTTY x64 0.85.0.0` (plain MSI, product code detection) and `WinMerge x64 2.16.60.2` (PSADT, script detection).
+  - Content went to `\\gw1\Sources\Applications\Simon Tatham\PuTTY\0.85.0.0_x64` and `...\Thingamahoochie Software\WinMerge\2.16.60.2_x64`. It was written through `C:\Sources`, and ConfigMgr was given the UNC path.
+  - Deployment types: System context, hidden, 60-minute maximum, icons set. WinMerge also has a repair command.
+  - Distribution to Corp DPs succeeded for both.
+- **Rerun:** publishing again leaves both applications unchanged ("already exists with this content").
+- **Supersedence:** set from PuTTY to `ZZTest Unused App`, read back, then removed. The ZZTest app was left as it was.
+- **Not deployed:** nothing was deployed to any collection. Deployments start in phase 4.
+
+**Design choices:**
+- **Existing applications** are never modified. If the name already exists with the same content it is reported as already published; with other content, the publish fails.
+- **Content folders** are per version. A folder that already holds the same files is reused; a folder with different files is replaced only with `-Force`.
+- **Folder move and distribution** problems after the application exists are logged as warnings, not thrown, so the catalog still records the application.
+- **App names** come from the ConfigMgr application name the app was imported with, with version and architecture removed, then the template is applied.
 
 ## Risks and open items
 

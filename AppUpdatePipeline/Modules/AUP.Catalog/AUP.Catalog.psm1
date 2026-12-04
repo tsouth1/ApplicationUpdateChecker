@@ -18,6 +18,7 @@ Import-Module (Join-Path $PSScriptRoot '..\AUP.Download\AUP.Download.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Security\AUP.Security.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Analysis\AUP.Analysis.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Package\AUP.Package.psd1')
+Import-Module (Join-Path $PSScriptRoot '..\AUP.ConfigMgr\AUP.ConfigMgr.psd1')
 
 $script:CatalogSchemaVersion = 1
 
@@ -87,6 +88,13 @@ $script:StateFields = [ordered]@{
     PackageFormat       = ''
     LastPackaged        = ''
     PackageError        = ''
+    PublishedVersion    = ''
+    PublishedName       = ''
+    PublishedContent    = ''
+    LastPublished       = ''
+    PublishError        = ''
+    PreviousPublishedName = ''
+    SupersededName      = ''
 }
 
 $script:DefaultSettings = [ordered]@{
@@ -103,6 +111,18 @@ $script:DefaultSettings = [ordered]@{
     ReviewEveryDays     = 30
     SiteCode            = ''
     SiteServer          = ''
+    # ConfigMgr publishing: blank or generic here; each environment sets its own values
+    ContentShare           = ''
+    ContentLocalPath       = ''
+    ContentFolderPattern   = 'Applications\{Publisher}\{Name}\{Version}_{Arch}'
+    DistributionPointGroup = ''
+    TestCollection         = ''
+    PromoteCollection      = ''
+    AppNameTemplate        = '{Name} {Arch} {Version}'
+    SupersedenceMode       = 'Manual'
+    CMApplicationFolder    = ''
+    EstimatedRuntimeMins   = 15
+    MaximumRuntimeMins     = 60
 }
 
 #region Time and paths
@@ -1120,6 +1140,142 @@ function Invoke-AUPCatalogPackage {
 
 #endregion
 
+#region Publish
+
+function Get-AUPPublishCandidates {
+    # Apps to publish: packaged, with the package folder present, and not yet published at the
+    # packaged version (or named by -AppName with -Force)
+    param([Parameter(Mandatory)]$Catalog, [string[]]$AppName, [switch]$Force)
+
+    foreach ($app in Get-AUPCatalogApp -Catalog $Catalog -Name $AppName -EnabledOnly) {
+        if (-not $app.State.PackagedVersion -or -not $app.State.PackagePath -or -not (Test-Path -LiteralPath $app.State.PackagePath)) { continue }
+        if (-not $Force -and $app.State.PublishedVersion -eq $app.State.PackagedVersion) { continue }
+        $app
+    }
+}
+
+function Get-AUPAppBaseName {
+    # The name the ConfigMgr name and content folder are built from: the ConfigMgr application
+    # name the app was imported with, else the catalog name
+    param([Parameter(Mandatory)]$App)
+    if ($App.ConfigMgr.ApplicationName) { return [string]$App.ConfigMgr.ApplicationName }
+    return [string]$App.AppName
+}
+
+function Invoke-AUPAppPublish {
+    # Publishes one packaged app to ConfigMgr and records it. Returns a row with Status
+    # Published, AlreadyPublished or Failed.
+    param([Parameter(Mandatory)]$App, [Parameter(Mandatory)]$Settings, [Parameter(Mandatory)][string]$DataPath,
+          [string]$Architecture = 'x64', [switch]$Force)
+
+    $version = $App.State.PackagedVersion
+    $arch = Get-AUPAppArchitecture $App $Architecture
+    $row = [pscustomobject][ordered]@{ Id = $App.Id; Version = $version; Status = ''; Name = ''; Content = ''; Superseded = ''; Reason = '' }
+    Write-AUPLog "$($App.AppName) $version"
+
+    if ($App.Security.Verdict -eq 'Blocked') {
+        $row.Status = 'Failed'; $row.Reason = "Scan verdict Blocked: $($App.Security.Reason)"
+        $App.State.PublishError = $row.Reason
+        Write-AUPLog "  $($row.Reason)" 'WARN'
+        return $row
+    }
+
+    try {
+        $result = Publish-AUPCMApplication -PackagePath $App.State.PackagePath -Settings $Settings -Name (Get-AUPAppBaseName $App) `
+            -Publisher $App.Publisher -Version $version -Arch $arch -AppId $App.Id -Force:$Force `
+            -Description "Packaged by AppUpdatePipeline from catalog app '$($App.Id)'."
+    }
+    catch {
+        $row.Status = 'Failed'; $row.Reason = $_.Exception.Message
+        $App.State.PublishError = $row.Reason
+        Write-AUPLog "  Failed: $($row.Reason)" 'WARN'
+        Write-AUPAudit -DataPath $DataPath -Action 'Publish' -AppId $App.Id -Detail "Failed $version`: $($row.Reason)"
+        return $row
+    }
+
+    if ($App.State.PublishedName -and $App.State.PublishedName -ne $result.Name) { $App.State.PreviousPublishedName = $App.State.PublishedName }
+    $App.State.PublishedVersion = $version
+    $App.State.PublishedName = $result.Name
+    $App.State.PublishedContent = $result.ContentUnc
+    $App.State.LastPublished = Format-AUPTime (Get-AUPUtcNow)
+    $App.State.PublishError = ''
+    $row.Status = if ($result.Created) { 'Published' } else { 'AlreadyPublished' }
+    $row.Name = $result.Name
+    $row.Content = $result.ContentUnc
+    Write-AUPAudit -DataPath $DataPath -Action 'Publish' -AppId $App.Id -Detail (
+        "$($row.Status) '$($result.Name)' with content $($result.ContentUnc)" + $(if ($result.Distributed) { ", distributed to $($Settings.DistributionPointGroup)" }))
+
+    if ($result.Created -and $Settings.SupersedenceMode -eq 'Automatic') {
+        $old = Get-AUPSupersedeTarget -App $App
+        if ($old) {
+            try {
+                [void](Set-AUPCatalogSupersedence -App $App -Settings $Settings -DataPath $DataPath -Supersedes $old)
+                $row.Superseded = $old
+            }
+            catch { Write-AUPLog "  Automatic supersedence of '$old' failed: $($_.Exception.Message)" 'WARN' }
+        }
+    }
+    return $row
+}
+
+function Invoke-AUPCatalogPublish {
+    # Publishes every packaged app not yet published (see Get-AUPPublishCandidates), saves the
+    # catalog and writes PublishLog_<timestamp>.csv. Returns one row per app.
+    param([Parameter(Mandatory)]$Catalog, [Parameter(Mandatory)]$Settings, [string[]]$AppName,
+          [string]$Architecture = 'x64', [switch]$Force, [string]$ReportDirectory)
+
+    $apps = @(Get-AUPPublishCandidates -Catalog $Catalog -AppName $AppName -Force:$Force)
+    if ($apps.Count -eq 0) {
+        Write-AUPLog 'Nothing to publish. Package updates first, or every package is already published.'
+        return
+    }
+    Write-AUPLog "Publishing $($apps.Count) application(s) to site $($Settings.SiteCode)"
+    $rows = @(foreach ($app in $apps) {
+        Invoke-AUPAppPublish -App $app -Settings $Settings -DataPath $Catalog.DataPath -Architecture $Architecture -Force:$Force
+    })
+    Save-AUPCatalog $Catalog
+
+    if ($ReportDirectory) {
+        New-Item -ItemType Directory -Force -Path $ReportDirectory | Out-Null
+        $logPath = Join-Path $ReportDirectory "PublishLog_$(Get-AUPTimestamp).csv"
+        $rows | Export-Csv -Path $logPath -NoTypeInformation
+        Write-AUPLog "Publish log: $logPath"
+    }
+    $summary = ($rows | Group-Object Status | ForEach-Object { "$($_.Name): $($_.Count)" }) -join ' | '
+    Write-AUPLog "Publish done. $summary"
+    return $rows
+}
+
+function Get-AUPSupersedeTarget {
+    # The application a newly published version supersedes: the version this tool published
+    # before, else the ConfigMgr application the app was imported from
+    param([Parameter(Mandatory)]$App)
+
+    foreach ($name in $App.State.PreviousPublishedName, $App.ConfigMgr.ApplicationName) {
+        if ($name -and $name -ne $App.State.PublishedName) { return [string]$name }
+    }
+    return ''
+}
+
+function Set-AUPCatalogSupersedence {
+    # Makes the app's published application supersede an older one (-Supersedes, else
+    # Get-AUPSupersedeTarget) and records it. -Uninstall removes the old version first.
+    param([Parameter(Mandatory)]$App, [Parameter(Mandatory)]$Settings, [Parameter(Mandatory)][string]$DataPath,
+          [string]$Supersedes, [switch]$Uninstall)
+
+    if (-not $App.State.PublishedName) { throw "$($App.AppName) has not been published; run the Publish stage first." }
+    if (-not $Supersedes) { $Supersedes = Get-AUPSupersedeTarget -App $App }
+    if (-not $Supersedes) { throw "No older application known for $($App.AppName); name it with -Supersedes." }
+
+    $result = Set-AUPCMSupersedence -SiteCode $Settings.SiteCode -SiteServer $Settings.SiteServer -NewName $App.State.PublishedName -OldName $Supersedes -Uninstall:$Uninstall
+    $App.State.SupersededName = $Supersedes
+    Write-AUPLog "  '$($App.State.PublishedName)' supersedes '$Supersedes'$(if ($Uninstall) { ' (uninstalling it first)' })"
+    Write-AUPAudit -DataPath $DataPath -Action 'Supersede' -AppId $App.Id -Detail "'$($App.State.PublishedName)' supersedes '$Supersedes'; uninstall $([bool]$Uninstall); $($result.Pairs) deployment type pair(s)"
+    return $result
+}
+
+#endregion
+
 #region Status
 
 function Get-AUPCatalogStatus {
@@ -1149,6 +1305,8 @@ function Get-AUPCatalogStatus {
             Confirmed   = [bool]$app.Approvals.SwitchesConfirmed
             Packaged    = $app.State.PackagedVersion
             Format      = $app.State.PackageFormat
+            Published   = $app.State.PublishedVersion
+            CMName      = $app.State.PublishedName
             DaysPending = $days
             Overdue     = ($null -ne $days -and $days -ge $limit)
             LastChecked = $app.State.LastChecked

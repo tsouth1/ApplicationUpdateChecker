@@ -1,6 +1,6 @@
 # Pester 3.4 tests (the version that ships with Windows PowerShell 5.1)
 $moduleRoot = Join-Path $PSScriptRoot '..\Modules'
-foreach ($name in 'AUP.Core', 'AUP.Sources', 'AUP.Download', 'AUP.Security', 'AUP.Analysis', 'AUP.Package', 'AUP.Catalog') {
+foreach ($name in 'AUP.Core', 'AUP.Sources', 'AUP.Download', 'AUP.Security', 'AUP.Analysis', 'AUP.Package', 'AUP.ConfigMgr', 'AUP.Catalog') {
     Import-Module (Join-Path $moduleRoot "$name\$name.psd1") -Force
 }
 . (Join-Path $PSScriptRoot 'TestHelpers.ps1')
@@ -532,5 +532,70 @@ Describe 'Analyze, Approve and Package' {
         [void](New-DownloadedApp -Catalog $catalog -Id 'unknown' -AppName 'Unknown App' -File $exe)
         [void](Invoke-AUPCatalogAnalyze -Catalog $catalog -AppName 'unknown')
         { Approve-AUPAppSwitches -Catalog $catalog -Id 'unknown' } | Should Throw 'InstallArgs'
+    }
+}
+
+Describe 'Publish and supersede' {
+    Mock -ModuleName AUP.Catalog Write-AUPLog { }
+    Mock -ModuleName AUP.Catalog Publish-AUPCMApplication {
+        [pscustomobject]@{ Name = "$Name $Arch $Version"; ContentUnc = "\\srv\share\$Name\$Version\"; Created = $true; Distributed = $true; ContentCopied = $true }
+    }
+    Mock -ModuleName AUP.Catalog Set-AUPCMSupersedence { [pscustomobject]@{ NewName = $NewName; OldName = $OldName; Pairs = 1; Uninstall = [bool]$Uninstall } }
+
+    function New-PackagedApp($Catalog, [string]$Id, [string]$Version) {
+        $folder = Join-Path $TestDrive "pkg-$Id-$Version"
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        $app = New-AUPAppRecord -Id $Id -AppName 'App 1.0' -Publisher 'Test'
+        $app.ConfigMgr.ApplicationName = 'App 1.0'
+        $app.State.PackagedVersion = $Version
+        $app.State.PackagePath = $folder
+        $Catalog.Apps.Add($app)
+        return $app
+    }
+    $settings = [pscustomobject]@{ SiteCode = 'TST'; SiteServer = 'cm'; SupersedenceMode = 'Manual'; DistributionPointGroup = 'DPs' }
+
+    It 'publishes a packaged app once and records it' {
+        $catalog = New-TestCatalog
+        $app = New-PackagedApp $catalog 'app' '2.0'
+        $rows = @(Invoke-AUPCatalogPublish -Catalog $catalog -Settings $settings)
+        $rows[0].Status | Should BeExactly 'Published'
+        $app.State.PublishedVersion | Should BeExactly '2.0'
+        $app.State.PublishedName | Should BeExactly 'App 1.0 x64 2.0'
+        @(Get-AUPPublishCandidates -Catalog $catalog).Count | Should Be 0
+        Assert-MockCalled -ModuleName AUP.Catalog Set-AUPCMSupersedence -Times 0 -Exactly
+        (Get-AUPAuditLog -DataPath $catalog.DataPath -AppId 'app' -Last 1).Action | Should BeExactly 'Publish'
+    }
+    It 'keeps the previous name and supersedes it on request' {
+        $catalog = New-TestCatalog
+        $app = New-PackagedApp $catalog 'app' '2.0'
+        [void](Invoke-AUPCatalogPublish -Catalog $catalog -Settings $settings)
+        $app.State.PackagedVersion = '3.0'
+        [void](Invoke-AUPCatalogPublish -Catalog $catalog -Settings $settings)
+        $app.State.PreviousPublishedName | Should BeExactly 'App 1.0 x64 2.0'
+        $result = Set-AUPCatalogSupersedence -App $app -Settings $settings -DataPath $catalog.DataPath -Uninstall
+        $result.OldName | Should BeExactly 'App 1.0 x64 2.0'
+        $result.Uninstall | Should Be $true
+        $app.State.SupersededName | Should BeExactly 'App 1.0 x64 2.0'
+    }
+    It 'supersedes the imported ConfigMgr application automatically when asked to' {
+        $catalog = New-TestCatalog
+        $app = New-PackagedApp $catalog 'auto' '2.0'
+        $auto = [pscustomobject]@{ SiteCode = 'TST'; SiteServer = 'cm'; SupersedenceMode = 'Automatic'; DistributionPointGroup = 'DPs' }
+        $rows = @(Invoke-AUPCatalogPublish -Catalog $catalog -Settings $auto)
+        $rows[0].Superseded | Should BeExactly 'App 1.0'
+    }
+    It 'records a failed publish without marking it published' {
+        Mock -ModuleName AUP.Catalog Publish-AUPCMApplication { throw 'site down' }
+        $catalog = New-TestCatalog
+        $app = New-PackagedApp $catalog 'fail' '2.0'
+        $rows = @(Invoke-AUPCatalogPublish -Catalog $catalog -Settings $settings)
+        $rows[0].Status | Should BeExactly 'Failed'
+        $app.State.PublishedVersion | Should BeExactly ''
+        $app.State.PublishError | Should BeExactly 'site down'
+    }
+    It 'needs a published app before superseding' {
+        $catalog = New-TestCatalog
+        $app = New-PackagedApp $catalog 'none' '2.0'
+        { Set-AUPCatalogSupersedence -App $app -Settings $settings -DataPath $catalog.DataPath } | Should Throw 'Publish stage first'
     }
 }

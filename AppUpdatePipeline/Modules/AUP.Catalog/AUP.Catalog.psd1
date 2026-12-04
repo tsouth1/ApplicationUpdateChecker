@@ -43,6 +43,12 @@
         'Get-AUPPackageCandidates'
         'Invoke-AUPAppPackage'
         'Invoke-AUPCatalogPackage'
+        'Get-AUPPublishCandidates'
+        'Get-AUPAppBaseName'
+        'Invoke-AUPAppPublish'
+        'Invoke-AUPCatalogPublish'
+        'Get-AUPSupersedeTarget'
+        'Set-AUPCatalogSupersedence'
         'Get-AUPCatalogStatus'
     )
     CmdletsToExport   = @()

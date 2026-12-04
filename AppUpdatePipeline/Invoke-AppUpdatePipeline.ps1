@@ -29,6 +29,17 @@
                 plain msiexec wrappers for MSI, PSAppDeployToolkit 4 for EXE (or as the app's
                 recipe says), with Files\, Detect-Application.ps1, stage-manifest.json and
                 icon.png, then dry-checks it. Writes PackageLog_<timestamp>.csv.
+      TestSite  Checks the ConfigMgr settings: site, content share (reachable, writable, readable
+                by the site server), DP group, test and promote collections. Changes nothing.
+      Publish   Copies each new package to ContentShare (folder from ContentFolderPattern,
+                verified by SHA256), creates the application (name from AppNameTemplate) with a
+                Script deployment type and detection, and distributes it to
+                DistributionPointGroup. Existing applications are never changed.
+                Writes PublishLog_<timestamp>.csv. With SupersedenceMode Automatic the new
+                application also supersedes the previous one.
+      Supersede Makes the published application of one app (-AppName) supersede the version
+                before it, or -Supersedes '<application name>'. -UninstallPrevious removes the
+                old version first.
       Export    Writes the catalog as an editable CSV to -ExportPath, for re-import.
       Status    Shows one line per app: deployed, latest, downloaded, scan, packaged, overdue.
 
@@ -47,6 +58,10 @@
 
 .PARAMETER Reason
     Why the scan result is overridden; recorded in the catalog and the audit log.
+
+.PARAMETER Supersedes
+    With Supersede: the ConfigMgr application to supersede, when it is not the previous
+    version this tool published or the application the app was imported from.
 
 .EXAMPLE
     .\Invoke-AppUpdatePipeline.ps1 -Stage Import -CsvPath .\apps.csv
@@ -70,7 +85,15 @@
 .EXAMPLE
     .\Invoke-AppUpdatePipeline.ps1 -Stage Override, Package -AppName 7-zip -Reason 'Unsigned upstream; hash matches the winget manifest'
 
+.EXAMPLE
+    .\Invoke-AppUpdatePipeline.ps1 -Stage TestSite, Publish, Status
+
+.EXAMPLE
+    .\Invoke-AppUpdatePipeline.ps1 -Stage Supersede -AppName 7-zip -UninstallPrevious
+
 .NOTES
+    Publishing needs the ConfigMgr console on this machine and the ConfigMgr settings in
+    settings.json (SiteCode, SiteServer, ContentShare, DistributionPointGroup, ...).
     Requires PowerShell 5.1 or later. Prerequisites are those of Get-AppVersions1.ps1 and
     Save-AppInstallers.ps1. PSADT packages need the PSAppDeployToolkit module (installed from
     PSGallery when missing). Self-extracting installers need 7-Zip.
@@ -78,7 +101,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Import', 'Check', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'Export', 'Status')]
+    [ValidateSet('Import', 'Check', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'TestSite', 'Publish', 'Supersede', 'Export', 'Status')]
     [string[]]$Stage,
 
     [string]$DataPath,
@@ -105,6 +128,10 @@ param(
 
     # Override
     [string]$Reason,
+
+    # Supersede
+    [string]$Supersedes,
+    [switch]$UninstallPrevious,
 
     # Export
     [string]$ExportPath
@@ -144,8 +171,9 @@ if ('Override' -in $Stage) {
     [void](Get-SingleApp 'Override')
 }
 if ('Approve' -in $Stage) { [void](Get-SingleApp 'Approve') }
+if ('Supersede' -in $Stage) { [void](Get-SingleApp 'Supersede') }
 
-$order = 'Import', 'Check', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'Export', 'Status'
+$order = 'Import', 'Check', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'TestSite', 'Publish', 'Supersede', 'Export', 'Status'
 foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
     Write-AUPLog "=== $current ==="
     switch ($current) {
@@ -214,6 +242,22 @@ foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
                 -SevenZipPath $settings.SevenZipPath -Architecture $effective.Architecture -Scope $effective.Scope -Force:$Force `
                 -ReportDirectory $settings.ReportRoot)
         }
+        'TestSite' {
+            $checks = @(Test-AUPCMEnvironment -Settings $settings)
+            $checks | Format-Table Check, Ok, Detail -AutoSize | Out-String -Width 250
+            $failed = @($checks | Where-Object { -not $_.Ok })
+            if ($failed) { Write-AUPLog "$($failed.Count) check(s) failed: $(($failed | ForEach-Object { $_.Check }) -join ', ')" 'WARN' }
+            else { Write-AUPLog 'All ConfigMgr checks passed.' }
+        }
+        'Publish' {
+            [void](Invoke-AUPCatalogPublish -Catalog $catalog -Settings $settings -AppName $AppName -Architecture $effective.Architecture `
+                -Force:$Force -ReportDirectory $settings.ReportRoot)
+        }
+        'Supersede' {
+            $app = Get-SingleApp 'Supersede'
+            [void](Set-AUPCatalogSupersedence -App $app -Settings $settings -DataPath $catalog.DataPath -Supersedes $Supersedes -Uninstall:$UninstallPrevious)
+            Save-AUPCatalog $catalog
+        }
         'Export' {
             $path = if ($ExportPath) { $ExportPath } else { Join-Path $settings.ReportRoot "CatalogExport_$(Get-AUPTimestamp).csv" }
             $folder = Split-Path -Parent ([IO.Path]::GetFullPath($path))
@@ -223,7 +267,7 @@ foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
         }
         'Status' {
             Get-AUPCatalogStatus -Catalog $catalog -AppName $AppName -ReviewEveryDays $settings.ReviewEveryDays |
-                Format-Table Id, Deployed, Latest, Status, Downloaded, Scan, Installer, Confirmed, Packaged, Format, DaysPending, Overdue -AutoSize |
+                Format-Table Id, Deployed, Latest, Status, Downloaded, Scan, Installer, Confirmed, Packaged, Format, Published, DaysPending, Overdue -AutoSize |
                 Out-String -Width 250
         }
     }

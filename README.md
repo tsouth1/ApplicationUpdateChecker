@@ -19,7 +19,7 @@ Both scripts are thin wrappers over the modules in `AppUpdatePipeline\Modules`. 
 | `AUP.Core` | Logging, version comparison, name matching, GitHub headers, PSGallery module install |
 | `AUP.Sources` | The 8 version sources, automatic WinGet/Evergreen/Chocolatey ID lookup, per-row check and report |
 | `AUP.Download` | winget manifest parsing and installer selection, downloads with hash and web-page checks, winget download fallback |
-| `AUP.ConfigMgr` | ConfigMgr site connection and the deployed-application list |
+| `AUP.ConfigMgr` | ConfigMgr site connection, deployed-application list, content copy, application publishing, supersedence, site checks |
 | `AUP.Security` | Scan stage: Authenticode signature, signer tracking, Pass/Review/Blocked verdicts |
 | `AUP.Analysis` | Analyze stage: installer type, PE and MSI metadata, 7-Zip payloads, silent switches, detection |
 | `AUP.Package` | Package stage: plain msiexec wrappers, PSAppDeployToolkit 4 packages, detection scripts, icons, stage manifests, dry check |
@@ -56,6 +56,30 @@ The data folder is `AppUpdatePipeline\Data` (git-ignored), or `-DataPath`, or `$
 - **Analyze:** MSI, NSIS, Inno Setup, InstallShield, WiX Burn, Advanced Installer, BitRock, Squirrel, and 7-Zip/WinRAR self-extractors (unpacked with 7-Zip). Switches come from the winget manifest when the download came from it, otherwise from the switch database.
 - **Package:** each package lands in `Packages\<App>_<Version>_<Arch>` with `Files\`, `Detect-Application.ps1`, `stage-manifest.json` and `icon.png`. MSI installers get plain `install.cmd`/`uninstall.cmd` wrappers. EXE installers, and apps with processes to close or extra steps, get a PSAppDeployToolkit 4 package (`Invoke-AppDeployToolkit.exe -DeploymentType Install -DeployMode Silent`). Every package is dry-checked, and PSADT scripts are checked against the toolkit bundled in the package. Nothing is installed.
 - **Recipes:** per-app overrides (`Format` Auto/Plain/PSADT, `InstallArgs`, `UninstallArgs`, `UninstallCommand`, `CloseProcesses`, plus pre/post steps and detection) are set with `Set-AUPAppRecipe`, or through the Export/Import CSV columns.
+
+### Publish to ConfigMgr
+
+```powershell
+# Check the ConfigMgr settings (site, share, DP group, collections), then publish new packages
+.\AppUpdatePipeline\Invoke-AppUpdatePipeline.ps1 -Stage TestSite, Publish, Status
+# Supersede the previous version of one app (never automatic unless SupersedenceMode is Automatic)
+.\AppUpdatePipeline\Invoke-AppUpdatePipeline.ps1 -Stage Supersede -AppName 7-zip -UninstallPrevious
+```
+
+Publishing copies the package to `ContentShare` in the folder from `ContentFolderPattern` and checks every file's SHA256. It then creates the application, named by `AppNameTemplate`. The application gets a Script deployment type: System context, hidden, with detection by MSI product code or by the package's `Detect-Application.ps1`. Finally the content is distributed to `DistributionPointGroup`. An existing application with the same name is never changed. Set the site values in `settings.json` in the data folder:
+
+| Setting | Example |
+|---|---|
+| `SiteCode`, `SiteServer` | `PS1`, `cm01.contoso.local` |
+| `ContentShare` (UNC given to ConfigMgr) | `\\server\Sources` |
+| `ContentLocalPath` (optional, faster copies on the share host) | `C:\Sources` |
+| `ContentFolderPattern` | `Applications\{Publisher}\{Name}\{Version}_{Arch}` |
+| `DistributionPointGroup` | `All DPs` |
+| `TestCollection`, `PromoteCollection` | used by the test and promote stages |
+| `AppNameTemplate` | `{Name} {Arch} {Version}` (e.g. `7-Zip x64 26.06`) |
+| `SupersedenceMode` | `Manual` (default) or `Automatic` |
+| `CMApplicationFolder` (optional console folder under Application) | `AppUpdatePipeline` |
+| `EstimatedRuntimeMins`, `MaximumRuntimeMins` | `15`, `60` |
 
 PSADT packages need the PSAppDeployToolkit 4 module, which is installed from PSGallery when missing. Self-extracting installers need 7-Zip. Third-party notices are in [AppUpdatePipeline/THIRD-PARTY-NOTICES.md](AppUpdatePipeline/THIRD-PARTY-NOTICES.md).
 
