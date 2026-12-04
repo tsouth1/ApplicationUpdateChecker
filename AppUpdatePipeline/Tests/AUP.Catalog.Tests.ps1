@@ -1,0 +1,350 @@
+# Pester 3.4 tests (the version that ships with Windows PowerShell 5.1)
+$moduleRoot = Join-Path $PSScriptRoot '..\Modules'
+foreach ($name in 'AUP.Core', 'AUP.Sources', 'AUP.Download', 'AUP.Catalog') {
+    Import-Module (Join-Path $moduleRoot "$name\$name.psd1") -Force
+}
+
+function New-UtcTime([int]$Year, [int]$Month, [int]$Day) {
+    New-Object DateTime($Year, $Month, $Day, 0, 0, 0, [DateTimeKind]::Utc)
+}
+
+function New-TestCatalog {
+    # An empty catalog in a fresh folder under TestDrive
+    $path = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    Get-AUPCatalog -DataPath $path
+}
+
+function New-InputRow([hashtable]$Values) {
+    $row = [ordered]@{ AppName = ''; Publisher = ''; InstalledVersion = ''; Source = ''; SourceId = '' }
+    foreach ($key in $Values.Keys) { $row[$key] = $Values[$key] }
+    [pscustomobject]$row
+}
+
+Describe 'Ids and records' {
+    It 'New-AUPAppId makes a slug and keeps ids unique' {
+        New-AUPAppId -AppName 'Notepad++ (64-bit)' -ExistingIds @() | Should BeExactly 'notepad-64-bit'
+        New-AUPAppId -AppName '7-Zip' -ExistingIds @('7-zip', '7-zip-2') | Should BeExactly '7-zip-3'
+        New-AUPAppId -AppName '+++' -ExistingIds @() | Should BeExactly 'app'
+    }
+    It 'ConvertTo-AUPAppRecord fills missing fields with defaults and drops unknown ones' {
+        $old = [pscustomobject]@{ Id = 'a'; AppName = 'A'; Unknown = 1; State = [pscustomobject]@{ LatestVersion = '2.0' } }
+        $record = ConvertTo-AUPAppRecord $old
+        $record.State.LatestVersion | Should BeExactly '2.0'
+        $record.State.DownloadedVersion | Should BeExactly ''
+        $record.Enabled | Should Be $true
+        $record.Lookup.WinGetId | Should BeExactly ''
+        $record.PSObject.Properties['Unknown'] | Should BeNullOrEmpty
+    }
+}
+
+Describe 'Catalog storage' {
+    Mock -ModuleName AUP.Catalog Write-AUPLog { }
+
+    It 'saves and loads a catalog with a single app as a list' {
+        $catalog = New-TestCatalog
+        $catalog.Apps.Add((New-AUPAppRecord -Id 'one' -AppName 'One'))
+        Save-AUPCatalog $catalog
+
+        $loaded = Get-AUPCatalog -DataPath $catalog.DataPath
+        $loaded.Apps.Count | Should Be 1
+        $loaded.Apps[0].Id | Should BeExactly 'one'
+        (Get-Content $catalog.Path -Raw) | Should Match '"Apps":\s*\['
+    }
+    It 'keeps the previous file as catalog.json.bak' {
+        $catalog = New-TestCatalog
+        Save-AUPCatalog $catalog
+        $catalog.Apps.Add((New-AUPAppRecord -Id 'two' -AppName 'Two'))
+        Save-AUPCatalog $catalog
+        $backup = Get-Content "$($catalog.Path).bak" -Raw | ConvertFrom-Json
+        @($backup.Apps).Count | Should Be 0
+    }
+    It 'refuses to load a damaged catalog and leaves it in place' {
+        $catalog = New-TestCatalog
+        New-Item -ItemType Directory -Force -Path $catalog.DataPath | Out-Null
+        Set-Content -Path $catalog.Path -Value '{ not json'
+        { Get-AUPCatalog -DataPath $catalog.DataPath } | Should Throw 'not valid JSON'
+        Get-Content $catalog.Path -Raw | Should Match 'not json'
+    }
+    It 'refuses a catalog from a newer schema' {
+        $catalog = New-TestCatalog
+        New-Item -ItemType Directory -Force -Path $catalog.DataPath | Out-Null
+        Set-Content -Path $catalog.Path -Value '{ "SchemaVersion": 99, "Apps": [] }'
+        { Get-AUPCatalog -DataPath $catalog.DataPath } | Should Throw 'schema 99'
+    }
+}
+
+Describe 'Import-AUPCatalogRows' {
+    It 'adds new apps with their lookup fields and deployed version' {
+        $catalog = New-TestCatalog
+        $summary = Import-AUPCatalogRows -Catalog $catalog -Rows @(
+            New-InputRow @{ AppName = '7-Zip'; Publisher = 'Igor Pavlov'; InstalledVersion = '24.08'; Source = 'WinGetRepo'; SourceId = '7zip.7zip' }
+        )
+        $summary.Added | Should Be 1
+        $app = $catalog.Apps[0]
+        $app.Id | Should BeExactly '7-zip'
+        $app.ConfigMgr.DeployedVersion | Should BeExactly '24.08'
+        $app.Lookup.Source | Should BeExactly 'WinGetRepo'
+        $app.Lookup.SourceId | Should BeExactly '7zip.7zip'
+    }
+    It 'never clears existing values with blank ones' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @(New-InputRow @{ AppName = 'A'; Publisher = 'P'; SourceId = 'x/y' }))
+        $summary = Import-AUPCatalogRows -Catalog $catalog -Rows @(New-InputRow @{ AppName = 'A' })
+        $summary.Unchanged | Should Be 1
+        $catalog.Apps[0].Publisher | Should BeExactly 'P'
+        $catalog.Apps[0].Lookup.SourceId | Should BeExactly 'x/y'
+    }
+    It 'matches ConfigMgr rows on the application name and records it' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @(New-InputRow @{ AppName = 'Git'; InstalledVersion = '2.40' }) -Origin ConfigMgr)
+        $catalog.Apps[0].ConfigMgr.ApplicationName | Should BeExactly 'Git'
+        $summary = Import-AUPCatalogRows -Catalog $catalog -Rows @(New-InputRow @{ AppName = 'Git'; InstalledVersion = '2.41' }) -Origin ConfigMgr
+        $summary.Updated | Should Be 1
+        $catalog.Apps.Count | Should Be 1
+        $catalog.Apps[0].ConfigMgr.DeployedVersion | Should BeExactly '2.41'
+    }
+    It 'matches on the Id column, so a renamed app in an export stays the same record' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @(New-InputRow @{ AppName = 'Old Name' }))
+        $row = New-InputRow @{ AppName = 'New Name' }
+        $row | Add-Member -NotePropertyName Id -NotePropertyValue 'old-name'
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @($row))
+        $catalog.Apps.Count | Should Be 1
+    }
+    It 'reads report CSVs but does not import their Source column' {
+        $catalog = New-TestCatalog
+        $reportRow = [pscustomobject]@{ Application = 'WinSCP 6.3.4'; Publisher = 'Martin Prikryl'; InstalledVersion = '6.3.4'
+            Source = 'WinGetRepo'; WinGetId = 'WinSCP.WinSCP'; Status = 'UpdateAvailable' }
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @($reportRow))
+        $catalog.Apps[0].AppName | Should BeExactly 'WinSCP 6.3.4'
+        $catalog.Apps[0].Lookup.Source | Should BeExactly ''
+        $catalog.Apps[0].Lookup.WinGetId | Should BeExactly 'WinSCP.WinSCP'
+    }
+    It 'reads the Enabled column' {
+        $catalog = New-TestCatalog
+        $row = New-InputRow @{ AppName = 'A' }
+        $row | Add-Member -NotePropertyName Enabled -NotePropertyValue 'False'
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @($row))
+        $catalog.Apps[0].Enabled | Should Be $false
+    }
+    It 'recomputes the status when the deployed version changes' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @(New-InputRow @{ AppName = 'A'; InstalledVersion = '1.0' }))
+        $catalog.Apps[0].State.LatestVersion = '2.0'
+        $catalog.Apps[0].State.Status = 'UpdateAvailable'
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @(New-InputRow @{ AppName = 'A'; InstalledVersion = '2.0' }))
+        $catalog.Apps[0].State.Status | Should BeExactly 'UpToDate'
+    }
+    It 'writes Added and Import entries to the audit log' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @(New-InputRow @{ AppName = 'A' }) -Label 'apps.csv')
+        $log = @(Get-AUPAuditLog -DataPath $catalog.DataPath)
+        $log[0].Action | Should BeExactly 'Added'
+        $log[0].AppId | Should BeExactly 'a'
+        $log[1].Detail | Should BeExactly 'Csv apps.csv: 1 added, 0 updated, 0 unchanged'
+    }
+}
+
+Describe 'Set-AUPCatalogApp and Remove-AUPCatalogApp' {
+    It 'changes only the given fields and marks hand-set ids' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @(New-InputRow @{ AppName = 'A'; Publisher = 'P' }))
+        $catalog.Apps[0].Lookup.IdMatch = 'No confident WinGet match'
+
+        [void](Set-AUPCatalogApp -Catalog $catalog -Id 'a' -WinGetId 'Vendor.App' -Enabled $false)
+        $app = $catalog.Apps[0]
+        $app.Lookup.WinGetId | Should BeExactly 'Vendor.App'
+        $app.Lookup.IdMatch | Should BeExactly 'Set by hand'
+        $app.Enabled | Should Be $false
+        $app.Publisher | Should BeExactly 'P'
+        (Get-AUPAuditLog -DataPath $catalog.DataPath -Last 1).Detail | Should BeExactly 'Enabled=False; WinGetId=Vendor.App'
+    }
+    It 'throws for an unknown id' {
+        $catalog = New-TestCatalog
+        { Set-AUPCatalogApp -Catalog $catalog -Id 'nope' -Enabled $true } | Should Throw "No app with Id 'nope'"
+    }
+    It 'removes an app' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @((New-InputRow @{ AppName = 'A' }), (New-InputRow @{ AppName = 'B' })))
+        Remove-AUPCatalogApp -Catalog $catalog -Id 'a'
+        ($catalog.Apps | ForEach-Object { $_.Id }) -join ',' | Should BeExactly 'b'
+    }
+}
+
+Describe 'Export-AUPCatalogCsv' {
+    It 'writes a CSV that imports back without changes' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @(
+            New-InputRow @{ AppName = 'A'; Publisher = 'P'; InstalledVersion = '1.0'; Source = 'GitHub'; SourceId = 'a/b' }
+            New-InputRow @{ AppName = 'B'; Publisher = 'Q' }
+        ))
+        $path = Join-Path $catalog.DataPath 'export.csv'
+        Export-AUPCatalogCsv -Catalog $catalog -Path $path
+        $summary = Import-AUPCatalogRows -Catalog $catalog -Rows @(Import-Csv $path)
+        $summary.Unchanged | Should Be 2
+        (Import-Csv $path)[0].SourceId | Should BeExactly 'a/b'
+    }
+}
+
+Describe 'Update-AUPAppCheckState' {
+    It 'records when a new latest version first appeared' {
+        $app = New-AUPAppRecord -Id 'a' -AppName 'A'
+        $result = [pscustomobject]@{ Status = 'UpdateAvailable'; LatestVersion = '2.0'; Source = 'WinGet'; DownloadUrl = 'u'; Candidates = 'WinGet=2.0'; Error = '' }
+
+        Update-AUPAppCheckState -App $app -Result $result -Now (New-UtcTime 2026 1 1) | Should Be $true
+        $app.State.LatestFirstSeen | Should BeExactly '2026-01-01T00:00:00Z'
+
+        Update-AUPAppCheckState -App $app -Result $result -Now (New-UtcTime 2026 1 5) | Should Be $false
+        $app.State.LatestFirstSeen | Should BeExactly '2026-01-01T00:00:00Z'
+        $app.State.LastChecked | Should BeExactly '2026-01-05T00:00:00Z'
+    }
+    It 'keeps the last version found when a check finds none' {
+        $app = New-AUPAppRecord -Id 'a' -AppName 'A'
+        $app.State.LatestVersion = '2.0'
+        $result = [pscustomobject]@{ Status = 'NoSourceFound'; LatestVersion = $null; Source = $null; DownloadUrl = $null; Candidates = ''; Error = 'WinGet: offline' }
+        Update-AUPAppCheckState -App $app -Result $result | Should Be $false
+        $app.State.LatestVersion | Should BeExactly '2.0'
+        $app.State.Status | Should BeExactly 'NoSourceFound'
+        $app.State.LastError | Should BeExactly 'WinGet: offline'
+    }
+}
+
+Describe 'Get-AUPCatalogStatus' {
+    Mock -ModuleName AUP.Catalog Get-AUPUtcNow { New-Object DateTime(2026, 3, 1, 0, 0, 0, [DateTimeKind]::Utc) }
+
+    $catalog = New-TestCatalog
+    foreach ($id in 'old', 'new', 'own', 'current') { $catalog.Apps.Add((New-AUPAppRecord -Id $id -AppName $id)) }
+    foreach ($app in $catalog.Apps) { $app.State.Status = 'UpdateAvailable' }
+    $catalog.Apps[0].State.LatestFirstSeen = '2026-01-01T00:00:00Z'
+    $catalog.Apps[1].State.LatestFirstSeen = '2026-02-20T00:00:00Z'
+    $catalog.Apps[2].State.LatestFirstSeen = '2026-02-20T00:00:00Z'
+    $catalog.Apps[2].ReviewEveryDays = 7
+    $catalog.Apps[3].State.Status = 'UpToDate'
+    $catalog.Apps[3].State.LatestFirstSeen = '2026-01-01T00:00:00Z'
+
+    $status = @(Get-AUPCatalogStatus -Catalog $catalog -ReviewEveryDays 30)
+
+    It 'counts the days an update has been pending' {
+        $status[0].DaysPending | Should Be 59
+        $status[1].DaysPending | Should Be 9
+    }
+    It 'flags overdue apps using the app value before the default' {
+        ($status | ForEach-Object { "$($_.Id)=$($_.Overdue)" }) -join ',' | Should BeExactly 'old=True,new=False,own=True,current=False'
+    }
+}
+
+Describe 'Invoke-AUPCatalogCheck' {
+    Mock -ModuleName AUP.Catalog Write-AUPLog { }
+    Mock -ModuleName AUP.Catalog Initialize-Prerequisites { }
+    Mock -ModuleName AUP.Catalog Invoke-IdLookup { foreach ($row in $Rows) { if (-not $row.SourceId) { $row.WinGetId = 'Found.Id'; $row.IdMatch = 'test match' } } }
+    Mock -ModuleName AUP.Catalog Invoke-AppVersionCheck {
+        [pscustomobject]@{ Application = $Row.AppName; Status = 'UpdateAvailable'; LatestVersion = '9.0'; Source = 'WinGet'
+            Candidates = 'WinGet=9.0'; DownloadUrl = 'winget:winget/Found.Id'; Error = '' }
+    }
+
+    $catalog = New-TestCatalog
+    [void](Import-AUPCatalogRows -Catalog $catalog -Rows @(
+        New-InputRow @{ AppName = 'Mapped'; Publisher = 'P'; InstalledVersion = '1.0'; SourceId = 'a/b' }
+        New-InputRow @{ AppName = 'Unmapped'; Publisher = 'P'; InstalledVersion = '1.0' }
+        New-InputRow @{ AppName = 'Disabled'; Publisher = 'P'; InstalledVersion = '1.0' }
+    ))
+    $catalog.Apps[2].Enabled = $false
+
+    $check = Invoke-AUPCatalogCheck -Catalog $catalog -ReportDirectory (Join-Path $catalog.DataPath 'Reports')
+
+    It 'checks enabled apps only' {
+        $check.Results.Count | Should Be 2
+        Assert-MockCalled -ModuleName AUP.Catalog Invoke-AppVersionCheck -Times 2 -Exactly
+    }
+    It 'stores the automatic id lookup in the saved catalog' {
+        $saved = Get-AUPCatalog -DataPath $catalog.DataPath
+        ($saved.Apps | Where-Object Id -eq 'unmapped').Lookup.WinGetId | Should BeExactly 'Found.Id'
+        ($saved.Apps | Where-Object Id -eq 'mapped').Lookup.WinGetId | Should BeExactly ''
+    }
+    It 'stores the check result in the saved catalog' {
+        $saved = Get-AUPCatalog -DataPath $catalog.DataPath
+        $app = $saved.Apps | Where-Object Id -eq 'mapped'
+        $app.State.LatestVersion | Should BeExactly '9.0'
+        $app.State.Status | Should BeExactly 'UpdateAvailable'
+        ($saved.Apps | Where-Object Id -eq 'disabled').State.LatestVersion | Should BeExactly ''
+    }
+    It 'writes the reports and a NewVersion audit entry per app' {
+        Test-Path $check.Report.StatusCsv | Should Be $true
+        @(Get-AUPAuditLog -DataPath $catalog.DataPath | Where-Object Action -eq 'NewVersion').Count | Should Be 2
+    }
+    It 'limits the check to -AppName' {
+        $again = Invoke-AUPCatalogCheck -Catalog $catalog -AppName 'unm*' -NoIdLookup
+        $again.Results.Count | Should Be 1
+    }
+}
+
+Describe 'Invoke-AUPCatalogDownload' {
+    Mock -ModuleName AUP.Catalog Write-AUPLog { }
+    Mock -ModuleName AUP.Catalog Save-AppInstaller {
+        $folder = Join-Path $OutputDirectory "$($Row.Application)_$($Row.LatestVersion)"
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        $file = Join-Path $folder 'setup.msi'
+        Set-Content -Path $file -Value 'x'
+        [pscustomobject]@{ Application = $Row.Application; Version = $Row.LatestVersion; Folder = $folder; Method = 'WinGetManifest'
+            File = $file; HashChecked = $true; Status = 'Downloaded'; Error = '' }
+    }
+
+    $catalog = New-TestCatalog
+    foreach ($name in 'Update', 'Current', 'Unchecked') { $catalog.Apps.Add((New-AUPAppRecord -Id $name.ToLower() -AppName $name)) }
+    $catalog.Apps[0].State.Status = 'UpdateAvailable'; $catalog.Apps[0].State.LatestVersion = '2.0'
+    $catalog.Apps[1].State.Status = 'UpToDate'; $catalog.Apps[1].State.LatestVersion = '1.0'
+    $out = Join-Path $catalog.DataPath 'Downloads'
+
+    It 'downloads apps with an update and records the file' {
+        $results = @(Invoke-AUPCatalogDownload -Catalog $catalog -OutputDirectory $out)
+        $results.Count | Should Be 1
+        $state = (Get-AUPCatalog -DataPath $catalog.DataPath).Apps[0].State
+        $state.DownloadedVersion | Should BeExactly '2.0'
+        $state.DownloadHashChecked | Should Be $true
+        Test-Path $state.DownloadedFile | Should Be $true
+    }
+    It 'skips an update that is already downloaded unless -Force' {
+        @(Get-AUPDownloadCandidates -Catalog $catalog).Count | Should Be 0
+        @(Get-AUPDownloadCandidates -Catalog $catalog -Force).Count | Should Be 1
+    }
+    It 'downloads a named app even when it is up to date' {
+        (@(Get-AUPDownloadCandidates -Catalog $catalog -AppName 'current') | ForEach-Object { $_.Id }) -join ',' | Should BeExactly 'current'
+        @(Get-AUPDownloadCandidates -Catalog $catalog -AppName 'unchecked').Count | Should Be 0
+    }
+    It 'records a failed download without changing the downloaded version' {
+        $app = $catalog.Apps[0]
+        Update-AUPAppDownloadState -App $app -Result ([pscustomobject]@{ Status = 'Failed'; Version = '3.0'; Folder = 'x'; Error = 'Direct: 404' })
+        $app.State.DownloadedVersion | Should BeExactly '2.0'
+        $app.State.DownloadError | Should BeExactly 'Direct: 404'
+    }
+}
+
+Describe 'Settings' {
+    It 'returns defaults with folders inside the data folder' {
+        $data = Join-Path $TestDrive 'settings1'
+        $settings = Get-AUPSettings -DataPath $data
+        $settings.SearchMode | Should BeExactly 'FirstMatch'
+        $settings.ReviewEveryDays | Should Be 30
+        $settings.DownloadRoot | Should BeExactly (Join-Path ([IO.Path]::GetFullPath($data)) 'Downloads')
+        @($settings.Sources).Count | Should Be 0
+    }
+    It 'saves changes and keeps default folders relative' {
+        $data = Join-Path $TestDrive 'settings2'
+        $settings = Get-AUPSettings -DataPath $data
+        $settings.SiteCode = 'PS1'
+        $settings.Sources = @('WinGet', 'GitHub')
+        Save-AUPSettings $settings
+
+        $raw = Get-Content (Join-Path $data 'settings.json') -Raw | ConvertFrom-Json
+        $raw.DownloadRoot | Should BeExactly ''
+        $reloaded = Get-AUPSettings -DataPath $data
+        $reloaded.SiteCode | Should BeExactly 'PS1'
+        (@($reloaded.Sources) -join ',') | Should BeExactly 'WinGet,GitHub'
+    }
+    It 'refuses damaged settings' {
+        $data = Join-Path $TestDrive 'settings3'
+        New-Item -ItemType Directory -Force -Path $data | Out-Null
+        Set-Content -Path (Join-Path $data 'settings.json') -Value '{ bad'
+        { Get-AUPSettings -DataPath $data } | Should Throw 'settings.json is not valid JSON'
+    }
+}

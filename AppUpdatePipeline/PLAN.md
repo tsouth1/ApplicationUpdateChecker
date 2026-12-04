@@ -76,9 +76,10 @@ Pester 3.4 ships with Windows PowerShell 5.1. The tests use it on developer mach
 ```
 AppUpdatePipeline/
   Start-AppUpdatePipeline.ps1        # GUI launcher (STA, WPF)
-  Invoke-AppUpdatePipeline.ps1       # headless CLI: -Stage Check|Download|Package|Test|Publish
+  Invoke-AppUpdatePipeline.ps1       # headless CLI: -Stage Import|Check|Download|Export|Status (Package|Test|Publish later)
   Modules/
-    AUP.Core/        logging, settings, catalog store, version compare, HTTP helpers, audit log
+    AUP.Core/        logging, version compare, name matching, HTTP helpers
+    AUP.Catalog/     catalog store, settings, audit log, catalog-driven check and download
     AUP.Sources/     8 source providers + ID lookup (from Get-AppVersions1.ps1)
     AUP.Download/    manifest selection, hash, signature, retry, winget fallback (from Save-AppInstallers.ps1)
     AUP.Analysis/    installer type, MSI/PE/NSIS/Inno metadata, silent switches (port from app-packager)
@@ -87,7 +88,7 @@ AppUpdatePipeline/
     AUP.Test/        test-collection install/uninstall runs and result evaluation
   Gui/
     MainWindow.xaml  + view code (runspace-based background jobs)
-  Data/              catalog.json, settings.json, history/*.jsonl  (gitignored except samples)
+  Data/              catalog.json (+ .bak), settings.json, audit.jsonl, Downloads/, Reports/  (gitignored)
   Tests/             Pester 3.4-compatible unit tests
 ```
 
@@ -138,7 +139,7 @@ A null `Recipe` field means "use the analysis result". A non-null value override
 | Phase | Scope | Exit criteria |
 |---|---|---|
 | 0. Refactor (**done 2026-12-04**) | Split the two scripts into `AUP.Core`, `AUP.Sources`, `AUP.Download` and `AUP.ConfigMgr` (read side only). The old scripts become wrappers. Add Pester tests for version comparison, ID lookup, manifest parsing and installer selection. | The old command lines produce the same CSVs as before. Verified for the CSV, ConfigMgr and download paths. 93 Pester tests pass. |
-| 1. Catalog | `catalog.json` store, CSV and ConfigMgr import into it, state fields, audit log | Check and Download run from the catalog through the CLI |
+| 1. Catalog (**done 2026-12-04**) | `catalog.json` store, CSV and ConfigMgr import into it, state fields, audit log | Check and Download run from the catalog through the CLI. Verified: the catalog check gives reports identical to the phase 0 baseline; saved id matches are reused; the download, export/re-import round trip and ConfigMgr import work. 136 Pester tests pass. |
 | 2. Analysis and packaging | Port the analysis functions (without 7-Zip), the switch database, wrappers, detection and the stage manifest | Correct staged folders for MSI, NSIS, Inno and plain EXE samples |
 | 3. ConfigMgr publish | Connect, share copy, app and deployment type creation, detection, distribution, supersedence | App created in a lab site, content distributed |
 | 4. Test-collection testing | Deploy, trigger, poll and evaluate; uninstall test; results | Pass and fail show up correctly for a good app and a deliberately broken one |

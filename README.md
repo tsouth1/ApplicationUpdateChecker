@@ -20,6 +20,23 @@ Both scripts are thin wrappers over the modules in `AppUpdatePipeline\Modules`. 
 | `AUP.Sources` | The 8 version sources, automatic WinGet/Evergreen/Chocolatey ID lookup, per-row check and report |
 | `AUP.Download` | winget manifest parsing and installer selection, downloads with hash and web-page checks, winget download fallback |
 | `AUP.ConfigMgr` | ConfigMgr site connection and the deployed-application list |
+| `AUP.Catalog` | The persistent app catalog, settings, audit log, and catalog-driven check and download |
+
+### Catalog CLI
+
+`AppUpdatePipeline\Invoke-AppUpdatePipeline.ps1` keeps every app in `catalog.json`: its lookup ids, the deployed version, and the latest, downloaded and packaged versions. Automatic WinGet, Evergreen and Chocolatey matches are stored, so there is no MappedImport CSV to re-import.
+
+```powershell
+# Import once, from ConfigMgr or a CSV (the input CSV, a MappedImport or an UpdateStatus report)
+.\AppUpdatePipeline\Invoke-AppUpdatePipeline.ps1 -Stage Import -FromSccm -SiteCode PS1 -SiteServer cm01.contoso.local
+# Then check, download and review as often as needed
+.\AppUpdatePipeline\Invoke-AppUpdatePipeline.ps1 -Stage Check, Download, Status
+# Edit sources in Excel: export, change, import again
+.\AppUpdatePipeline\Invoke-AppUpdatePipeline.ps1 -Stage Export -ExportPath .\catalog.csv
+.\AppUpdatePipeline\Invoke-AppUpdatePipeline.ps1 -Stage Import -CsvPath .\catalog.csv
+```
+
+The data folder is `AppUpdatePipeline\Data` (git-ignored), or `-DataPath`, or `$env:AUP_DATA`. It holds `catalog.json` (plus `catalog.json.bak`), `settings.json` (defaults for every parameter, and the ConfigMgr site after the first `-FromSccm`), `audit.jsonl`, `Downloads\` and `Reports\`.
 
 ### Tests
 
