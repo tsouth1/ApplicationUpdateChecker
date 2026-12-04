@@ -24,6 +24,7 @@ Both scripts are thin wrappers over the modules in `AppUpdatePipeline\Modules`. 
 | `AUP.Analysis` | Analyze stage: installer type, PE and MSI metadata, 7-Zip payloads, silent switches, detection |
 | `AUP.Package` | Package stage: plain msiexec wrappers, PSAppDeployToolkit 4 packages, detection scripts, icons, stage manifests, dry check |
 | `AUP.Test` | Lab-VM install/uninstall tests over WinRM or SSH, and the ConfigMgr client channel for test deployments |
+| `AUP.Vulnerability` | CVE lookups: NVD with local version-range evaluation, CVEDB fallback, EPSS, CISA KEV, CPE seed data, cache |
 | `AUP.Shared` | Shared mode: catalog lock with heartbeat, AD-group roles, NTFS ACL commands, per-user DPAPI keys, per-user data folder |
 | `AUP.Gui` | The MahApps.Metro window: catalog grid, details and recipes, settings, audit log, background stage runs |
 | `AUP.Catalog` | The persistent app catalog, settings, audit log, and the catalog-driven stages |
@@ -116,6 +117,20 @@ Publishing copies the package to `ContentShare` in the folder from `ContentFolde
   - Device results come from the client itself over WinRM when it answers (`UseClientChannel`), otherwise from the site's deployment status.
   - Any device error fails the test, and so does a phase that runs longer than `TestPhaseTimeoutMinutes`.
 - **Promote** deploys only apps whose test passed at the published version, to `PromoteCollection`, as `PromotePurpose` (`Available` by default).
+
+### CVE lookups
+
+```powershell
+.\AppUpdatePipeline\Invoke-AppUpdatePipeline.ps1 -Stage Check, Cve, Status
+```
+
+- **What it reports:** for each app, the CVEs that affect the **deployed** version and the **latest** version, so you can see how many the update fixes. It also shows the highest CVSS, the highest EPSS (exploit probability) and whether any CVE is on CISA's **Known Exploited Vulnerabilities** list.
+- **Sources:** NVD's CVE API 2.0, with the affected-version ranges evaluated locally. Shodan's CVEDB is the fallback, plus api.first.org for EPSS and cisa.gov for KEV. Answers are cached in `<data folder>\Cache` for `CveCacheHours`.
+- **CPE names:** each app needs a CPE name such as `cpe:2.3:a:7-zip:7-zip:*:*:*:*:*:*:*:*`.
+  - It is filled in automatically from bundled seed data (295 names from app-packager) when the app name matches.
+  - It can also be set with `Set-AUPCatalogApp -Cpe`, the `Cpe` CSV column, or the CPE box in the window.
+- **Speed:** without a key NVD allows about one request every 6 seconds. A free NVD API key, stored with `Set-AUPSecret NVD_API_KEY` or under **Your keys**, makes it about ten times faster.
+- **Output:** the stage writes `CveReport_<timestamp>.csv`. The Status table and the window show CVEs, Max CVSS, KEV and Fixed.
 
 ### Shared mode (several people, one catalog)
 

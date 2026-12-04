@@ -49,6 +49,8 @@
         'Invoke-AUPCatalogPublish'
         'Get-AUPSupersedeTarget'
         'Set-AUPCatalogSupersedence'
+        'Update-AUPAppCve'
+        'Invoke-AUPCatalogCve'
         'Invoke-AUPCatalogLabTest'
         'Get-AUPTestCandidates'
         'Start-AUPAppTest'

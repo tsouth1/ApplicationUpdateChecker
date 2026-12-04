@@ -14,6 +14,10 @@
       Check     Looks up the latest version of each enabled app. Automatic WinGet, Evergreen and
                 Chocolatey id matches are stored in the catalog, so later runs reuse them.
                 Writes UpdateStatus, UpdatesRequired and UpdateReport files to the report folder.
+      Cve       Looks up the CVEs of each app's deployed and latest version (NVD, with CVEDB as
+                fallback), with CVSS, EPSS and CISA's Known Exploited list, from the app's CPE
+                name (set by hand, by CSV, or from the bundled seed data). Writes
+                CveReport_<timestamp>.csv. Store an NVD_API_KEY with Set-AUPSecret for speed.
       Download  Downloads installers for apps with an update that is not downloaded yet.
                 Writes DownloadLog_<timestamp>.csv to the report folder.
       Scan      Checks the Authenticode signature of each downloaded installer. A changed signer
@@ -141,7 +145,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Import', 'Check', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'LabTest', 'TestSite', 'Publish', 'Supersede', 'Test', 'Promote', 'Export', 'Status')]
+    [ValidateSet('Import', 'Check', 'Cve', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'LabTest', 'TestSite', 'Publish', 'Supersede', 'Test', 'Promote', 'Export', 'Status')]
     [string[]]$Stage,
 
     [string]$DataPath,
@@ -191,7 +195,7 @@ if ($PSVersionTable.PSEdition -ne 'Desktop') {
 
 $moduleRoot = Join-Path $PSScriptRoot 'Modules'
 # AUP.Shared before AUP.Catalog, so both use the same lock state
-foreach ($name in 'AUP.Core', 'AUP.Shared', 'AUP.Sources', 'AUP.Download', 'AUP.ConfigMgr', 'AUP.Security', 'AUP.Analysis', 'AUP.Package', 'AUP.Test', 'AUP.Catalog') {
+foreach ($name in 'AUP.Core', 'AUP.Shared', 'AUP.Sources', 'AUP.Download', 'AUP.ConfigMgr', 'AUP.Security', 'AUP.Analysis', 'AUP.Package', 'AUP.Test', 'AUP.Vulnerability', 'AUP.Catalog') {
     Import-Module (Join-Path $moduleRoot "$name\$name.psd1") -Force
 }
 
@@ -251,7 +255,7 @@ if ('Approve' -in $Stage) { [void](Get-SingleApp 'Approve') }
 if ('Supersede' -in $Stage) { [void](Get-SingleApp 'Supersede') }
 if ('Promote' -in $Stage -and -not $AppName) { throw 'Promote needs -AppName for the apps to promote.' }
 
-$order = 'Import', 'Check', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'LabTest', 'TestSite', 'Publish', 'Supersede', 'Test', 'Promote', 'Export', 'Status'
+$order = 'Import', 'Check', 'Cve', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'LabTest', 'TestSite', 'Publish', 'Supersede', 'Test', 'Promote', 'Export', 'Status'
 foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
     Write-AUPLog "=== $current ==="
     switch ($current) {
@@ -295,6 +299,10 @@ foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
             [void](Invoke-AUPCatalogDownload -Catalog $catalog -AppName $AppName -OutputDirectory $settings.DownloadRoot `
                 -Architecture $effective.Architecture -Scope $effective.Scope -Force:$Force -SkipHashCheck:$effective.SkipHashCheck `
                 -ReportDirectory $settings.ReportRoot)
+        }
+        'Cve' {
+            $rows = @(Invoke-AUPCatalogCve -Catalog $catalog -AppName $AppName -CacheHours $settings.CveCacheHours -ReportDirectory $settings.ReportRoot)
+            if ($rows) { $rows | Format-Table Id, Deployed, Latest, Status, CVEs, Fixed, Remain, MaxCvss, MaxEpss, Kev, KevIds -AutoSize | Out-String -Width 250 }
         }
         'Scan' {
             [void](Invoke-AUPCatalogScan -Catalog $catalog -AppName $AppName)
@@ -357,7 +365,7 @@ foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
         }
         'Status' {
             Get-AUPCatalogStatus -Catalog $catalog -AppName $AppName -ReviewEveryDays $settings.ReviewEveryDays |
-                Format-Table Id, Deployed, Latest, Status, Scan, Installer, Approval, Packaged, Format, Published, Lab, Test, Promoted, DaysPending, Overdue -AutoSize |
+                Format-Table Id, Deployed, Latest, Status, CVEs, MaxCvss, KEV, Scan, Installer, Approval, Packaged, Published, Lab, Test, Promoted, DaysPending, Overdue -AutoSize |
                 Out-String -Width 250
         }
     }

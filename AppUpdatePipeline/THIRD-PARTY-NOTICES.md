@@ -7,6 +7,10 @@ Parts of `Modules/AUP.Analysis/AUP.Analysis.psm1` are adapted from app-packager
 the PE architecture reader, the MSI property reader, the installer-type marker list, the silent-switch
 database and the 7-Zip path lookup. Each adapted function says so in a comment.
 
+`Modules/AUP.Vulnerability/cpe-seed.json` holds the `Vendor`, `App`, `CMName`, `CPE` and `ArpName` header
+fields of app-packager's packager scripts (`Packagers/package-*.ps1`, commit
+c9819d0204d01a631fb4e013b3af7c4c24095475), used as seed data for matching apps to CPE names.
+
 ```
 MIT License
 

@@ -3,6 +3,8 @@
 Working name for an end-to-end tool built on ApplicationUpdateChecker: **check → download → scan → package → test → publish**, with a WPF GUI.
 "AppUpdatePipeline" is a placeholder name and can be renamed.
 
+> **Phase 7 built (2026-12-04).** CVE lookups (NVD, CVEDB, EPSS, CISA KEV) for the deployed and latest versions, with CPE seed data, a `Cve` stage, and CVE columns in the status and the window. See [Phase 7 notes](#phase-7-notes).
+>
 > **Phase 6 built (2026-12-04).** Shared mode: catalog lock with heartbeat, no-lost-edit saves, AD-group roles in the CLI and the window, per-user keys and data folder, `icacls` commands for NTFS. See [Phase 6 notes](#phase-6-notes).
 >
 > **Phase 5 built (2026-12-04).** The MahApps.Metro window over all stages, with background runs, details and recipes, settings and the audit log. See [Phase 5 notes](#phase-5-notes).
@@ -246,7 +248,7 @@ AppUpdatePipeline/
 | 4. Testing | Test collection plus optional lab-VM pre-test over WinRM or SSH (key-based) | Pass and fail detected correctly for a good and a broken app, over both transports | **Done**: verified over WinRM and SSH (CLIENT1, CLIENT2) and on the test collection, see [Phase 4 notes](#phase-4-notes) |
 | 5. GUI | MahApps shell, grid, detail pane, settings, background jobs, roles | Full pipeline usable from the GUI | **Built**, see [Phase 5 notes](#phase-5-notes); roles come with phase 6 |
 | 6. Shared mode and roles | UNC data path, lock file, AD-group roles, per-user secrets | Two users working at once without losing an edit; viewers can't change anything | **Built and verified** in the tool (UNC folder, two processes, real-token roles); NTFS on a real share awaits AD groups, see [Phase 6 notes](#phase-6-notes) |
-| 7. CVE lookups | NVD/EPSS/KEV/Shodan, CPE mapping (seeded from app-packager), cache and rate limits | CVE columns for every app that has a CPE | |
+| 7. CVE lookups | NVD/EPSS/KEV/Shodan, CPE mapping (seeded from app-packager), cache and rate limits | CVE columns for every app that has a CPE | **Built and verified** live on five apps, see [Phase 7 notes](#phase-7-notes) |
 | 8. Reminders | Scheduled task, SMTP relay (Graph mail once Graph is on) | Overdue apps produce one mail per review period; with no relay configured every other stage still runs | Approved (R6), optional |
 | 9. Intune | Certificate Graph sign-in, IntuneWinAppUtil, Win32 publish | Built and tested against a test tenant, disabled by default | Deferred |
 | 10. Drivers hub | Driver-pack version tracking from the Dell (`DriverPackCatalog.cab`), HP (`HPClientDriverPackCatalog.cab`) and **Lenovo** (`catalogv2.xml`) catalog files, scraping as fallback; ConfigMgr driver packages | Current pack per model detected without downloading it; driver package created in a lab site | Approved (R4) |
@@ -422,6 +424,38 @@ The broken test package was built locally for this run only, not in ConfigMgr, a
 **Open, needs your decision:**
 - **NTFS enforcement on a real share** is not applied or tested. It needs AD groups (for example `AUP-Admins`, `AUP-Operators`, `AUP-Viewers`), a share for the data folder, and a second test account. `Get-AUPDataFolderAclCommands` prints the commands for review; nothing was run against AD or ACLs.
 - **The lock is advisory between instances of this tool.** It keeps runs of the tool from overlapping; NTFS is what stops people outside the tool.
+
+### Phase 7 notes
+
+**Built:**
+- **`AUP.Vulnerability`:**
+  - **NVD:** NVD CVE API 2.0 (`virtualMatchString` at product level, paged), with the affected-version ranges (`versionStart/End Including/Excluding`, exact versions; pre-releases ignored) evaluated locally for the deployed and the latest version. CVSS prefers v4.0, then v3.1, v3.0, v2.
+  - **Fallbacks and extras:** Shodan CVEDB per version when NVD fails, EPSS from api.first.org, and CISA KEV.
+  - **Cache and rate limit:** answers are cached in `Data\Cache` for `CveCacheHours`. NVD requests are spaced 6.5 s apart, or 0.7 s with the per-user `NVD_API_KEY`, with one retry when throttled.
+- **CPE names:** URI escapes (`%2b`) are converted to NVD's formatted-string quoting (`\+`). Without that, NVD answers 404.
+- **Seed data:** `cpe-seed.json` has 295 CPE names from app-packager's packager headers (MIT, commit c9819d02). Matching is by name, ignoring versions and architecture, then by the seed's Add/Remove Programs patterns, also without their " - <version>" ending.
+- **Catalog:**
+  - A `Vulnerability` section holds the CPE and where it came from (Seed, Csv or Manual), plus status, counts (deployed, latest, fixed), max CVSS and EPSS, KEV with its ids, and the top 25 CVEs.
+  - `Set-AUPCatalogApp -Cpe` and the `Cpe` CSV column set it.
+  - The `Cve` stage writes `CveReport_<timestamp>.csv`, and the status gains CVEs, MaxCvss, KEV and Fixed.
+- **CLI:** a `Cve` stage, run after Check (role Operator, holds the lock).
+- **GUI:** a CVE check button, CVE columns (KEV in red), a CVE section in the details, a CPE box in the recipe editor, and the `CveCacheHours` setting.
+
+**Verified on 2026-12-04:** 387 Pester tests pass in Windows PowerShell 5.1, with no network needed. Live on the five test apps, each got its CPE from the seed:
+
+| App (deployed, latest) | CVEs in deployed version | Max CVSS | Known exploited (KEV) | Fixed by the update |
+|---|---|---|---|---|
+| 7-Zip (24.08, 26.06) | 14 | 8.8 | CVE-2025-0411 | all 14 |
+| Notepad++ (8.6, 8.9.9.1) | 6 | 7.8 | CVE-2025-15556 | all 6 |
+| PuTTY (0.70, 0.85) | 13 | 9.8 (EPSS 0.94) | none | all 13 |
+| VC++ 2015-2022 x64 (14.30, 14.52) | 1 | 7.8 | none | 1 |
+| WinMerge (2.16.0, 2.16.60.2) | 0 | – | none | – |
+
+A cached rerun takes about 0.3 s per app.
+
+**Limits:**
+- CVE matching depends on NVD's version data and the app's CPE. Apps without a seed match need a CPE set by hand.
+- Apps whose version numbering differs from NVD's (build numbers, for example) can be miscounted.
 
 ## Risks and open items
 

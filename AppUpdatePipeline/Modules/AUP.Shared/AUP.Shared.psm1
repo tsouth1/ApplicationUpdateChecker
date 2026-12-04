@@ -212,7 +212,7 @@ $script:RoleRank = @{ None = 0; Viewer = 1; Operator = 2; Admin = 3 }
 $script:StageRoles = @{
     Status = 'Viewer'; Export = 'Viewer'
     Import = 'Operator'; Check = 'Operator'; Download = 'Operator'; Scan = 'Operator'; Analyze = 'Operator'
-    Package = 'Operator'; LabTest = 'Operator'; TestSite = 'Operator'; Test = 'Operator'; Recipe = 'Operator'
+    Package = 'Operator'; LabTest = 'Operator'; TestSite = 'Operator'; Test = 'Operator'; Recipe = 'Operator'; Cve = 'Operator'
     Override = 'Admin'; Approve = 'Admin'; Publish = 'Admin'; Supersede = 'Admin'; Promote = 'Admin'
     Settings = 'Admin'; BreakLock = 'Admin'
 }

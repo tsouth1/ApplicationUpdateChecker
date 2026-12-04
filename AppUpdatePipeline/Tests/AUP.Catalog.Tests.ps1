@@ -680,3 +680,58 @@ Describe 'Collection test and promote' {
         $passed.Test.PromotedTo | Should BeExactly 'Prod'
     }
 }
+
+Describe 'CVE stage' {
+    Mock -ModuleName AUP.Catalog Write-AUPLog { }
+    Mock -ModuleName AUP.Catalog Get-AUPCveAssessment {
+        if ($Cpe -like '*broken*') { throw 'NVD and CVEDB unavailable' }
+        [pscustomobject]@{ Source = 'NVD'; Cpe = $Cpe; Deployed = @([pscustomobject]@{ Id = 'CVE-1'; Cvss = 9.8; Severity = 'CRITICAL'; Epss = 0.5; Kev = $true })
+            LatestIds = @(); DeployedCount = 1; LatestCount = 0; FixedCount = 1; MaxCvss = 9.8; MaxEpss = 0.5; Kev = $true; KevIds = @('CVE-1') }
+    }
+
+    It 'takes the CPE from the seed, stores the results and writes a report' {
+        $catalog = New-TestCatalog
+        $app = New-AUPAppRecord -Id '7zip' -AppName '7-Zip 24.08 (x64)'
+        $app.ConfigMgr.DeployedVersion = '24.08'; $app.State.LatestVersion = '26.06'
+        $catalog.Apps.Add($app)
+        $unknown = New-AUPAppRecord -Id 'inhouse' -AppName 'Contoso Internal Tool'
+        $catalog.Apps.Add($unknown)
+
+        $rows = @(Invoke-AUPCatalogCve -Catalog $catalog -ReportDirectory (Join-Path $TestDrive 'cverep'))
+        $app.Vulnerability.Cpe | Should BeExactly 'cpe:2.3:a:7-zip:7-zip:*:*:*:*:*:*:*:*'
+        $app.Vulnerability.CpeSource | Should Match '^Seed'
+        $app.Vulnerability.Status | Should BeExactly 'Checked'
+        $app.Vulnerability.DeployedCount | Should Be 1
+        $app.Vulnerability.Kev | Should Be $true
+        @($app.Vulnerability.Top)[0].Id | Should BeExactly 'CVE-1'
+        $unknown.Vulnerability.Status | Should BeExactly 'NoCpe'
+        ($rows | Where-Object Id -eq '7zip').KevIds | Should BeExactly 'CVE-1'
+        @(Get-ChildItem (Join-Path $TestDrive 'cverep') -Filter 'CveReport_*.csv').Count | Should Be 1
+
+        $status = Get-AUPCatalogStatus -Catalog $catalog | Where-Object Id -eq '7zip'
+        $status.CVEs | Should Be 1
+        $status.KEV | Should Be $true
+        (Get-AUPCatalogStatus -Catalog $catalog | Where-Object Id -eq 'inhouse').KEV | Should BeNullOrEmpty
+    }
+    It 'keeps a hand-set CPE and records a failed lookup' {
+        $catalog = New-TestCatalog
+        $app = New-AUPAppRecord -Id 'tool' -AppName '7-Zip'
+        $catalog.Apps.Add($app)
+        [void](Set-AUPCatalogApp -Catalog $catalog -Id 'tool' -Cpe 'cpe:2.3:a:acme:broken:*:*:*:*:*:*:*:*')
+        [void](Invoke-AUPCatalogCve -Catalog $catalog)
+        $app.Vulnerability.Cpe | Should BeExactly 'cpe:2.3:a:acme:broken:*:*:*:*:*:*:*:*'
+        $app.Vulnerability.CpeSource | Should BeExactly 'Manual'
+        $app.Vulnerability.Status | Should BeExactly 'Failed'
+        $app.Vulnerability.Error | Should Match 'unavailable'
+    }
+    It 'rejects a CPE that is not a CPE 2.3 name, and imports and exports the Cpe column' {
+        $catalog = New-TestCatalog
+        $catalog.Apps.Add((New-AUPAppRecord -Id 'a' -AppName 'A'))
+        { Set-AUPCatalogApp -Catalog $catalog -Id 'a' -Cpe 'acme tool' } | Should Throw 'not a CPE 2.3 name'
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @(New-InputRow @{ AppName = 'A'; Cpe = 'cpe:2.3:a:acme:tool:*:*:*:*:*:*:*:*' }))
+        $catalog.Apps[0].Vulnerability.CpeSource | Should BeExactly 'Csv'
+        $path = Join-Path $catalog.DataPath 'cpe.csv'
+        Export-AUPCatalogCsv -Catalog $catalog -Path $path
+        (Import-Csv $path)[0].Cpe | Should BeExactly 'cpe:2.3:a:acme:tool:*:*:*:*:*:*:*:*'
+    }
+}

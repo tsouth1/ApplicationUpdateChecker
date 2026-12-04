@@ -21,6 +21,7 @@ Import-Module (Join-Path $PSScriptRoot '..\AUP.Analysis\AUP.Analysis.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Package\AUP.Package.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.ConfigMgr\AUP.ConfigMgr.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Test\AUP.Test.psd1')
+Import-Module (Join-Path $PSScriptRoot '..\AUP.Vulnerability\AUP.Vulnerability.psd1')
 
 $script:CatalogSchemaVersion = 1
 
@@ -73,6 +74,25 @@ $script:TestFields = [ordered]@{
     PromotedVersion = ''
     PromotedTo    = ''
     PromotedAt    = ''
+}
+
+$script:VulnerabilityFields = [ordered]@{
+    Cpe             = ''       # cpe:2.3:a:<vendor>:<product>:*:*:*:*:*:*:*:*
+    CpeSource       = ''       # Manual, Csv, or how the seed matched
+    Status          = ''       # Checked, NoCpe, Failed
+    CheckedAt       = ''
+    Source          = ''       # NVD or CVEDB
+    DeployedVersion = ''
+    LatestVersion   = ''
+    DeployedCount   = $null    # CVEs affecting the deployed version
+    LatestCount     = $null    # CVEs still affecting the latest version
+    FixedCount      = $null    # CVEs the update fixes
+    MaxCvss         = $null
+    MaxEpss         = $null
+    Kev             = $false   # a deployed-version CVE is on CISA's Known Exploited list
+    KevIds          = @()
+    Top             = @()      # up to 25 deployed-version CVEs: Id, Cvss, Severity, Epss, Kev
+    Error           = ''
 }
 
 $script:ApprovalFields = [ordered]@{
@@ -155,6 +175,8 @@ $script:DefaultSettings = [ordered]@{
     AdminGroups            = @()
     OperatorGroups         = @()
     LockStaleMinutes       = 10           # a lock without a heartbeat for this long is taken over
+    # CVE lookups
+    CveCacheHours          = 24           # how long NVD, EPSS and KEV answers are reused
 }
 
 #region Time and paths
@@ -330,6 +352,7 @@ function New-AUPAppRecord {
         Analysis        = $null
         Approvals       = & $copy $script:ApprovalFields
         Test            = & $copy $script:TestFields
+        Vulnerability   = & $copy $script:VulnerabilityFields
     }
 }
 
@@ -342,7 +365,7 @@ function ConvertTo-AUPAppRecord {
     foreach ($name in 'Enabled', 'Added', 'ReviewEveryDays') {
         if ($InputObject.PSObject.Properties[$name]) { $record.$name = $InputObject.$name }
     }
-    foreach ($section in 'Lookup', 'ConfigMgr', 'State', 'Recipe', 'Security', 'Approvals', 'Test') {
+    foreach ($section in 'Lookup', 'ConfigMgr', 'State', 'Recipe', 'Security', 'Approvals', 'Test', 'Vulnerability') {
         if (-not $InputObject.PSObject.Properties[$section]) { continue }
         $source = $InputObject.$section
         if (-not $source) { continue }
@@ -541,6 +564,11 @@ function Import-AUPCatalogRows {
                 default { $app.Recipe.$field = $text }
             }
         }
+        $cpe = & $value 'Cpe'
+        if ($cpe) {
+            if ($cpe -notmatch '^cpe:2\.3:[aho]:') { Write-AUPLog "$appName`: Cpe '$cpe' ignored; use a CPE 2.3 name such as cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*" 'WARN' }
+            elseif ($app.Vulnerability.Cpe -ne $cpe) { $app.Vulnerability.Cpe = $cpe; $app.Vulnerability.CpeSource = 'Csv' }
+        }
         $enabled = & $value 'Enabled'
         if ($enabled -match '^(?i)(true|false|yes|no|1|0)$') { $app.Enabled = $enabled -match '^(?i)(true|yes|1)$' }
 
@@ -570,7 +598,8 @@ function Set-AUPCatalogApp {
         [string]$Source,
         [string]$SourceId, [string]$Architecture, [string]$Type, [string]$Channel,
         [string]$WinGetId, [string]$EvergreenName, [string]$ChocolateyId,
-        [string]$DeployedVersion, [Nullable[int]]$ReviewEveryDays
+        [string]$DeployedVersion, [Nullable[int]]$ReviewEveryDays,
+        [string]$Cpe
     )
 
     $app = $Catalog.Apps | Where-Object { $_.Id -eq $Id } | Select-Object -First 1
@@ -593,6 +622,13 @@ function Set-AUPCatalogApp {
         $app.ConfigMgr.DeployedVersion = $DeployedVersion
         $changes += "DeployedVersion=$DeployedVersion"
         Update-AUPStatusFromVersions $app
+    }
+
+    if ($PSBoundParameters.ContainsKey('Cpe')) {
+        if ($Cpe -and $Cpe -notmatch '^cpe:2\.3:[aho]:') { throw "'$Cpe' is not a CPE 2.3 name, e.g. cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*" }
+        $app.Vulnerability.Cpe = $Cpe
+        $app.Vulnerability.CpeSource = if ($Cpe) { 'Manual' } else { '' }
+        $changes += "Cpe=$Cpe"
     }
 
     if ($changes) { Write-AUPAudit -DataPath $Catalog.DataPath -Action 'Edit' -AppId $Id -Detail ($changes -join '; ') }
@@ -655,6 +691,7 @@ function Export-AUPCatalogCsv {
         foreach ($field in $script:RecipeCsvFields) {
             $row[$field] = if ($field -eq 'CloseProcesses') { @($app.Recipe.CloseProcesses) -join ';' } else { $app.Recipe.$field }
         }
+        $row['Cpe'] = $app.Vulnerability.Cpe
         $row['Enabled'] = $app.Enabled
         [pscustomobject]$row
     }
@@ -1342,6 +1379,108 @@ function Set-AUPCatalogSupersedence {
 
 #endregion
 
+#region CVE
+
+function Update-AUPAppCve {
+    # Looks up the CVEs of one app's deployed and latest version and stores them. An app
+    # without a CPE gets one from the seed data when its name matches.
+    # Returns a report row.
+    param([Parameter(Mandatory)]$App, [Parameter(Mandatory)][string]$DataPath, [double]$CacheHours = 24, [datetime]$Now = (Get-AUPUtcNow))
+
+    $vulnerability = $App.Vulnerability
+    if (-not $vulnerability.Cpe) {
+        $name = Get-AUPAppBaseName $App
+        $found = Find-AUPCpe -AppName $name
+        if (-not $found -and $name -ne $App.AppName) { $found = Find-AUPCpe -AppName $App.AppName }
+        if ($found) {
+            $vulnerability.Cpe = $found.Cpe
+            $vulnerability.CpeSource = "Seed ($($found.How): $($found.Matched))"
+            Write-AUPLog "  $($App.AppName): CPE $($found.Cpe) from the seed data ($($found.How) '$($found.Matched)')"
+            Write-AUPAudit -DataPath $DataPath -Action 'Edit' -AppId $App.Id -Detail "Cpe=$($found.Cpe) (seed: $($found.Matched))"
+        }
+    }
+
+    $vulnerability.CheckedAt = Format-AUPTime $Now
+    $vulnerability.DeployedVersion = $App.ConfigMgr.DeployedVersion
+    $vulnerability.LatestVersion = $App.State.LatestVersion
+    if (-not $vulnerability.Cpe) {
+        $vulnerability.Status = 'NoCpe'
+        $vulnerability.Error = 'No CPE name: set one (Set-AUPCatalogApp -Cpe, the Cpe CSV column, or the CPE box in the window).'
+        Write-AUPLog "  $($App.AppName): no CPE name; skipped" 'WARN'
+    }
+    else {
+        try {
+            $result = Get-AUPCveAssessment -Cpe $vulnerability.Cpe -DeployedVersion $App.ConfigMgr.DeployedVersion -LatestVersion $App.State.LatestVersion `
+                -CacheFolder (Join-Path $DataPath 'Cache') -CacheHours $CacheHours
+            $vulnerability.Status = 'Checked'
+            $vulnerability.Source = $result.Source
+            $vulnerability.DeployedCount = $result.DeployedCount
+            $vulnerability.LatestCount = $result.LatestCount
+            $vulnerability.FixedCount = $result.FixedCount
+            $vulnerability.MaxCvss = $result.MaxCvss
+            $vulnerability.MaxEpss = $result.MaxEpss
+            $vulnerability.Kev = $result.Kev
+            $vulnerability.KevIds = @($result.KevIds)
+            $vulnerability.Top = @($result.Deployed | Select-Object -First 25)
+            $vulnerability.Error = ''
+            $level = if ($result.Kev) { 'WARN' } else { 'INFO' }
+            Write-AUPLog ("  $($App.AppName) $($App.ConfigMgr.DeployedVersion): $($result.DeployedCount) CVE(s), max CVSS $($result.MaxCvss)" +
+                $(if ($result.Kev) { ", KNOWN EXPLOITED: $($result.KevIds -join ', ')" }) +
+                "; $($App.State.LatestVersion) fixes $($result.FixedCount), leaves $($result.LatestCount) ($($result.Source))") $level
+        }
+        catch {
+            $vulnerability.Status = 'Failed'
+            $vulnerability.Error = $_.Exception.Message
+            Write-AUPLog "  $($App.AppName): CVE lookup failed: $($_.Exception.Message)" 'WARN'
+        }
+    }
+
+    [pscustomobject][ordered]@{
+        Id       = $App.Id
+        AppName  = $App.AppName
+        Cpe      = $vulnerability.Cpe
+        Deployed = $vulnerability.DeployedVersion
+        Latest   = $vulnerability.LatestVersion
+        Status   = $vulnerability.Status
+        CVEs     = $vulnerability.DeployedCount
+        Fixed    = $vulnerability.FixedCount
+        Remain   = $vulnerability.LatestCount
+        MaxCvss  = $vulnerability.MaxCvss
+        MaxEpss  = $vulnerability.MaxEpss
+        Kev      = $vulnerability.Kev
+        KevIds   = @($vulnerability.KevIds) -join ' '
+        TopCves  = (@($vulnerability.Top) | Select-Object -First 5 | ForEach-Object { "$($_.Id) ($($_.Cvss))" }) -join ', '
+        Source   = $vulnerability.Source
+        Error    = $vulnerability.Error
+    }
+}
+
+function Invoke-AUPCatalogCve {
+    # CVE lookups for every enabled app (or those matching -AppName). Saves the catalog and
+    # writes CveReport_<timestamp>.csv. Returns one row per app.
+    param([Parameter(Mandatory)]$Catalog, [string[]]$AppName, [double]$CacheHours = 24, [string]$ReportDirectory)
+
+    $apps = @(Get-AUPCatalogApp -Catalog $Catalog -Name $AppName -EnabledOnly)
+    if (-not $apps) { Write-AUPLog 'No enabled apps to check for CVEs.'; return }
+    $keyNote = if ($env:NVD_API_KEY) { 'with an NVD API key' } else { 'without an NVD API key (about 6 seconds per request; store one with Set-AUPSecret NVD_API_KEY)' }
+    Write-AUPLog "Looking up CVEs for $($apps.Count) app(s), $keyNote"
+
+    $rows = @(foreach ($app in $apps) { Update-AUPAppCve -App $app -DataPath $Catalog.DataPath -CacheHours $CacheHours })
+    Save-AUPCatalog $Catalog
+    if ($ReportDirectory) {
+        New-Item -ItemType Directory -Force -Path $ReportDirectory | Out-Null
+        $path = Join-Path $ReportDirectory "CveReport_$(Get-AUPTimestamp).csv"
+        $rows | Export-Csv -Path $path -NoTypeInformation
+        Write-AUPLog "CVE report: $path"
+    }
+    $kev = @($rows | Where-Object { $_.Kev }).Count
+    Write-AUPAudit -DataPath $Catalog.DataPath -Action 'Cve' -Detail "$($rows.Count) app(s): $(@($rows | Where-Object Status -eq 'Checked').Count) checked, $(@($rows | Where-Object Status -eq 'NoCpe').Count) without CPE, $kev with known exploited CVEs"
+    Write-AUPLog "CVE lookup done. $(@($rows | Where-Object Status -eq 'Checked').Count) checked, $(@($rows | Where-Object Status -eq 'NoCpe').Count) without CPE, $kev with known exploited CVEs."
+    return $rows
+}
+
+#endregion
+
 #region Lab VM test
 
 function Invoke-AUPCatalogLabTest {
@@ -1680,6 +1819,10 @@ function Get-AUPCatalogStatus {
             Lab         = $app.Test.LabStatus
             Test        = if ($app.Test.Status -eq 'Running') { "Running ($($app.Test.Phase))" } else { $app.Test.Status }
             Promoted    = $app.Test.PromotedVersion
+            CVEs        = $app.Vulnerability.DeployedCount
+            MaxCvss     = $app.Vulnerability.MaxCvss
+            KEV         = if ($app.Vulnerability.Status -eq 'Checked') { [bool]$app.Vulnerability.Kev } else { $null }
+            Fixed       = $app.Vulnerability.FixedCount
             DaysPending = $days
             Overdue     = ($null -ne $days -and $days -ge $limit)
             LastChecked = $app.State.LastChecked

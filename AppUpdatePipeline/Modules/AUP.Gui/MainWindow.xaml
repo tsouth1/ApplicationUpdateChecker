@@ -70,6 +70,7 @@
                             <Button x:Name="BtnExport" Content="Export CSV..." Style="{StaticResource ActionButton}" ToolTip="Write the catalog as an editable CSV" />
                             <TextBlock Text="Prepare" Style="{StaticResource GroupLabel}" Margin="12,5,8,0" />
                             <Button x:Name="BtnCheck" Content="Check" Style="{StaticResource ActionButton}" ToolTip="Look up the latest version of each app" />
+                            <Button x:Name="BtnCve" Content="CVE check" Style="{StaticResource ActionButton}" ToolTip="CVEs of the deployed and latest versions (NVD, EPSS, CISA KEV)" />
                             <Button x:Name="BtnDownload" Content="Download" Style="{StaticResource ActionButton}" />
                             <Button x:Name="BtnScan" Content="Scan" Style="{StaticResource ActionButton}" ToolTip="Authenticode signature and signer check" />
                             <Button x:Name="BtnAnalyze" Content="Analyze" Style="{StaticResource ActionButton}" ToolTip="Installer type, switches, uninstall and detection" />
@@ -105,6 +106,10 @@
                                 <DataGridTextColumn Header="Deployed" Binding="{Binding Deployed}" />
                                 <DataGridTextColumn Header="Latest" Binding="{Binding Latest}" />
                                 <DataGridTextColumn Header="Status" Binding="{Binding Status}" ElementStyle="{StaticResource StatusCell}" />
+                                <DataGridTextColumn Header="CVEs" Binding="{Binding CVEs}" />
+                                <DataGridTextColumn Header="Max CVSS" Binding="{Binding MaxCvss}" />
+                                <DataGridTextColumn Header="KEV" Binding="{Binding KEV}" ElementStyle="{StaticResource StatusCell}" />
+                                <DataGridTextColumn Header="Fixed" Binding="{Binding Fixed}" />
                                 <DataGridTextColumn Header="Downloaded" Binding="{Binding Downloaded}" />
                                 <DataGridTextColumn Header="Scan" Binding="{Binding Scan}" ElementStyle="{StaticResource StatusCell}" />
                                 <DataGridTextColumn Header="Installer" Binding="{Binding Installer}" />
@@ -133,6 +138,7 @@
                                         <Grid.RowDefinitions>
                                             <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
                                         </Grid.RowDefinitions>
                                         <TextBlock Text="Format" Grid.Row="0" VerticalAlignment="Center" />
                                         <ComboBox x:Name="RecipeFormat" Grid.Row="0" Grid.Column="1" Margin="0,2" />
@@ -144,7 +150,9 @@
                                         <TextBox x:Name="RecipeUninstallCommand" Grid.Row="3" Grid.Column="1" Margin="0,2" />
                                         <TextBlock Text="Close processes" Grid.Row="4" VerticalAlignment="Center" />
                                         <TextBox x:Name="RecipeCloseProcesses" Grid.Row="4" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="e.g. app.exe, helper" />
-                                        <Button x:Name="BtnSaveRecipe" Grid.Row="5" Grid.Column="1" Content="Save recipe" HorizontalAlignment="Left" Margin="0,6,0,0" Style="{StaticResource AccentButton}" />
+                                        <TextBlock Text="CPE (for CVEs)" Grid.Row="5" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeCpe" Grid.Row="5" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*" />
+                                        <Button x:Name="BtnSaveRecipe" Grid.Row="6" Grid.Column="1" Content="Save recipe" HorizontalAlignment="Left" Margin="0,6,0,0" Style="{StaticResource AccentButton}" />
                                     </Grid>
                                 </GroupBox>
                             </StackPanel>

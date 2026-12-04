@@ -31,6 +31,7 @@ $script:Actions = [ordered]@{
     ImportSccm = @{ Stages = @('Import');   Selection = 'None';     Label = 'Import from ConfigMgr'; Extra = @{ FromSccm = $true } }
     Export     = @{ Stages = @('Export');   Selection = 'None';     Label = 'Export CSV' }
     Check      = @{ Stages = @('Check');    Selection = 'Optional'; Label = 'Check' }
+    Cve        = @{ Stages = @('Cve');      Selection = 'Optional'; Label = 'CVE check' }
     Download   = @{ Stages = @('Download'); Selection = 'Optional'; Label = 'Download' }
     Scan       = @{ Stages = @('Scan');     Selection = 'Optional'; Label = 'Scan' }
     Analyze    = @{ Stages = @('Analyze');  Selection = 'Optional'; Label = 'Analyze' }
@@ -257,12 +258,13 @@ $script:SettingFields = @(
     @{ Key = 'LabVms'; Group = 'Testing'; Kind = 'Json'; Help = 'Lab VMs for the Lab test, as JSON: [ { "Name": "VM1", "Transport": "WinRM" }, { "Name": "VM2", "Transport": "SSH", "User": "CORP\\op" } ]' }
     @{ Key = 'AdminGroups'; Group = 'Shared mode'; Kind = 'List'; Help = 'AD groups whose members are Admins (publish, promote, approve, override, settings), e.g. CORP\AUP-Admins. With no Admin or Operator groups set, everyone is Admin.' }
     @{ Key = 'OperatorGroups'; Group = 'Shared mode'; Kind = 'List'; Help = 'AD groups whose members are Operators (check, download, package, lab test, test, recipes). Everyone else is a Viewer.' }
+    @{ Key = 'CveCacheHours'; Group = 'CVE'; Kind = 'Number'; Help = 'How long NVD, EPSS and KEV answers are reused before asking again. Your NVD_API_KEY (Your keys, above) makes lookups about ten times faster.' }
     @{ Key = 'LockStaleMinutes'; Group = 'Shared mode'; Kind = 'Number'; Help = 'A catalog lock without a heartbeat for this long belongs to a run that died, and is taken over.' }
 )
 
 # The role each GUI action needs (the stage names map through Get-AUPStageRole)
 $script:ActionStages = @{
-    ImportCsv = 'Import'; ImportSccm = 'Import'; Export = 'Export'; Check = 'Check'; Download = 'Download'; Scan = 'Scan'
+    ImportCsv = 'Import'; ImportSccm = 'Import'; Export = 'Export'; Check = 'Check'; Cve = 'Cve'; Download = 'Download'; Scan = 'Scan'
     Analyze = 'Analyze'; Package = 'Package'; Pipeline = 'Package'; LabTest = 'LabTest'; Publish = 'Publish'; Test = 'Test'
     TestSite = 'TestSite'; Approve = 'Approve'; Override = 'Override'; Supersede = 'Supersede'; Promote = 'Promote'
 }
@@ -370,6 +372,22 @@ function Get-AUPAppDetailText {
     & $add 'Last checked' $App.State.LastChecked
     $lookup = @($App.Lookup.PSObject.Properties | Where-Object { $_.Value } | ForEach-Object { "$($_.Name)=$($_.Value)" })
     & $add 'Lookup' ($lookup -join '; ')
+
+    $vulnerability = $App.Vulnerability
+    if ($vulnerability -and ($vulnerability.Cpe -or $vulnerability.Status)) {
+        & $section 'CVEs'
+        & $add 'CPE' $(if ($vulnerability.Cpe) { "$($vulnerability.Cpe)$(if ($vulnerability.CpeSource) { "  ($($vulnerability.CpeSource))" })" })
+        if ($vulnerability.Status -eq 'Checked') {
+            & $add 'Deployed' "$($vulnerability.DeployedVersion): $($vulnerability.DeployedCount) CVE(s), max CVSS $($vulnerability.MaxCvss), max EPSS $($vulnerability.MaxEpss)"
+            & $add 'Update' "$($vulnerability.LatestVersion) fixes $($vulnerability.FixedCount), leaves $($vulnerability.LatestCount)"
+            & $add 'Known exploited' $(if ($vulnerability.Kev) { "YES: $(@($vulnerability.KevIds) -join ', ')" } else { 'no' })
+            foreach ($cve in @($vulnerability.Top) | Select-Object -First 8) {
+                if ($cve) { & $add "  $($cve.Id)" ("CVSS $($cve.Cvss) $($cve.Severity), EPSS $($cve.Epss)" + $(if ($cve.Kev) { ', KEV' })) }
+            }
+            & $add 'Checked' "$($vulnerability.CheckedAt) ($($vulnerability.Source))"
+        }
+        elseif ($vulnerability.Status) { & $add 'Status' "$($vulnerability.Status): $($vulnerability.Error)" }
+    }
 
     & $section 'Download'
     & $add 'Version' $App.State.DownloadedVersion
@@ -567,6 +585,7 @@ function Show-AUPGuiDetail {
     $c.RecipeUninstallArgs.Text = [string]$app.Recipe.UninstallArgs
     $c.RecipeUninstallCommand.Text = [string]$app.Recipe.UninstallCommand
     $c.RecipeCloseProcesses.Text = (@($app.Recipe.CloseProcesses) | Where-Object { $_ }) -join ', '
+    $c.RecipeCpe.Text = [string]$app.Vulnerability.Cpe
     $c.RecipeBox.IsEnabled = ($ids.Count -eq 1 -and -not $state.Job -and $state.Role -and (Test-AUPRoleAllows -Role $state.Role.Role -Stage 'Recipe'))
 }
 
@@ -614,9 +633,14 @@ function Save-AUPGuiRecipeCore {
     foreach ($key in $wanted.Keys) { if ([string]$app.Recipe.$key -ne $wanted[$key]) { $changes[$key] = $wanted[$key] } }
     $processes = @(ConvertTo-AUPStringArray $c.RecipeCloseProcesses.Text)
     if ((@($app.Recipe.CloseProcesses) -join ',') -ne ($processes -join ',')) { $changes['CloseProcesses'] = [string[]]$processes }
-    if (-not $changes.Count) { Add-AUPGuiLog "$($app.Id): recipe unchanged"; return }
+    $cpe = $c.RecipeCpe.Text.Trim()
+    $cpeChanged = $cpe -ne [string]$app.Vulnerability.Cpe
+    if (-not $changes.Count -and -not $cpeChanged) { Add-AUPGuiLog "$($app.Id): recipe unchanged"; return }
 
-    [void](Set-AUPAppRecipe -Catalog $catalog -Id $app.Id @changes)
+    if ($cpeChanged) { [void](Set-AUPCatalogApp -Catalog $catalog -Id $app.Id -Cpe $cpe); $changes['Cpe'] = $cpe }
+    $recipeChanges = @{} + $changes
+    $recipeChanges.Remove('Cpe')
+    if ($recipeChanges.Count) { [void](Set-AUPAppRecipe -Catalog $catalog -Id $app.Id @recipeChanges) }
     Save-AUPCatalog $catalog
     Add-AUPGuiLog "$($app.Id): recipe saved ($(($changes.Keys | Sort-Object) -join ', ')). Run Analyze or Package; changed switches need a new approval."
     Update-AUPGuiCatalog
@@ -959,7 +983,7 @@ function Initialize-AUPMainWindow {
 
     # Stage buttons
     $buttons = @{
-        BtnImportCsv = 'ImportCsv'; BtnImportSccm = 'ImportSccm'; BtnExport = 'Export'; BtnCheck = 'Check'; BtnDownload = 'Download'
+        BtnImportCsv = 'ImportCsv'; BtnImportSccm = 'ImportSccm'; BtnExport = 'Export'; BtnCheck = 'Check'; BtnCve = 'Cve'; BtnDownload = 'Download'
         BtnScan = 'Scan'; BtnAnalyze = 'Analyze'; BtnPackage = 'Package'; BtnPipeline = 'Pipeline'; BtnLabTest = 'LabTest'
         BtnPublish = 'Publish'; BtnTest = 'Test'; BtnTestSite = 'TestSite'; BtnApprove = 'Approve'; BtnOverride = 'Override'
         BtnSupersede = 'Supersede'; BtnPromote = 'Promote'
