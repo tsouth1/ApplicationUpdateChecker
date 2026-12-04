@@ -22,6 +22,7 @@ Import-Module (Join-Path $PSScriptRoot '..\AUP.Package\AUP.Package.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.ConfigMgr\AUP.ConfigMgr.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Test\AUP.Test.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Vulnerability\AUP.Vulnerability.psd1')
+Import-Module (Join-Path $PSScriptRoot '..\AUP.Notify\AUP.Notify.psd1')
 
 $script:CatalogSchemaVersion = 1
 
@@ -93,6 +94,12 @@ $script:VulnerabilityFields = [ordered]@{
     KevIds          = @()
     Top             = @()      # up to 25 deployed-version CVEs: Id, Cvss, Severity, Epss, Kev
     Error           = ''
+}
+
+$script:ReminderFields = [ordered]@{
+    LastSentAt      = ''
+    LastSentVersion = ''       # the latest version the reminder was about
+    LastReason      = ''
 }
 
 $script:ApprovalFields = [ordered]@{
@@ -177,6 +184,14 @@ $script:DefaultSettings = [ordered]@{
     LockStaleMinutes       = 10           # a lock without a heartbeat for this long is taken over
     # CVE lookups
     CveCacheHours          = 24           # how long NVD, EPSS and KEV answers are reused
+    # Reminders (optional: with no SmtpServer they are skipped and nothing else is affected)
+    SmtpServer             = ''
+    SmtpPort               = 25
+    SmtpUseSsl             = $false
+    SmtpFrom               = ''
+    SmtpUser               = ''           # only for relays that need a login; password: Set-AUPSecret SMTP_PASSWORD
+    ReminderTo             = @()
+    ReminderIncludeKev     = $true        # list apps with a known exploited CVE at once, not only when overdue
 }
 
 #region Time and paths
@@ -276,6 +291,7 @@ function Get-AUPSettings {
     $settings.LabVms = @($settings.LabVms | Where-Object { $_ })
     $settings.AdminGroups = @($settings.AdminGroups | Where-Object { $_ })
     $settings.OperatorGroups = @($settings.OperatorGroups | Where-Object { $_ })
+    $settings.ReminderTo = @($settings.ReminderTo | Where-Object { $_ })
     $settings['DataPath'] = $dataPath
     if (-not $settings.DownloadRoot) { $settings.DownloadRoot = Join-Path $dataPath 'Downloads' }
     if (-not $settings.ReportRoot)   { $settings.ReportRoot = Join-Path $dataPath 'Reports' }
@@ -298,6 +314,7 @@ function Save-AUPSettings {
     $out.LabVms = @($out.LabVms)
     $out.AdminGroups = @($out.AdminGroups)
     $out.OperatorGroups = @($out.OperatorGroups)
+    $out.ReminderTo = @($out.ReminderTo)
     Assert-AUPCanWrite -DataPath $dataPath
 
     Write-AUPJsonFile -Path (Join-Path $dataPath 'settings.json') -Json ($out | ConvertTo-Json -Depth 5)
@@ -372,6 +389,7 @@ function New-AUPAppRecord {
         Approvals       = & $copy $script:ApprovalFields
         Test            = & $copy $script:TestFields
         Vulnerability   = & $copy $script:VulnerabilityFields
+        Reminder        = & $copy $script:ReminderFields
     }
 }
 
@@ -384,7 +402,7 @@ function ConvertTo-AUPAppRecord {
     foreach ($name in 'Enabled', 'Added', 'ReviewEveryDays') {
         if ($InputObject.PSObject.Properties[$name]) { $record.$name = $InputObject.$name }
     }
-    foreach ($section in 'Lookup', 'ConfigMgr', 'State', 'Recipe', 'Security', 'Approvals', 'Test', 'Vulnerability') {
+    foreach ($section in 'Lookup', 'ConfigMgr', 'State', 'Recipe', 'Security', 'Approvals', 'Test', 'Vulnerability', 'Reminder') {
         if (-not $InputObject.PSObject.Properties[$section]) { continue }
         $source = $InputObject.$section
         if (-not $source) { continue }
@@ -1496,6 +1514,77 @@ function Invoke-AUPCatalogCve {
     Write-AUPAudit -DataPath $Catalog.DataPath -Action 'Cve' -Detail "$($rows.Count) app(s): $(@($rows | Where-Object Status -eq 'Checked').Count) checked, $(@($rows | Where-Object Status -eq 'NoCpe').Count) without CPE, $kev with known exploited CVEs"
     Write-AUPLog "CVE lookup done. $(@($rows | Where-Object Status -eq 'Checked').Count) checked, $(@($rows | Where-Object Status -eq 'NoCpe').Count) without CPE, $kev with known exploited CVEs."
     return $rows
+}
+
+#endregion
+
+#region Reminders
+
+function Invoke-AUPCatalogRemind {
+    # Mails one digest of the apps due for a reminder (Get-AUPReminderReason) to ReminderTo and
+    # records them, so each app is listed at most once per review period. Never throws for mail
+    # problems: with no SmtpServer it skips, and a relay error is logged as a warning (the apps
+    # are then not marked, so the next run tries again). -PreviewPath writes the mail to an
+    # HTML file instead of sending it, and marks nothing.
+    # Returns Due (rows), Sent ($true/$false) and Skipped (why, if not sent).
+    param([Parameter(Mandatory)]$Catalog, [Parameter(Mandatory)]$Settings, [string[]]$AppName, [string]$PreviewPath)
+
+    $result = [pscustomobject]@{ Due = @(); Sent = $false; Skipped = '' }
+    $now = (Get-AUPUtcNow).ToUniversalTime()
+    $rows = foreach ($status in Get-AUPCatalogStatus -Catalog $Catalog -AppName $AppName -ReviewEveryDays $Settings.ReviewEveryDays) {
+        $app = $Catalog.Apps | Where-Object { $_.Id -eq $status.Id } | Select-Object -First 1
+        if (-not $app.Enabled) { continue }
+        $days = if ($null -ne $app.ReviewEveryDays) { [int]$app.ReviewEveryDays } else { [int]$Settings.ReviewEveryDays }
+        $reason = Get-AUPReminderReason -Status $status -Reminder $app.Reminder -LatestVersion $app.State.LatestVersion `
+            -Kev ([bool]$app.Vulnerability.Kev) -Days $days -IncludeKev:([bool]$Settings.ReminderIncludeKev) -Now $now
+        if ($reason) { $status | Add-Member -NotePropertyName Reason -NotePropertyValue $reason -PassThru }
+    }
+    $result.Due = @($rows)
+    if (-not $result.Due) {
+        $result.Skipped = 'No app is due for a reminder.'
+        Write-AUPLog $result.Skipped
+        return $result
+    }
+    Write-AUPLog "$($result.Due.Count) app(s) due for a reminder: $(($result.Due | ForEach-Object { $_.Id }) -join ', ')"
+    $message = New-AUPReminderMessage -Rows $result.Due -DataPath $Catalog.DataPath
+
+    if ($PreviewPath) {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent ([IO.Path]::GetFullPath($PreviewPath))) | Out-Null
+        [IO.File]::WriteAllText($PreviewPath, "<!-- Subject: $($message.Subject) -->`r`n" + $message.Body, (New-Object Text.UTF8Encoding($false)))
+        $result.Skipped = "Preview written to $PreviewPath; nothing sent."
+        Write-AUPLog $result.Skipped
+        return $result
+    }
+    if (-not $Settings.SmtpServer -or -not $Settings.SmtpFrom -or -not @($Settings.ReminderTo).Count) {
+        $result.Skipped = 'Reminders skipped: no SMTP relay configured (set SmtpServer, SmtpFrom and ReminderTo).'
+        Write-AUPLog $result.Skipped
+        return $result
+    }
+
+    try {
+        $password = if ($Settings.SmtpUser) { Get-AUPSecret -Name 'SMTP_PASSWORD' } else { '' }
+        Send-AUPMail -Settings $Settings -To @($Settings.ReminderTo) -Subject $message.Subject -Body $message.Body -Password $password
+    }
+    catch {
+        # The innermost error names the real cause ("Unable to connect to the remote server")
+        $detail = $_.Exception.GetBaseException().Message.TrimEnd('.')
+        $result.Skipped = "Reminder mail not sent: $detail. Nothing else is affected; the next run tries again."
+        Write-AUPLog $result.Skipped 'WARN'
+        Write-AUPAudit -DataPath $Catalog.DataPath -Action 'Reminder' -Detail "Not sent: $detail"
+        return $result
+    }
+
+    foreach ($row in $result.Due) {
+        $app = $Catalog.Apps | Where-Object { $_.Id -eq $row.Id } | Select-Object -First 1
+        $app.Reminder.LastSentAt = Format-AUPTime $now
+        $app.Reminder.LastSentVersion = $app.State.LatestVersion
+        $app.Reminder.LastReason = $row.Reason
+    }
+    Save-AUPCatalog $Catalog
+    $result.Sent = $true
+    Write-AUPAudit -DataPath $Catalog.DataPath -Action 'Reminder' -Detail "Sent to $(@($Settings.ReminderTo) -join ', '): $(($result.Due | ForEach-Object { $_.Id }) -join ', ')"
+    Write-AUPLog "Reminder sent to $(@($Settings.ReminderTo) -join ', ') via $($Settings.SmtpServer): $($message.Subject)"
+    return $result
 }
 
 #endregion

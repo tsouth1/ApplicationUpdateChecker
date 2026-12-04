@@ -3,6 +3,8 @@
 Working name for an end-to-end tool built on ApplicationUpdateChecker: **check → download → scan → package → test → publish**, with a WPF GUI.
 "AppUpdatePipeline" is a placeholder name and can be renamed.
 
+> **Phase 8 built (2026-12-04).** Optional reminder mails (overdue and known exploited) through an SMTP relay, once per review period, never blocking other stages; daily scheduled task helper. See [Phase 8 notes](#phase-8-notes).
+>
 > **Phase 7 built (2026-12-04).** CVE lookups (NVD, CVEDB, EPSS, CISA KEV) for the deployed and latest versions, with CPE seed data, a `Cve` stage, and CVE columns in the status and the window. See [Phase 7 notes](#phase-7-notes).
 >
 > **Phase 6 built (2026-12-04).** Shared mode: catalog lock with heartbeat, no-lost-edit saves, AD-group roles in the CLI and the window, per-user keys and data folder, `icacls` commands for NTFS. See [Phase 6 notes](#phase-6-notes).
@@ -249,7 +251,7 @@ AppUpdatePipeline/
 | 5. GUI | MahApps shell, grid, detail pane, settings, background jobs, roles | Full pipeline usable from the GUI | **Built**, see [Phase 5 notes](#phase-5-notes); roles come with phase 6 |
 | 6. Shared mode and roles | UNC data path, lock file, AD-group roles, per-user secrets | Two users working at once without losing an edit; viewers can't change anything | **Built and verified** in the tool (UNC folder, two processes, real-token roles); NTFS on a real share awaits AD groups, see [Phase 6 notes](#phase-6-notes) |
 | 7. CVE lookups | NVD/EPSS/KEV/Shodan, CPE mapping (seeded from app-packager), cache and rate limits | CVE columns for every app that has a CPE | **Built and verified** live on five apps, see [Phase 7 notes](#phase-7-notes) |
-| 8. Reminders | Scheduled task, SMTP relay (Graph mail once Graph is on) | Overdue apps produce one mail per review period; with no relay configured every other stage still runs | Approved (R6), optional |
+| 8. Reminders | Scheduled task, SMTP relay (Graph mail once Graph is on) | Overdue apps produce one mail per review period; with no relay configured every other stage still runs | **Built and verified** with a local capture relay, see [Phase 8 notes](#phase-8-notes) |
 | 9. Intune | Certificate Graph sign-in, IntuneWinAppUtil, Win32 publish | Built and tested against a test tenant, disabled by default | Deferred |
 | 10. Drivers hub | Driver-pack version tracking from the Dell (`DriverPackCatalog.cab`), HP (`HPClientDriverPackCatalog.cab`) and **Lenovo** (`catalogv2.xml`) catalog files, scraping as fallback; ConfigMgr driver packages | Current pack per model detected without downloading it; driver package created in a lab site | Approved (R4) |
 | 11. BIOS hubs | Config editors, Apply/Clear/Get scripts with Dell cctk, HPCMSL and Lenovo TBCT v2; secret store; redacted logs | Apply package runs on one model per vendor; no password appears in scripts or logs | Approved (R1–R4) |
@@ -472,6 +474,32 @@ A cached rerun takes about 0.3 s per app.
 **Limits:**
 - CVE matching depends on NVD's version data and the app's CPE. Apps without a seed match need a CPE set by hand.
 - Apps whose version numbering differs from NVD's (build numbers, for example) can be miscounted.
+
+### Phase 8 notes
+
+**Built:**
+- **`AUP.Notify`:**
+  - **Reminder rule:** an app is listed when overdue (`DaysPending >= ReviewEveryDays`). With `ReminderIncludeKev`, it is also listed at once when its deployed version has a KEV CVE.
+  - **Frequency:** an app is listed at most once per review period and version.
+  - **Mail:** an HTML digest with deployed and latest version, days pending, CVEs, max CVSS, KEV, the next pipeline step and the reason. It is sent through `System.Net.Mail` to an SMTP relay, with an optional login (`SmtpUser` plus the per-user `SMTP_PASSWORD` key, which is never put in the environment).
+  - **Scheduled task:** `Register-AUPReminderTask` registers a daily task for Check, Cve and Remind, running as a service account. It supports `-WhatIf`.
+- **Catalog:** a `Reminder` section on each app (LastSentAt, LastSentVersion, LastReason), and `Invoke-AUPCatalogRemind`.
+- **Settings:** `SmtpServer`, `SmtpPort`, `SmtpUseSsl`, `SmtpFrom`, `SmtpUser`, `ReminderTo` and `ReminderIncludeKev`.
+- **CLI:** a `Remind` stage (role Operator) with `-ReminderPreview`.
+- **GUI:** a Send reminders button with confirmation, a Reminders settings group, an `SMTP_PASSWORD` row in Your keys, and "Last reminder" in the details.
+
+**Verified on 2026-12-04:** the lab has no SMTP relay (no host answers on 25 or 587), so a loopback SMTP capture listener built from .NET's `TcpListener` stood in for one; nothing was installed. On a copy of the test catalog, with PuTTY overdue (40 days) and 7-Zip and Notepad++ KEV-flagged:
+1. **No relay set:** "Reminders skipped: no SMTP relay configured", and Status ran in the same command.
+2. **Preview:** an HTML file with 3 rows; nothing sent, nothing marked.
+3. **Unreachable relay** (127.0.0.1:2599): a warning naming the real error ("actively refused"); nothing marked, exit normal.
+4. **Capture relay:** one mail from `appupdates@corp.contoso.com` to `apps-team@corp.contoso.com`, subject "3 application update(s) need attention (2 with known exploited CVEs)", and all 3 apps marked. A second run sent nothing ("No app is due").
+
+404 Pester tests pass in Windows PowerShell 5.1.
+
+**Not done:**
+- No mail through a real relay; this needs your relay's name, sender and recipients.
+- The scheduled task was only checked with `-WhatIf`. Registering it needs the service account you choose.
+- Graph `Mail.Send` stays an alternative once Intune and Graph are switched on (phase 9).
 
 ## Risks and open items
 

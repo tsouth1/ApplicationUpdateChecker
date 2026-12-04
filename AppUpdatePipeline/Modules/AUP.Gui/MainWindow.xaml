@@ -80,6 +80,7 @@
                             <Button x:Name="BtnLabTest" Content="Lab test" Style="{StaticResource ActionButton}" ToolTip="Install and uninstall on the lab VMs in Settings" />
                             <Button x:Name="BtnPublish" Content="Publish" Style="{StaticResource ActionButton}" ToolTip="Create the applications in ConfigMgr" />
                             <Button x:Name="BtnTest" Content="Test" Style="{StaticResource ActionButton}" ToolTip="Install and uninstall on the test collection" />
+                            <Button x:Name="BtnRemind" Content="Send reminders" Style="{StaticResource ActionButton}" ToolTip="Mail the digest of overdue and known-exploited apps (needs an SMTP relay in Settings)" />
                         </WrapPanel>
                         <WrapPanel>
                             <TextBlock Text="Selected app" Style="{StaticResource GroupLabel}" />
@@ -176,15 +177,18 @@
                                 <ColumnDefinition Width="220" /><ColumnDefinition Width="380" /><ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
+                            <TextBlock Text="SMTP_PASSWORD" Grid.Row="2" VerticalAlignment="Center" />
+                            <PasswordBox x:Name="KeySmtp" Grid.Row="2" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="Only for an SMTP relay that needs a login (SmtpUser)" />
+                            <TextBlock x:Name="KeySmtpState" Grid.Row="2" Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center" Opacity="0.7" />
                             <TextBlock Text="GITHUB_TOKEN" VerticalAlignment="Center" />
                             <PasswordBox x:Name="KeyGitHub" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="GitHub token (raises the API limit)" />
                             <TextBlock x:Name="KeyGitHubState" Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center" Opacity="0.7" />
                             <TextBlock Text="NVD_API_KEY" Grid.Row="1" VerticalAlignment="Center" />
                             <PasswordBox x:Name="KeyNvd" Grid.Row="1" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="NVD API key (CVE lookups, later phase)" />
                             <TextBlock x:Name="KeyNvdState" Grid.Row="1" Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center" Opacity="0.7" />
-                            <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Margin="0,6,0,0">
+                            <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Margin="0,6,0,0">
                                 <Button x:Name="BtnSaveKeys" Content="Save keys" Style="{StaticResource AccentButton}" ToolTip="Saves the keys you typed; empty boxes leave stored keys as they are" />
                                 <Button x:Name="BtnRemoveKeys" Content="Remove my keys" Style="{StaticResource ActionButton}" />
                             </StackPanel>

@@ -54,6 +54,12 @@
                 a test still running is picked up by the next run. Any device error fails it.
       Promote   Deploys apps named in -AppName whose test passed to PromoteCollection
                 (PromotePurpose: Available or Required).
+      Remind    Optional. Mails one digest of the apps whose update has been pending for their
+                review period (and, with ReminderIncludeKev, apps with a known exploited CVE)
+                to ReminderTo through SmtpServer; each app at most once per review period.
+                With no SmtpServer it is skipped with a log line; a relay error is a warning.
+                -ReminderPreview <file.html> writes the mail instead of sending it.
+                Register-AUPReminderTask schedules a daily Check, Cve, Remind run.
       Export    Writes the catalog as an editable CSV to -ExportPath, for re-import.
       Status    Shows one line per app: deployed, latest, downloaded, scan, packaged, overdue.
 
@@ -145,7 +151,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Import', 'Check', 'Cve', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'LabTest', 'TestSite', 'Publish', 'Supersede', 'Test', 'Promote', 'Export', 'Status')]
+    [ValidateSet('Import', 'Check', 'Cve', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'LabTest', 'TestSite', 'Publish', 'Supersede', 'Test', 'Promote', 'Remind', 'Export', 'Status')]
     [string[]]$Stage,
 
     [string]$DataPath,
@@ -184,6 +190,9 @@ param(
     # Export
     [string]$ExportPath,
 
+    # Remind
+    [string]$ReminderPreview,
+
     # Shared mode
     [int]$LockWaitSeconds = 0,
     [switch]$BreakLock
@@ -195,7 +204,7 @@ if ($PSVersionTable.PSEdition -ne 'Desktop') {
 
 $moduleRoot = Join-Path $PSScriptRoot 'Modules'
 # AUP.Shared before AUP.Catalog, so both use the same lock state
-foreach ($name in 'AUP.Core', 'AUP.Shared', 'AUP.Sources', 'AUP.Download', 'AUP.ConfigMgr', 'AUP.Security', 'AUP.Analysis', 'AUP.Package', 'AUP.Test', 'AUP.Vulnerability', 'AUP.Catalog') {
+foreach ($name in 'AUP.Core', 'AUP.Shared', 'AUP.Sources', 'AUP.Download', 'AUP.ConfigMgr', 'AUP.Security', 'AUP.Analysis', 'AUP.Package', 'AUP.Test', 'AUP.Vulnerability', 'AUP.Notify', 'AUP.Catalog') {
     Import-Module (Join-Path $moduleRoot "$name\$name.psd1") -Force
 }
 
@@ -255,7 +264,7 @@ if ('Approve' -in $Stage) { [void](Get-SingleApp 'Approve') }
 if ('Supersede' -in $Stage) { [void](Get-SingleApp 'Supersede') }
 if ('Promote' -in $Stage -and -not $AppName) { throw 'Promote needs -AppName for the apps to promote.' }
 
-$order = 'Import', 'Check', 'Cve', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'LabTest', 'TestSite', 'Publish', 'Supersede', 'Test', 'Promote', 'Export', 'Status'
+$order = 'Import', 'Check', 'Cve', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'LabTest', 'TestSite', 'Publish', 'Supersede', 'Test', 'Promote', 'Remind', 'Export', 'Status'
 foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
     Write-AUPLog "=== $current ==="
     switch ($current) {
@@ -355,6 +364,9 @@ foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
         'Promote' {
             $rows = @(Invoke-AUPCatalogPromote -Catalog $catalog -Settings $settings -AppName $AppName)
             if ($rows) { $rows | Format-Table Id, Name, Status, Reason -AutoSize | Out-String -Width 250 }
+        }
+        'Remind' {
+            [void](Invoke-AUPCatalogRemind -Catalog $catalog -Settings $settings -AppName $AppName -PreviewPath $ReminderPreview)
         }
         'Export' {
             $path = if ($ExportPath) { $ExportPath } else { Join-Path $settings.ReportRoot "CatalogExport_$(Get-AUPTimestamp).csv" }

@@ -49,6 +49,7 @@
         'Invoke-AUPCatalogPublish'
         'Get-AUPSupersedeTarget'
         'Set-AUPCatalogSupersedence'
+        'Invoke-AUPCatalogRemind'
         'Update-AUPAppCve'
         'Invoke-AUPCatalogCve'
         'Invoke-AUPCatalogLabTest'

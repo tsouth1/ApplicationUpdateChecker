@@ -44,6 +44,8 @@ $script:Actions = [ordered]@{
     Test       = @{ Stages = @('Test');     Selection = 'Optional'; Label = 'Test';
                     Confirm = 'Deploy the published applications as Required to {TestCollection}, then uninstall them again?' }
     TestSite   = @{ Stages = @('TestSite'); Selection = 'None';     Label = 'Test ConfigMgr connection' }
+    Remind     = @{ Stages = @('Remind');   Selection = 'Optional'; Label = 'Send reminders';
+                    Confirm = 'Mail the reminder digest of due apps to {ReminderTo} through {SmtpServer}?' }
     Approve    = @{ Stages = @('Approve');  Selection = 'One';      Label = 'Approve switches' }
     Override   = @{ Stages = @('Override'); Selection = 'One';      Label = 'Override scan' }
     Supersede  = @{ Stages = @('Supersede'); Selection = 'One';     Label = 'Supersede' }
@@ -258,6 +260,13 @@ $script:SettingFields = @(
     @{ Key = 'LabVms'; Group = 'Testing'; Kind = 'Json'; Help = 'Lab VMs for the Lab test, as JSON: [ { "Name": "VM1", "Transport": "WinRM" }, { "Name": "VM2", "Transport": "SSH", "User": "CORP\\op" } ]' }
     @{ Key = 'AdminGroups'; Group = 'Shared mode'; Kind = 'List'; Help = 'AD groups whose members are Admins (publish, promote, approve, override, settings), e.g. CORP\AUP-Admins. With no Admin or Operator groups set, everyone is Admin.' }
     @{ Key = 'OperatorGroups'; Group = 'Shared mode'; Kind = 'List'; Help = 'AD groups whose members are Operators (check, download, package, lab test, test, recipes). Everyone else is a Viewer.' }
+    @{ Key = 'SmtpServer'; Group = 'Reminders (optional)'; Kind = 'Text'; Help = 'SMTP relay for reminder mails. Blank: reminders are skipped and nothing else is affected.' }
+    @{ Key = 'SmtpPort'; Group = 'Reminders (optional)'; Kind = 'Number'; Help = '25 for an internal relay, 587 for submission with TLS.' }
+    @{ Key = 'SmtpUseSsl'; Group = 'Reminders (optional)'; Kind = 'Bool'; Help = 'Use TLS (STARTTLS) to the relay.' }
+    @{ Key = 'SmtpFrom'; Group = 'Reminders (optional)'; Kind = 'Text'; Help = 'Sender address, e.g. appupdates@contoso.com.' }
+    @{ Key = 'SmtpUser'; Group = 'Reminders (optional)'; Kind = 'Text'; Help = 'Only for a relay that needs a login; the password is your SMTP_PASSWORD key above.' }
+    @{ Key = 'ReminderTo'; Group = 'Reminders (optional)'; Kind = 'List'; Help = 'Recipients, comma separated, e.g. a team mailbox.' }
+    @{ Key = 'ReminderIncludeKev'; Group = 'Reminders (optional)'; Kind = 'Bool'; Help = 'List apps with a known exploited CVE in the deployed version at once, not only when overdue.' }
     @{ Key = 'CveCacheHours'; Group = 'CVE'; Kind = 'Number'; Help = 'How long NVD, EPSS and KEV answers are reused before asking again. Your NVD_API_KEY (Your keys, above) makes lookups about ten times faster.' }
     @{ Key = 'LockStaleMinutes'; Group = 'Shared mode'; Kind = 'Number'; Help = 'A catalog lock without a heartbeat for this long belongs to a run that died, and is taken over.' }
 )
@@ -267,6 +276,7 @@ $script:ActionStages = @{
     ImportCsv = 'Import'; ImportSccm = 'Import'; Export = 'Export'; Check = 'Check'; Cve = 'Cve'; Download = 'Download'; Scan = 'Scan'
     Analyze = 'Analyze'; Package = 'Package'; Pipeline = 'Package'; LabTest = 'LabTest'; Publish = 'Publish'; Test = 'Test'
     TestSite = 'TestSite'; Approve = 'Approve'; Override = 'Override'; Supersede = 'Supersede'; Promote = 'Promote'
+    Remind = 'Remind'
 }
 
 function Test-AUPGuiActionAllowed {
@@ -436,6 +446,9 @@ function Get-AUPAppDetailText {
     foreach ($device in @($App.Test.Devices)) { if ($device) { & $add '  Device' "$($device.Device): install $($device.Install), uninstall $($device.Uninstall)" } }
     & $add 'Reason' $App.Test.Reason
     & $add 'Promoted' $(if ($App.Test.PromotedVersion) { "$($App.Test.PromotedVersion) to $($App.Test.PromotedTo) at $($App.Test.PromotedAt)" })
+    if ($App.PSObject.Properties['Reminder'] -and $App.Reminder.LastSentAt) {
+        & $add 'Last reminder' "$($App.Reminder.LastSentAt) for $($App.Reminder.LastSentVersion): $($App.Reminder.LastReason)"
+    }
 
     $problems = @(
         @('Check', $App.State.LastError), @('Download', $App.State.DownloadError),
@@ -773,13 +786,14 @@ function Update-AUPGuiKeys {
     foreach ($entry in Get-AUPSecretNames) { $stored[$entry.Name] = $entry.Stored }
     $c.KeyGitHubState.Text = if ($stored['GITHUB_TOKEN']) { 'Stored for you' } else { 'Not stored' }
     $c.KeyNvdState.Text = if ($stored['NVD_API_KEY']) { 'Stored for you' } else { 'Not stored' }
-    $c.KeyGitHub.Clear(); $c.KeyNvd.Clear()
+    $c.KeySmtpState.Text = if ($stored['SMTP_PASSWORD']) { 'Stored for you' } else { 'Not stored' }
+    $c.KeyGitHub.Clear(); $c.KeyNvd.Clear(); $c.KeySmtp.Clear()
 }
 
 function Save-AUPGuiKeys {
     $c = $script:State.Controls
     $saved = @()
-    foreach ($pair in @(@('GITHUB_TOKEN', $c.KeyGitHub), @('NVD_API_KEY', $c.KeyNvd))) {
+    foreach ($pair in @(@('GITHUB_TOKEN', $c.KeyGitHub), @('NVD_API_KEY', $c.KeyNvd), @('SMTP_PASSWORD', $c.KeySmtp))) {
         if ($pair[1].SecurePassword.Length -gt 0) { Set-AUPSecret -Name $pair[0] -Value $pair[1].SecurePassword; $saved += $pair[0] }
     }
     Add-AUPGuiLog $(if ($saved) { "Saved your key(s): $($saved -join ', ')." } else { 'No key typed; nothing saved.' })
@@ -986,7 +1000,7 @@ function Initialize-AUPMainWindow {
         BtnImportCsv = 'ImportCsv'; BtnImportSccm = 'ImportSccm'; BtnExport = 'Export'; BtnCheck = 'Check'; BtnCve = 'Cve'; BtnDownload = 'Download'
         BtnScan = 'Scan'; BtnAnalyze = 'Analyze'; BtnPackage = 'Package'; BtnPipeline = 'Pipeline'; BtnLabTest = 'LabTest'
         BtnPublish = 'Publish'; BtnTest = 'Test'; BtnTestSite = 'TestSite'; BtnApprove = 'Approve'; BtnOverride = 'Override'
-        BtnSupersede = 'Supersede'; BtnPromote = 'Promote'
+        BtnSupersede = 'Supersede'; BtnPromote = 'Promote'; BtnRemind = 'Remind'
     }
     foreach ($button in $buttons.Keys) {
         $c[$button].Tag = $buttons[$button]
@@ -1002,7 +1016,7 @@ function Initialize-AUPMainWindow {
     $c.BtnSaveKeys.Add_Click({ Invoke-AUPGuiSafely { Save-AUPGuiKeys } })
     $c.BtnRemoveKeys.Add_Click({ Invoke-AUPGuiSafely {
         if (Show-AUPGuiMessage -Title 'Your keys' -Message 'Remove your stored GITHUB_TOKEN and NVD_API_KEY?' -Ask) {
-            Remove-AUPSecret -Name 'GITHUB_TOKEN'; Remove-AUPSecret -Name 'NVD_API_KEY'
+            Remove-AUPSecret -Name 'GITHUB_TOKEN'; Remove-AUPSecret -Name 'NVD_API_KEY'; Remove-AUPSecret -Name 'SMTP_PASSWORD'
             Add-AUPGuiLog 'Removed your stored keys.'
             Update-AUPGuiKeys
         } } })

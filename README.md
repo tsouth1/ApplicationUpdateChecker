@@ -25,6 +25,7 @@ Both scripts are thin wrappers over the modules in `AppUpdatePipeline\Modules`. 
 | `AUP.Package` | Package stage: plain msiexec wrappers, PSAppDeployToolkit 4 packages, detection scripts, icons, stage manifests, dry check |
 | `AUP.Test` | Lab-VM install/uninstall tests over WinRM or SSH, and the ConfigMgr client channel for test deployments |
 | `AUP.Vulnerability` | CVE lookups: NVD with local version-range evaluation, CVEDB fallback, EPSS, CISA KEV, CPE seed data, cache |
+| `AUP.Notify` | Optional reminders: overdue and known-exploited digest mail through an SMTP relay, daily scheduled task |
 | `AUP.Shared` | Shared mode: catalog lock with heartbeat, AD-group roles, NTFS ACL commands, per-user DPAPI keys, per-user data folder |
 | `AUP.Gui` | The MahApps.Metro window: catalog grid, details and recipes, settings, audit log, background stage runs |
 | `AUP.Catalog` | The persistent app catalog, settings, audit log, and the catalog-driven stages |
@@ -131,6 +132,22 @@ Publishing copies the package to `ContentShare` in the folder from `ContentFolde
   - It can also be set with `Set-AUPCatalogApp -Cpe`, the `Cpe` CSV column, or the CPE box in the window.
 - **Speed:** without a key NVD allows about one request every 6 seconds. A free NVD API key, stored with `Set-AUPSecret NVD_API_KEY` or under **Your keys**, makes it about ten times faster.
 - **Output:** the stage writes `CveReport_<timestamp>.csv`. The Status table and the window show CVEs, Max CVSS, KEV and Fixed.
+
+### Reminders (optional)
+
+```powershell
+.\AppUpdatePipeline\Invoke-AppUpdatePipeline.ps1 -Stage Remind -ReminderPreview .\reminder.html   # look before sending
+.\AppUpdatePipeline\Invoke-AppUpdatePipeline.ps1 -Stage Check, Cve, Remind
+Register-AUPReminderTask -DataPath \\server\AUP\Data -Credential (Get-Credential CORP\svc-aup) -At 06:00 -WhatIf
+```
+
+- **What it sends:** one digest mail to `ReminderTo` through `SmtpServer`, listing apps whose update has been pending for their review period (`ReviewEveryDays`). With `ReminderIncludeKev`, apps whose deployed version has a known exploited CVE are listed at once.
+- **How often:** each app is listed at most once per review period, and a new latest version starts a new period.
+- **Never blocks other stages:**
+  - With no `SmtpServer` the stage is skipped with a log line.
+  - An unreachable relay is a warning, and the apps are not marked, so the next run tries again.
+- **Relay login:** for a relay that needs one, set `SmtpUser`. The password is the running account's `SMTP_PASSWORD` key, stored with `Set-AUPSecret` or under **Your keys**.
+- **Scheduled run:** `Register-AUPReminderTask` registers a daily Windows scheduled task (Check, Cve, Remind) running as a service account. It supports `-WhatIf`.
 
 ### Shared mode (several people, one catalog)
 
