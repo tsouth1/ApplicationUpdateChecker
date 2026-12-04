@@ -1,0 +1,81 @@
+# Pester 3.4 tests (the version that ships with Windows PowerShell 5.1)
+$moduleRoot = Join-Path $PSScriptRoot '..\Modules'
+Import-Module (Join-Path $moduleRoot 'AUP.Core\AUP.Core.psd1') -Force
+
+Describe 'ConvertTo-ComparableVersion' {
+    It 'pads a short version to four parts' {
+        (ConvertTo-ComparableVersion '24.08') | Should Be ([version]'24.8.0.0')
+    }
+    It 'takes the first numeric version out of surrounding text' {
+        (ConvertTo-ComparableVersion 'v126.0.6478.127') | Should Be ([version]'126.0.6478.127')
+        (ConvertTo-ComparableVersion '24.4.0.0 (3)') | Should Be ([version]'24.4.0.0')
+    }
+    It 'returns null for blank or non-numeric text' {
+        (ConvertTo-ComparableVersion '') | Should BeNullOrEmpty
+        (ConvertTo-ComparableVersion 'latest') | Should BeNullOrEmpty
+    }
+    It 'compares numerically, not as text' {
+        ((ConvertTo-ComparableVersion '1.10') -gt (ConvertTo-ComparableVersion '1.9')) | Should Be $true
+    }
+}
+
+Describe 'Compare-AppVersion' {
+    It 'reports UpdateAvailable when latest is higher' {
+        Compare-AppVersion -Installed '8.6.0' -Latest '8.9.9.1' | Should Be 'UpdateAvailable'
+    }
+    It 'reports UpToDate when equal or newer installed' {
+        Compare-AppVersion -Installed '26.06' -Latest '26.06' | Should Be 'UpToDate'
+        Compare-AppVersion -Installed '27.0' -Latest '26.06' | Should Be 'UpToDate'
+    }
+    It 'reports Unknown when either version is missing' {
+        Compare-AppVersion -Installed '' -Latest '1.0' | Should Be 'Unknown'
+        Compare-AppVersion -Installed '1.0' -Latest '' | Should Be 'Unknown'
+    }
+}
+
+Describe 'Name matching helpers' {
+    It 'ConvertTo-MatchKey keeps lowercase letters and digits only' {
+        ConvertTo-MatchKey 'Notepad++ (64-bit)' | Should BeExactly 'notepad64bit'
+        ConvertTo-MatchKey $null | Should BeExactly ''
+    }
+    It 'Get-SearchName strips versions, architecture and installer wording' {
+        Get-SearchName 'TortoiseSVN 1.14.9.29743 (64 bit)' | Should BeExactly 'TortoiseSVN'
+        Get-SearchName 'Install PuTTY release 0.80 (64-bit)' | Should BeExactly 'PuTTY release'
+        Get-SearchName 'WinSCP 6.3.4' | Should BeExactly 'WinSCP'
+        Get-SearchName 'Contoso App - Enterprise Edition' | Should BeExactly 'Contoso App'
+    }
+    It 'Get-PublisherKey returns the first significant word' {
+        Get-PublisherKey 'Microsoft Corporation' | Should BeExactly 'microsoft'
+        Get-PublisherKey 'The Git Development Community' | Should BeExactly 'git'
+        Get-PublisherKey '' | Should BeExactly ''
+    }
+}
+
+Describe 'Get-GitHubHeaders' {
+    It 'adds a bearer token only when GITHUB_TOKEN is set' {
+        $saved = $env:GITHUB_TOKEN
+        try {
+            $env:GITHUB_TOKEN = $null
+            (Get-GitHubHeaders).ContainsKey('Authorization') | Should Be $false
+            $env:GITHUB_TOKEN = 'abc'
+            (Get-GitHubHeaders)['Authorization'] | Should BeExactly 'Bearer abc'
+        }
+        finally {
+            $env:GITHUB_TOKEN = $saved
+        }
+    }
+}
+
+Describe 'Set-AUPLogHandler' {
+    It 'passes each log line to the registered handler' {
+        $script:received = @()
+        Set-AUPLogHandler { param($Time, $Level, $Message) $script:received += "$Level|$Message" }
+        try {
+            Write-AUPLog 'hello' 'WARN' 6>$null
+        }
+        finally {
+            Set-AUPLogHandler $null
+        }
+        $script:received | Should BeExactly 'WARN|hello'
+    }
+}
