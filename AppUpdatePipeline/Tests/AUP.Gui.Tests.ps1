@@ -30,6 +30,14 @@ Describe 'GUI actions' {
         (ConvertTo-AUPGuiParameters -Action ImportSccm -Force).ContainsKey('Force') | Should Be $false
         (ConvertTo-AUPGuiParameters -Action ImportSccm).FromSccm | Should Be $true
     }
+    It 'enables each button only for the roles allowed to use it' {
+        Test-AUPGuiActionAllowed -Name Export -Role Viewer | Should Be $true
+        Test-AUPGuiActionAllowed -Name Check -Role Viewer | Should Be $false
+        Test-AUPGuiActionAllowed -Name Pipeline -Role Operator | Should Be $true
+        Test-AUPGuiActionAllowed -Name Publish -Role Operator | Should Be $false
+        Test-AUPGuiActionAllowed -Name Approve -Role Operator | Should Be $false
+        Test-AUPGuiActionAllowed -Name Promote -Role Admin | Should Be $true
+    }
     It 'fills confirmation messages from the settings' {
         $settings = [pscustomobject]@{ SiteCode = 'PS1'; ContentShare = '\\s\c'; DistributionPointGroup = ''; LabVms = @(@{ Name = 'VM1'; Transport = 'SSH' }) }
         $text = Format-AUPGuiConfirm -Message (Get-AUPGuiAction Publish).Confirm -Settings $settings

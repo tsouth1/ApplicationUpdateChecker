@@ -13,6 +13,7 @@
 #>
 
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Core\AUP.Core.psd1')
+Import-Module (Join-Path $PSScriptRoot '..\AUP.Shared\AUP.Shared.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Sources\AUP.Sources.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Download\AUP.Download.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Security\AUP.Security.psd1')
@@ -150,6 +151,10 @@ $script:DefaultSettings = [ordered]@{
     TestPhaseTimeoutMinutes = 180         # an install or uninstall phase that takes longer fails
     UseClientChannel       = $true        # read and nudge test devices over WinRM when they answer
     PromotePurpose         = 'Available'  # Available or Required
+    # Shared mode: roles from AD groups (none set: everyone is Admin), and the lock
+    AdminGroups            = @()
+    OperatorGroups         = @()
+    LockStaleMinutes       = 10           # a lock without a heartbeat for this long is taken over
 }
 
 #region Time and paths
@@ -175,11 +180,13 @@ function ConvertFrom-AUPTime {
 }
 
 function Get-AUPDataPath {
-    # The data folder: -DataPath, then $env:AUP_DATA, then AppUpdatePipeline\Data
+    # The data folder: -DataPath, then $env:AUP_DATA, then the folder this user chose
+    # (Set-AUPDefaultDataPath, e.g. a shared folder), then AppUpdatePipeline\Data
     param([string]$DataPath)
 
     $path = if ($DataPath) { $DataPath }
             elseif ($env:AUP_DATA) { $env:AUP_DATA }
+            elseif (Get-AUPDefaultDataPath) { Get-AUPDefaultDataPath }
             else { Join-Path $PSScriptRoot '..\..\Data' }
     return [IO.Path]::GetFullPath($path)
 }
@@ -226,6 +233,8 @@ function Get-AUPSettings {
 
     $settings.Sources = @($settings.Sources | Where-Object { $_ })
     $settings.LabVms = @($settings.LabVms | Where-Object { $_ })
+    $settings.AdminGroups = @($settings.AdminGroups | Where-Object { $_ })
+    $settings.OperatorGroups = @($settings.OperatorGroups | Where-Object { $_ })
     $settings['DataPath'] = $dataPath
     if (-not $settings.DownloadRoot) { $settings.DownloadRoot = Join-Path $dataPath 'Downloads' }
     if (-not $settings.ReportRoot)   { $settings.ReportRoot = Join-Path $dataPath 'Reports' }
@@ -246,6 +255,9 @@ function Save-AUPSettings {
     if ($out.PackageRoot -eq (Join-Path $dataPath 'Packages'))   { $out.PackageRoot = '' }
     $out.Sources = @($out.Sources)
     $out.LabVms = @($out.LabVms)
+    $out.AdminGroups = @($out.AdminGroups)
+    $out.OperatorGroups = @($out.OperatorGroups)
+    Assert-AUPCanWrite -DataPath $dataPath
 
     Write-AUPJsonFile -Path (Join-Path $dataPath 'settings.json') -Json ($out | ConvertTo-Json -Depth 5)
 }
@@ -371,10 +383,12 @@ function Get-AUPCatalog {
     $dataPath = Get-AUPDataPath $DataPath
     $path = Join-Path $dataPath 'catalog.json'
     $apps = New-Object System.Collections.Generic.List[object]
+    $text = ''
 
     if (Test-Path $path) {
         try {
-            $saved = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+            $text = [IO.File]::ReadAllText($path)
+            $saved = $text | ConvertFrom-Json
         }
         catch {
             throw "catalog.json is not valid JSON ($path): $($_.Exception.Message). The previous version is in catalog.json.bak."
@@ -387,11 +401,31 @@ function Get-AUPCatalog {
         }
     }
 
-    [pscustomobject]@{ DataPath = $dataPath; Path = $path; Apps = $apps }
+    # LoadedHash lets Save-AUPCatalog notice a catalog someone else saved in the meantime
+    [pscustomobject]@{ DataPath = $dataPath; Path = $path; Apps = $apps; LoadedHash = (Get-AUPTextHash $text) }
+}
+
+function Get-AUPTextHash {
+    param([string]$Text)
+    if (-not $Text) { return '' }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))).Replace('-', '') }
+    finally { $sha.Dispose() }
 }
 
 function Save-AUPCatalog {
+    # Saves the catalog. Refuses, without writing, when another user's live lock is on the data
+    # folder, or when catalog.json changed on disk since this catalog was loaded or last saved
+    # (someone else saved it): reload and repeat the change, so no one's edit is lost.
     param([Parameter(Mandatory)]$Catalog)
+
+    Assert-AUPCanWrite -DataPath $Catalog.DataPath
+    if ($Catalog.PSObject.Properties['LoadedHash']) {
+        $onDisk = if (Test-Path -LiteralPath $Catalog.Path) { Get-AUPTextHash ([IO.File]::ReadAllText($Catalog.Path)) } else { '' }
+        if ($onDisk -ne $Catalog.LoadedHash) {
+            throw "catalog.json was changed by someone else since it was loaded ($($Catalog.Path)); nothing was saved. Reload the catalog and repeat the change."
+        }
+    }
 
     # ToArray(), not @(): in Windows PowerShell 5.1, @() on a generic List inside a hashtable
     # literal fails with "Argument types do not match"
@@ -400,13 +434,15 @@ function Save-AUPCatalog {
         Saved         = Format-AUPTime (Get-AUPUtcNow)
         Apps          = [object[]]$Catalog.Apps.ToArray()
     }
+    $json = $document | ConvertTo-Json -Depth 10
     try {
-        Write-AUPJsonFile -Path $Catalog.Path -Json ($document | ConvertTo-Json -Depth 10) -Backup
+        Write-AUPJsonFile -Path $Catalog.Path -Json $json -Backup
     }
     catch {
         # throw stops the caller's script, so later stages never run on an unsaved catalog
         throw "Could not save the catalog to $($Catalog.Path): $($_.Exception.Message)"
     }
+    if ($Catalog.PSObject.Properties['LoadedHash']) { $Catalog.LoadedHash = Get-AUPTextHash $json }
 }
 
 function Get-AUPCatalogApp {

@@ -24,6 +24,7 @@ Both scripts are thin wrappers over the modules in `AppUpdatePipeline\Modules`. 
 | `AUP.Analysis` | Analyze stage: installer type, PE and MSI metadata, 7-Zip payloads, silent switches, detection |
 | `AUP.Package` | Package stage: plain msiexec wrappers, PSAppDeployToolkit 4 packages, detection scripts, icons, stage manifests, dry check |
 | `AUP.Test` | Lab-VM install/uninstall tests over WinRM or SSH, and the ConfigMgr client channel for test deployments |
+| `AUP.Shared` | Shared mode: catalog lock with heartbeat, AD-group roles, NTFS ACL commands, per-user DPAPI keys, per-user data folder |
 | `AUP.Gui` | The MahApps.Metro window: catalog grid, details and recipes, settings, audit log, background stage runs |
 | `AUP.Catalog` | The persistent app catalog, settings, audit log, and the catalog-driven stages |
 
@@ -115,6 +116,21 @@ Publishing copies the package to `ContentShare` in the folder from `ContentFolde
   - Device results come from the client itself over WinRM when it answers (`UseClientChannel`), otherwise from the site's deployment status.
   - Any device error fails the test, and so does a phase that runs longer than `TestPhaseTimeoutMinutes`.
 - **Promote** deploys only apps whose test passed at the published version, to `PromoteCollection`, as `PromotePurpose` (`Available` by default).
+
+### Shared mode (several people, one catalog)
+
+Put the data folder on a file share and point everyone at it with `-DataPath \\server\AUP\Data`, `$env:AUP_DATA`, `Set-AUPDefaultDataPath`, or **Change data folder** in the window.
+
+- **Lock:** a run that changes the catalog holds `catalog.lock`, which records the owner, machine, run and a heartbeat. Anyone else is told who holds it, and quick edits in the window (recipe, settings) take it briefly. A lock whose run died stops beating and is taken over after `LockStaleMinutes`. Admins can use `-BreakLock`.
+- **No lost edits:** a save never overwrites a `catalog.json` that changed on disk since it was loaded; it asks to reload instead. The window reloads by itself when someone else's run changes the catalog.
+- **Roles:** set `AdminGroups` and `OperatorGroups` to AD groups.
+  - Viewers can view and export.
+  - Operators can also import, check, download, scan, analyze, package, lab-test, test and edit recipes.
+  - Admins can also approve, override, publish, supersede, promote and change settings.
+  - With no groups set, everyone is Admin.
+  - Group membership comes from the user's Windows token, so nested groups count.
+- **NTFS is the real enforcement:** a desktop tool cannot stop someone editing a file they can write. `Get-AUPDataFolderAclCommands` prints reviewable `icacls` commands, including a backup and a rollback, that give Admins and Operators Modify, Viewers Read, and make `settings.json` Admin-only.
+- **Keys:** `GITHUB_TOKEN` and `NVD_API_KEY` are stored per user with `Set-AUPSecret`, or under **Your keys** in the window. They are encrypted with DPAPI in the user's profile and are never on the share.
 
 PSADT packages need the PSAppDeployToolkit 4 module, which is installed from PSGallery when missing. Self-extracting installers need 7-Zip. Third-party notices are in [AppUpdatePipeline/THIRD-PARTY-NOTICES.md](AppUpdatePipeline/THIRD-PARTY-NOTICES.md).
 

@@ -9,6 +9,7 @@
         'Get-AUPGuiAction'
         'ConvertTo-AUPGuiParameters'
         'Format-AUPGuiConfirm'
+        'Test-AUPGuiActionAllowed'
         'Start-AUPGuiJob'
         'Receive-AUPGuiJob'
         'Stop-AUPGuiJob'

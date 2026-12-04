@@ -12,6 +12,8 @@
 #>
 
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Core\AUP.Core.psd1')
+# AUP.Shared before AUP.Catalog, so both use the same lock state
+Import-Module (Join-Path $PSScriptRoot '..\AUP.Shared\AUP.Shared.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Package\AUP.Package.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Test\AUP.Test.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Catalog\AUP.Catalog.psd1')
@@ -253,7 +255,23 @@ $script:SettingFields = @(
     @{ Key = 'TestPhaseTimeoutMinutes'; Group = 'Testing'; Kind = 'Number'; Help = 'An install or uninstall phase that takes longer fails the test.' }
     @{ Key = 'UseClientChannel'; Group = 'Testing'; Kind = 'Bool'; Help = 'Read and nudge test devices over WinRM when they answer (faster results).' }
     @{ Key = 'LabVms'; Group = 'Testing'; Kind = 'Json'; Help = 'Lab VMs for the Lab test, as JSON: [ { "Name": "VM1", "Transport": "WinRM" }, { "Name": "VM2", "Transport": "SSH", "User": "CORP\\op" } ]' }
+    @{ Key = 'AdminGroups'; Group = 'Shared mode'; Kind = 'List'; Help = 'AD groups whose members are Admins (publish, promote, approve, override, settings), e.g. CORP\AUP-Admins. With no Admin or Operator groups set, everyone is Admin.' }
+    @{ Key = 'OperatorGroups'; Group = 'Shared mode'; Kind = 'List'; Help = 'AD groups whose members are Operators (check, download, package, lab test, test, recipes). Everyone else is a Viewer.' }
+    @{ Key = 'LockStaleMinutes'; Group = 'Shared mode'; Kind = 'Number'; Help = 'A catalog lock without a heartbeat for this long belongs to a run that died, and is taken over.' }
 )
+
+# The role each GUI action needs (the stage names map through Get-AUPStageRole)
+$script:ActionStages = @{
+    ImportCsv = 'Import'; ImportSccm = 'Import'; Export = 'Export'; Check = 'Check'; Download = 'Download'; Scan = 'Scan'
+    Analyze = 'Analyze'; Package = 'Package'; Pipeline = 'Package'; LabTest = 'LabTest'; Publish = 'Publish'; Test = 'Test'
+    TestSite = 'TestSite'; Approve = 'Approve'; Override = 'Override'; Supersede = 'Supersede'; Promote = 'Promote'
+}
+
+function Test-AUPGuiActionAllowed {
+    # $true when -Role may run the GUI action -Name
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Role)
+    return (Test-AUPRoleAllows -Role $Role -Stage $script:ActionStages[$Name])
+}
 
 function Get-AUPSettingsFields {
     # One field per setting: Key, Group, Kind, Choices, Help and Value (text, or bool for Bool).
@@ -501,7 +519,11 @@ function Update-AUPGuiCatalog {
     $selected = @(Get-AUPGuiSelectedIds)
     $state.Settings = Get-AUPSettings -DataPath $state.DataPath
     $state.Catalog = Get-AUPCatalog -DataPath $state.DataPath
+    $state.CatalogStamp = Get-AUPGuiCatalogStamp
     $state.Rows = @(Get-AUPCatalogStatus -Catalog $state.Catalog -ReviewEveryDays $state.Settings.ReviewEveryDays)
+    $state.Role = Get-AUPUserRole -Settings $state.Settings
+    $state.Controls.RoleText.Text = "$($state.Role.User): $($state.Role.Role)" + $(if (-not $state.Role.Configured) { ' (no role groups set)' } elseif ($state.Role.Group) { " via $($state.Role.Group)" })
+    if (-not $state.Job) { Set-AUPGuiBusy -Busy $false }
     Update-AUPGuiGrid -SelectIds $selected
 
     $entries = @(Get-AUPAuditLog -DataPath $state.DataPath -Last 1000)
@@ -545,11 +567,35 @@ function Show-AUPGuiDetail {
     $c.RecipeUninstallArgs.Text = [string]$app.Recipe.UninstallArgs
     $c.RecipeUninstallCommand.Text = [string]$app.Recipe.UninstallCommand
     $c.RecipeCloseProcesses.Text = (@($app.Recipe.CloseProcesses) | Where-Object { $_ }) -join ', '
-    $c.RecipeBox.IsEnabled = ($ids.Count -eq 1 -and -not $state.Job)
+    $c.RecipeBox.IsEnabled = ($ids.Count -eq 1 -and -not $state.Job -and $state.Role -and (Test-AUPRoleAllows -Role $state.Role.Role -Stage 'Recipe'))
+}
+
+function Assert-AUPGuiRole {
+    # Throws when the user's role may not run -Stage
+    param([Parameter(Mandatory)][string]$Stage)
+    $role = $script:State.Role
+    if (-not (Test-AUPRoleAllows -Role $role.Role -Stage $Stage)) {
+        throw "$($role.User) has the $($role.Role) role; this needs $(Get-AUPStageRole $Stage)."
+    }
+}
+
+function Invoke-AUPGuiLocked {
+    # Runs a quick catalog or settings edit while holding the data folder's lock, so it never
+    # overlaps another user's run; the edit reloads the catalog inside the lock
+    param([Parameter(Mandatory)][string]$Purpose, [Parameter(Mandatory)][scriptblock]$Action)
+    $state = $script:State
+    [void](Enter-AUPLock -DataPath $state.DataPath -Purpose $Purpose -WaitSeconds 10 -StaleMinutes $state.Settings.LockStaleMinutes)
+    try { & $Action }
+    finally { Exit-AUPLock }
 }
 
 function Save-AUPGuiRecipe {
     # Saves the recipe editor into the catalog; only fields that changed are written
+    Assert-AUPGuiRole 'Recipe'
+    Invoke-AUPGuiLocked -Purpose 'Recipe edit' -Action { Save-AUPGuiRecipeCore }
+}
+
+function Save-AUPGuiRecipeCore {
     $state = $script:State
     $c = $state.Controls
     $ids = @(Get-AUPGuiSelectedIds)
@@ -629,6 +675,11 @@ function Update-AUPGuiSettingsForm {
 }
 
 function Save-AUPGuiSettings {
+    Assert-AUPGuiRole 'Settings'
+    Invoke-AUPGuiLocked -Purpose 'Settings edit' -Action { Save-AUPGuiSettingsCore }
+}
+
+function Save-AUPGuiSettingsCore {
     $state = $script:State
     $values = @{}
     foreach ($key in $state.SettingControls.Keys) {
@@ -649,13 +700,82 @@ function Save-AUPGuiSettings {
 }
 
 function Set-AUPGuiBusy {
+    # Enables what the user's role allows while no run is active; disables changes during a run
     param([bool]$Busy, [string]$Text)
-    $c = $script:State.Controls
-    foreach ($name in @($c.Keys | Where-Object { $_ -like 'Btn*' -and $_ -notin 'BtnCancel', 'BtnClearLog', 'BtnRefresh' })) { $c[$name].IsEnabled = -not $Busy }
+    $state = $script:State
+    $c = $state.Controls
+    $role = if ($state.Role) { $state.Role.Role } else { 'Viewer' }
+    foreach ($name in @($c.Keys | Where-Object { $_ -like 'Btn*' -and $_ -notin 'BtnCancel', 'BtnClearLog', 'BtnRefresh', 'BtnReloadSettings', 'BtnDataFolder', 'BtnSaveKeys', 'BtnRemoveKeys' })) {
+        $allowed = switch ($name) {
+            'BtnSaveSettings' { Test-AUPRoleAllows -Role $role -Stage 'Settings' }
+            'BtnSaveRecipe'   { Test-AUPRoleAllows -Role $role -Stage 'Recipe' }
+            default           { if ($c[$name].Tag) { Test-AUPGuiActionAllowed -Name $c[$name].Tag -Role $role } else { $true } }
+        }
+        $c[$name].IsEnabled = $allowed -and -not $Busy
+    }
+    $c.BtnDataFolder.IsEnabled = -not $Busy
     $c.BtnCancel.IsEnabled = $Busy
     $c.Busy.IsActive = $Busy
-    $c.StatusText.Text = $Text
+    if ($Text) { $c.StatusText.Text = $Text }
     Show-AUPGuiDetail
+}
+
+function Update-AUPGuiSharedState {
+    # Shows who holds the catalog lock, and reloads the catalog when someone else changed it
+    $state = $script:State
+    $c = $state.Controls
+    $lock = Get-AUPLockInfo -DataPath $state.DataPath -StaleMinutes $state.Settings.LockStaleMinutes
+    $c.LockText.Text = if ($lock -and -not $lock.Mine -and -not ($state.Job)) {
+        if ($lock.Stale) { "Stale lock: $(Format-AUPLockInfo $lock)" } else { "In use: $(Format-AUPLockInfo $lock)" }
+    } else { '' }
+
+    if (-not $state.Job -and (Get-AUPGuiCatalogStamp) -ne $state.CatalogStamp) {
+        Add-AUPGuiLog 'The catalog was changed by another run or user; reloaded.'
+        Update-AUPGuiCatalog
+    }
+}
+
+function Get-AUPGuiCatalogStamp {
+    $path = Join-Path $script:State.DataPath 'catalog.json'
+    $item = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
+    if ($item) { return "$($item.LastWriteTimeUtc.Ticks)|$($item.Length)" }
+    return ''
+}
+
+function Update-AUPGuiKeys {
+    # Shows which per-user keys are stored
+    $c = $script:State.Controls
+    $stored = @{}
+    foreach ($entry in Get-AUPSecretNames) { $stored[$entry.Name] = $entry.Stored }
+    $c.KeyGitHubState.Text = if ($stored['GITHUB_TOKEN']) { 'Stored for you' } else { 'Not stored' }
+    $c.KeyNvdState.Text = if ($stored['NVD_API_KEY']) { 'Stored for you' } else { 'Not stored' }
+    $c.KeyGitHub.Clear(); $c.KeyNvd.Clear()
+}
+
+function Save-AUPGuiKeys {
+    $c = $script:State.Controls
+    $saved = @()
+    foreach ($pair in @(@('GITHUB_TOKEN', $c.KeyGitHub), @('NVD_API_KEY', $c.KeyNvd))) {
+        if ($pair[1].SecurePassword.Length -gt 0) { Set-AUPSecret -Name $pair[0] -Value $pair[1].SecurePassword; $saved += $pair[0] }
+    }
+    Add-AUPGuiLog $(if ($saved) { "Saved your key(s): $($saved -join ', ')." } else { 'No key typed; nothing saved.' })
+    Update-AUPGuiKeys
+}
+
+function Set-AUPGuiDataFolder {
+    # Switches to another data folder and remembers it for this user
+    $state = $script:State
+    $path = Read-AUPGuiInput -Title 'Data folder' -Message "Data folder to use (a local folder or a UNC path such as \\server\AUP\Data). It is remembered for you.`n`nCurrent: $($state.DataPath)" -Default $state.DataPath
+    if (-not $path -or $path -eq $state.DataPath) { return }
+    if (-not (Test-Path -LiteralPath $path)) {
+        if (-not (Show-AUPGuiMessage -Title 'Data folder' -Message "$path does not exist. Create it?" -Ask)) { return }
+        New-Item -ItemType Directory -Force -Path $path | Out-Null
+    }
+    Set-AUPDefaultDataPath -DataPath $path
+    $state.DataPath = Get-AUPDataPath $path
+    Add-AUPGuiLog "Data folder changed to $($state.DataPath) (remembered for you)."
+    Update-AUPGuiCatalog
+    Update-AUPGuiSettingsForm
 }
 
 function Invoke-AUPGuiAction {
@@ -665,6 +785,11 @@ function Invoke-AUPGuiAction {
 
     $state = $script:State
     if ($state.Job) { throw 'A run is already in progress. Wait for it, or cancel it.' }
+    Assert-AUPGuiRole $script:ActionStages[$Name]
+    if ($Name -notin 'Export', 'TestSite') {
+        $lock = Get-AUPLockInfo -DataPath $state.DataPath -StaleMinutes $state.Settings.LockStaleMinutes
+        if ($lock -and -not $lock.Mine -and -not $lock.Stale) { throw "The catalog is in use by $(Format-AUPLockInfo $lock). Try again when that run has finished." }
+    }
     $definition = Get-AUPGuiAction $Name
     $selected = @(Get-AUPGuiSelectedIds)
     $extra = @{}
@@ -731,8 +856,11 @@ function Invoke-AUPGuiAction {
 }
 
 function Update-AUPGuiJob {
-    # Timer tick: moves new job output to the log, and finishes the job when it has ended
+    # Timer tick: moves new job output to the log, and finishes the job when it has ended.
+    # About every 10 seconds it also refreshes the lock status and picks up other users' changes.
     $state = $script:State
+    $state.Ticks++
+    if ($state.Ticks % 25 -eq 0) { Update-AUPGuiSharedState }
     if (-not $state.Job) { return }
     $job = $state.Job
     Add-AUPGuiLog (Receive-AUPGuiJob -Job $job)
@@ -819,6 +947,9 @@ function Initialize-AUPMainWindow {
         Rows            = @()
         Job             = $null
         SettingControls = @{}
+        Role            = $null
+        CatalogStamp    = ''
+        Ticks           = 0
     }
     $state = $script:State
     $c = $state.Controls
@@ -843,6 +974,14 @@ function Initialize-AUPMainWindow {
     $c.BtnSaveRecipe.Add_Click({ Invoke-AUPGuiSafely { Save-AUPGuiRecipe } })
     $c.BtnSaveSettings.Add_Click({ Invoke-AUPGuiSafely { Save-AUPGuiSettings } })
     $c.BtnReloadSettings.Add_Click({ Invoke-AUPGuiSafely { Update-AUPGuiCatalog; Update-AUPGuiSettingsForm } })
+    $c.BtnDataFolder.Add_Click({ Invoke-AUPGuiSafely { Set-AUPGuiDataFolder } })
+    $c.BtnSaveKeys.Add_Click({ Invoke-AUPGuiSafely { Save-AUPGuiKeys } })
+    $c.BtnRemoveKeys.Add_Click({ Invoke-AUPGuiSafely {
+        if (Show-AUPGuiMessage -Title 'Your keys' -Message 'Remove your stored GITHUB_TOKEN and NVD_API_KEY?' -Ask) {
+            Remove-AUPSecret -Name 'GITHUB_TOKEN'; Remove-AUPSecret -Name 'NVD_API_KEY'
+            Add-AUPGuiLog 'Removed your stored keys.'
+            Update-AUPGuiKeys
+        } } })
     $c.AppGrid.Add_SelectionChanged({ Invoke-AUPGuiSafely { Show-AUPGuiDetail } })
     $c.FilterBox.Add_TextChanged({ Invoke-AUPGuiSafely { Update-AUPGuiGrid -SelectIds @(Get-AUPGuiSelectedIds) } })
     $c.ThemeSwitch.Add_Toggled({ Set-AUPGuiTheme -Dark ([bool]$script:State.Controls.ThemeSwitch.IsOn) })
@@ -868,7 +1007,9 @@ function Initialize-AUPMainWindow {
 
     Update-AUPGuiCatalog
     Update-AUPGuiSettingsForm
-    Add-AUPGuiLog "Data folder: $($state.DataPath) ($($state.Catalog.Apps.Count) app(s))."
+    Update-AUPGuiKeys
+    Update-AUPGuiSharedState
+    Add-AUPGuiLog "Data folder: $($state.DataPath) ($($state.Catalog.Apps.Count) app(s)). Signed in as $($state.Role.User) with the $($state.Role.Role) role."
 }
 
 #endregion

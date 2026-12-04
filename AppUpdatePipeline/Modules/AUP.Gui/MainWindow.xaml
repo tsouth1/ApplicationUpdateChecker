@@ -3,7 +3,8 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:Controls="clr-namespace:MahApps.Metro.Controls;assembly=MahApps.Metro"
     Title="AppUpdatePipeline" Width="1440" Height="900" MinWidth="1000" MinHeight="600"
-    WindowStartupLocation="CenterScreen" TitleCharacterCasing="Normal" GlowBrush="{DynamicResource MahApps.Brushes.Accent}">
+    WindowStartupLocation="CenterScreen" TitleCharacterCasing="Normal" GlowBrush="{DynamicResource MahApps.Brushes.Accent}"
+    WindowTransitionsEnabled="False">
 
     <Window.Resources>
         <ResourceDictionary>
@@ -158,8 +159,29 @@
                         <Button x:Name="BtnSaveSettings" Content="Save settings" Style="{StaticResource AccentButton}" />
                         <Button x:Name="BtnReloadSettings" Content="Reload" Style="{StaticResource ActionButton}" />
                         <Button x:Name="BtnTestSite" Content="Test ConfigMgr connection" Style="{StaticResource ActionButton}" ToolTip="Checks the site, content share access, DP group and collections. Changes nothing." />
+                        <Button x:Name="BtnDataFolder" Content="Change data folder..." Style="{StaticResource ActionButton}" ToolTip="Use another data folder, e.g. a shared one on a file share, and remember it for you" />
                         <TextBlock x:Name="DataPathText" Margin="12,5,0,0" Foreground="{DynamicResource MahApps.Brushes.Gray1}" />
                     </WrapPanel>
+                    <GroupBox DockPanel.Dock="Top" Header="Your keys (stored for you only, encrypted with Windows DPAPI in your profile, never on the share)" Margin="0,4,16,4" MaxWidth="1000" HorizontalAlignment="Left">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="220" /><ColumnDefinition Width="380" /><ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <TextBlock Text="GITHUB_TOKEN" VerticalAlignment="Center" />
+                            <PasswordBox x:Name="KeyGitHub" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="GitHub token (raises the API limit)" />
+                            <TextBlock x:Name="KeyGitHubState" Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center" Opacity="0.7" />
+                            <TextBlock Text="NVD_API_KEY" Grid.Row="1" VerticalAlignment="Center" />
+                            <PasswordBox x:Name="KeyNvd" Grid.Row="1" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="NVD API key (CVE lookups, later phase)" />
+                            <TextBlock x:Name="KeyNvdState" Grid.Row="1" Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center" Opacity="0.7" />
+                            <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Margin="0,6,0,0">
+                                <Button x:Name="BtnSaveKeys" Content="Save keys" Style="{StaticResource AccentButton}" ToolTip="Saves the keys you typed; empty boxes leave stored keys as they are" />
+                                <Button x:Name="BtnRemoveKeys" Content="Remove my keys" Style="{StaticResource ActionButton}" />
+                            </StackPanel>
+                        </Grid>
+                    </GroupBox>
                     <ScrollViewer VerticalScrollBarVisibility="Auto">
                         <StackPanel x:Name="SettingsPanel" Margin="0,4,16,0" MaxWidth="1000" HorizontalAlignment="Left" />
                     </ScrollViewer>
@@ -186,6 +208,8 @@
                 <Controls:ProgressRing x:Name="Busy" Width="18" Height="18" IsActive="False" Margin="0,0,8,0" />
                 <Button x:Name="BtnCancel" Content="Cancel" DockPanel.Dock="Right" IsEnabled="False" Style="{StaticResource ActionButton}" Margin="6,0,0,0" />
                 <Button x:Name="BtnClearLog" Content="Clear log" DockPanel.Dock="Right" Style="{StaticResource ActionButton}" Margin="6,0,0,0" />
+                <TextBlock x:Name="RoleText" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,6,0" Opacity="0.8" />
+                <TextBlock x:Name="LockText" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,6,0" Foreground="#E0782A" />
                 <TextBlock x:Name="StatusText" VerticalAlignment="Center" Text="Ready" />
             </DockPanel>
             <TextBox x:Name="LogBox" IsReadOnly="True" FontFamily="Consolas" FontSize="11.5" VerticalScrollBarVisibility="Auto"

@@ -3,6 +3,8 @@
 Working name for an end-to-end tool built on ApplicationUpdateChecker: **check → download → scan → package → test → publish**, with a WPF GUI.
 "AppUpdatePipeline" is a placeholder name and can be renamed.
 
+> **Phase 6 built (2026-12-04).** Shared mode: catalog lock with heartbeat, no-lost-edit saves, AD-group roles in the CLI and the window, per-user keys and data folder, `icacls` commands for NTFS. See [Phase 6 notes](#phase-6-notes).
+>
 > **Phase 5 built (2026-12-04).** The MahApps.Metro window over all stages, with background runs, details and recipes, settings and the audit log. See [Phase 5 notes](#phase-5-notes).
 >
 > **Phase 4 built (2026-12-04).** Lab-VM pre-test over WinRM or SSH, test-collection install and uninstall test, and promote. Verified over WinRM, over SSH and on the Pilot collection, both pass and fail. See [Phase 4 notes](#phase-4-notes).
@@ -243,7 +245,7 @@ AppUpdatePipeline/
 | 3. ConfigMgr publish | App/DT/detection, content, distribution, manual supersedence; environment settings added to `settings.json` | App created in site CHQ under the name template, content in `\\gw1\Sources\Applications\...`, distributed to Corp DPs | **Built and verified in CHQ** (273 tests), see [Phase 3 notes](#phase-3-notes) |
 | 4. Testing | Test collection plus optional lab-VM pre-test over WinRM or SSH (key-based) | Pass and fail detected correctly for a good and a broken app, over both transports | **Done**: verified over WinRM and SSH (CLIENT1, CLIENT2) and on the test collection, see [Phase 4 notes](#phase-4-notes) |
 | 5. GUI | MahApps shell, grid, detail pane, settings, background jobs, roles | Full pipeline usable from the GUI | **Built**, see [Phase 5 notes](#phase-5-notes); roles come with phase 6 |
-| 6. Shared mode and roles | UNC data path, lock file, AD-group roles, per-user secrets | Two users working at once without losing an edit; viewers can't change anything | |
+| 6. Shared mode and roles | UNC data path, lock file, AD-group roles, per-user secrets | Two users working at once without losing an edit; viewers can't change anything | **Built and verified** in the tool (UNC folder, two processes, real-token roles); NTFS on a real share awaits AD groups, see [Phase 6 notes](#phase-6-notes) |
 | 7. CVE lookups | NVD/EPSS/KEV/Shodan, CPE mapping (seeded from app-packager), cache and rate limits | CVE columns for every app that has a CPE | |
 | 8. Reminders | Scheduled task, SMTP relay (Graph mail once Graph is on) | Overdue apps produce one mail per review period; with no relay configured every other stage still runs | Approved (R6), optional |
 | 9. Intune | Certificate Graph sign-in, IntuneWinAppUtil, Win32 publish | Built and tested against a test tenant, disabled by default | Deferred |
@@ -382,6 +384,44 @@ The broken test package was built locally for this run only, not in ConfigMgr, a
 - **Untested manual paths:** the dialogs (file pickers, confirmations) are standard MahApps and WPF dialogs. They were not driven by the automated checks, so they need a manual pass.
 
 **Environment change noticed:** after the Claude Code update, the assistant's shell is PowerShell 7.7. The project still targets Windows PowerShell 5.1. Tests and the window are run with `powershell.exe`, and Pester 3.4 misreports `Should Throw` under PowerShell 7.
+
+### Phase 6 notes
+
+**Built:**
+- **`AUP.Shared`:**
+  - **Lock:** `catalog.lock` is created atomically (`FileMode.CreateNew`, which also holds on SMB). It records owner, machine, PID, run and a token. A thread-pool heartbeat (compiled C#) refreshes it every minute, even while PowerShell is busy in a long command.
+  - **Stale locks:** a lock is stale after `LockStaleMinutes`, or at once when its process is gone on the same machine. Stale locks are taken over with a warning and an audit entry, and Admins can use `-BreakLock`.
+  - **Roles** come from the Windows token (`WindowsPrincipal.IsInRole`, nested groups included). There is a role per stage, `Get-AUPDataFolderAclCommands` produces reviewable `icacls` with backup and rollback, and per-user DPAPI keys and the per-user data folder (HKCU) live here too.
+- **Catalog:**
+  - Saves refuse to overwrite a `catalog.json` that changed since it was loaded (SHA256 of the file).
+  - Saves of the catalog and `settings.json` refuse while another user's live lock is held.
+  - The data folder resolves in this order: `-DataPath`, `AUP_DATA`, the per-user folder, the default.
+- **CLI:**
+  - The role is checked before any stage runs.
+  - Stages that change the catalog hold the lock for the whole run, released in `finally`, so a failure, Ctrl+C or Cancel in the window all release it.
+  - New parameters `-LockWaitSeconds` and `-BreakLock`; stored keys are loaded for the run.
+- **GUI:**
+  - Buttons are enabled by role. Recipe and settings edits take the lock briefly and reload inside it.
+  - The status bar shows "In use: …" for another user's lock and the user's role.
+  - The window reloads automatically when someone else changes the catalog, about every 10 s.
+  - The Settings tab has a "Your keys" box, a "Change data folder…" button, and a Shared mode group (`AdminGroups`, `OperatorGroups`, `LockStaleMinutes`).
+
+**Verified on 2026-12-04:**
+- 356 Pester tests pass in Windows PowerShell 5.1, 23 of them new for locks, lost edits, roles, ACL commands, keys and data folder order.
+- **Two users on one UNC data folder** (`\\GW1\C$\...\shared`), run as separate processes:
+  - A held the lock for Check and Download.
+  - B's Scan was refused, naming the holder and run, and C's quick edit was refused too.
+  - When A ended, the lock was released.
+  - C's save of a catalog loaded before A's run was refused, and A's five downloads were kept.
+  - B then ran normally.
+- **Roles against the real token:**
+  - With `OperatorGroups = CORP\Domain Users`, LabAdmin is an Operator: Scan runs, and Publish is refused with "Publish needs Admin".
+  - In no group, LabAdmin is a Viewer: Scan and Publish are refused, Status runs.
+- **Window as a Viewer** with another user's live lock: every action button except Export and Refresh is disabled, and the status bar shows "In use: CORP\jsmith on ADMINPC7 (Publish, Test)…" and the role.
+
+**Open, needs your decision:**
+- **NTFS enforcement on a real share** is not applied or tested. It needs AD groups (for example `AUP-Admins`, `AUP-Operators`, `AUP-Viewers`), a share for the data folder, and a second test account. `Get-AUPDataFolderAclCommands` prints the commands for review; nothing was run against AD or ACLs.
+- **The lock is advisory between instances of this tool.** It keeps runs of the tool from overlapping; NTFS is what stops people outside the tool.
 
 ## Risks and open items
 

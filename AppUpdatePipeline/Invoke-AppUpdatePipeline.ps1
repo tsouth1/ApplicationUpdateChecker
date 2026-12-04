@@ -53,7 +53,17 @@
       Export    Writes the catalog as an editable CSV to -ExportPath, for re-import.
       Status    Shows one line per app: deployed, latest, downloaded, scan, packaged, overdue.
 
-    Data folder: -DataPath, else $env:AUP_DATA, else AppUpdatePipeline\Data.
+    Data folder: -DataPath, else $env:AUP_DATA, else the folder chosen with
+    Set-AUPDefaultDataPath (per user), else AppUpdatePipeline\Data.
+
+    Shared mode (a data folder on a file share used by several people):
+      - Stages that change the catalog hold catalog.lock for the whole run; another user's
+        run fails at once naming the holder (or waits -LockWaitSeconds).
+      - Roles come from settings AdminGroups and OperatorGroups (AD groups). Viewers may run
+        Status and Export; Operators also Import, Check, Download, Scan, Analyze, Package,
+        LabTest, TestSite and Test; Admins also Approve, Override, Publish, Supersede,
+        Promote and settings changes. With no groups set everyone is Admin.
+      - Per-user keys (GITHUB_TOKEN, NVD_API_KEY) set with Set-AUPSecret are loaded for the run.
     Defaults come from settings.json in the data folder; parameters given here override them.
     -SiteCode and -SiteServer given with -FromSccm are saved to settings.json for later runs.
 
@@ -74,6 +84,14 @@
 
 .PARAMETER WaitMinutes
     With Test: how long to poll before leaving running tests for the next run.
+
+.PARAMETER LockWaitSeconds
+    How long to wait when another user's run holds the catalog lock (default: fail at once,
+    naming the holder).
+
+.PARAMETER BreakLock
+    Takes the catalog lock even when another run holds it (Admin role). A lock whose run died
+    is taken over automatically after LockStaleMinutes.
 
 .PARAMETER Supersedes
     With Supersede: the ConfigMgr application to supersede, when it is not the previous
@@ -160,7 +178,11 @@ param(
     [switch]$UninstallPrevious,
 
     # Export
-    [string]$ExportPath
+    [string]$ExportPath,
+
+    # Shared mode
+    [int]$LockWaitSeconds = 0,
+    [switch]$BreakLock
 )
 
 if ($PSVersionTable.PSEdition -ne 'Desktop') {
@@ -168,11 +190,36 @@ if ($PSVersionTable.PSEdition -ne 'Desktop') {
 }
 
 $moduleRoot = Join-Path $PSScriptRoot 'Modules'
-foreach ($name in 'AUP.Core', 'AUP.Sources', 'AUP.Download', 'AUP.ConfigMgr', 'AUP.Security', 'AUP.Analysis', 'AUP.Package', 'AUP.Test', 'AUP.Catalog') {
+# AUP.Shared before AUP.Catalog, so both use the same lock state
+foreach ($name in 'AUP.Core', 'AUP.Shared', 'AUP.Sources', 'AUP.Download', 'AUP.ConfigMgr', 'AUP.Security', 'AUP.Analysis', 'AUP.Package', 'AUP.Test', 'AUP.Catalog') {
     Import-Module (Join-Path $moduleRoot "$name\$name.psd1") -Force
 }
 
 $settings = Get-AUPSettings -DataPath $DataPath
+
+# Role: stages the user's AD groups do not allow stop here, before anything changes
+$userRole = Get-AUPUserRole -Settings $settings
+$roleText = if ($userRole.Configured) { "$($userRole.Role)$(if ($userRole.Group) { " via $($userRole.Group)" })" } else { 'Admin (no role groups set)' }
+Write-AUPLog "User: $($userRole.User), role $roleText"
+Assert-AUPRole -UserRole $userRole -Stage $(if ($BreakLock) { @($Stage) + 'BreakLock' } else { $Stage })
+
+# Per-user keys (GITHUB_TOKEN, NVD_API_KEY) stored with Set-AUPSecret
+$loadedSecrets = @(Import-AUPSecrets)
+if ($loadedSecrets) { Write-AUPLog "Loaded your stored key(s): $($loadedSecrets -join ', ')" }
+
+# Stages that change the catalog hold the data folder's lock for the whole run
+$writesCatalog = @($Stage | Where-Object { $_ -notin 'Status', 'Export', 'TestSite' }).Count -gt 0
+if ($writesCatalog) {
+    $lock = Enter-AUPLock -DataPath $settings.DataPath -Purpose ($Stage -join ', ') -WaitSeconds $LockWaitSeconds `
+        -StaleMinutes $settings.LockStaleMinutes -Break:$BreakLock
+    if ($lock.TookOver) {
+        $how = if ($BreakLock) { 'Broke' } else { 'Took over stale' }
+        Write-AUPLog "$how lock of $(Format-AUPLockInfo $lock.TookOver)" 'WARN'
+        Write-AUPAudit -DataPath $settings.DataPath -Action 'LockTakeover' -Detail "$how lock of $(Format-AUPLockInfo $lock.TookOver)"
+    }
+}
+
+try {
 $catalog = Get-AUPCatalog -DataPath $settings.DataPath
 Write-AUPLog "Data folder: $($settings.DataPath) ($($catalog.Apps.Count) app(s) in the catalog)"
 
@@ -314,4 +361,9 @@ foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
                 Out-String -Width 250
         }
     }
+}
+}
+finally {
+    # Also runs when the run fails or is stopped (Ctrl+C, Cancel in the window)
+    Exit-AUPLock
 }
