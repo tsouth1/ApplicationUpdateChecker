@@ -26,6 +26,7 @@ Both scripts are thin wrappers over the modules in `AppUpdatePipeline\Modules`. 
 | `AUP.Test` | Lab-VM install/uninstall tests over WinRM or SSH, and the ConfigMgr client channel for test deployments |
 | `AUP.Vulnerability` | CVE lookups: NVD with local version-range evaluation, CVEDB fallback, EPSS, CISA KEV, CPE seed data, cache |
 | `AUP.Drivers` | Drivers hub: Dell, HP and Lenovo driver pack catalogs, model tracking, verified downloads, extraction, ConfigMgr driver packages |
+| `AUP.Bios` | BIOS hub: Dell, HP and Lenovo BIOS profiles, task sequence packages, masked password variables |
 | `AUP.Notify` | Optional reminders: overdue and known-exploited digest mail through an SMTP relay, daily scheduled task |
 | `AUP.Shared` | Shared mode: catalog lock with heartbeat, AD-group roles, NTFS ACL commands, per-user DPAPI keys, per-user data folder |
 | `AUP.Gui` | The MahApps.Metro window: catalog grid, details and recipes, settings, audit log, background stage runs |
@@ -169,6 +170,26 @@ Register-AUPReminderTask -DataPath \\server\AUP\Data -Credential (Get-Credential
   - `Package` creates a standard package for DISM in a task sequence.
   - Either way it is distributed to `DistributionPointGroup`. Each pack version becomes its own package, so the previous one stays until you retire it.
 - **Roles:** Status is for Viewers; Import, Check and Download for Operators; Package for Admins.
+
+### BIOS hub (Dell, HP, Lenovo)
+
+```powershell
+# Store your BIOS passwords once (per user, DPAPI)
+Set-AUPSecret -Name BIOS_PASSWORD -Value (Read-Host -AsSecureString 'Current BIOS password')
+Set-AUPSecret -Name BIOS_NEW_PASSWORD -Value (Read-Host -AsSecureString 'New BIOS password')
+# Add a profile, see what it would do, package it and give a collection the passwords
+.\AppUpdatePipeline\Invoke-AUPBiosHub.ps1 -Stage Profile, Simulate -ProfilePath .\AppUpdatePipeline\Modules\AUP.Bios\Examples\dell-baseline.json
+.\AppUpdatePipeline\Invoke-AUPBiosHub.ps1 -Stage Package, Status
+.\AppUpdatePipeline\Invoke-AUPBiosHub.ps1 -Stage Password -Collection 'BIOS - Dell pilot' -WhatIf
+```
+
+- **Profiles:** kept in `bios.json`. Each has a vendor, a list of settings and whether it sets the BIOS password. Build one from a reference device with `Get-BiosSettings.ps1` and `-Include`.
+- **Packages:** one ConfigMgr package per profile version, holding `Apply-BiosSettings.ps1`, `Clear-BiosPassword.ps1`, `Get-BiosSettings.ps1` and `profile.json`. Use them in a task sequence "Run PowerShell Script" step, followed by a restart.
+  - **Dell:** the package also holds `cctk.exe` from Dell Command | Configure, downloaded from Dell with its hash and signature checked.
+  - **HP and Lenovo:** the scripts use the BIOS WMI built into the firmware, so nothing extra is needed on clients.
+  - On another vendor's device the scripts do nothing.
+- **Passwords:** never in packages, profiles or logs. They reach devices only as masked collection variables `AUPBiosPassword` / `AUPBiosNewPassword`. Packages are scanned for your stored passwords before publishing, and client logs are redacted.
+- **Roles:** Status for Viewers; Profile and Simulate for Operators; Package and Password for Admins.
 
 ### Shared mode (several people, one catalog)
 

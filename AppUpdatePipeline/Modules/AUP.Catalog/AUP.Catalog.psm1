@@ -185,6 +185,9 @@ $script:DefaultSettings = [ordered]@{
     DriverPackageShare     = ''           # UNC for driver package content, e.g. \\server\Sources\DriverPackages
     DriverPackageMode      = 'DriverPackage'   # DriverPackage (drivers imported) or Package (standard package for DISM)
     DriverPackageNameTemplate = 'Drivers - {Make} {Model} - {Os} {OsRelease}'
+    BiosPackageShare       = ''           # UNC for BIOS package content, e.g. \\server\Sources\BiosPackages
+    BiosPackageNameTemplate = 'BIOS - {Vendor} - {Name} v{Version}'
+    BiosPasswordCollection = ''           # device collection that gets the masked BIOS password variables
     # Shared mode: roles from AD groups (none set: everyone is Admin), and the lock
     AdminGroups            = @()
     OperatorGroups         = @()

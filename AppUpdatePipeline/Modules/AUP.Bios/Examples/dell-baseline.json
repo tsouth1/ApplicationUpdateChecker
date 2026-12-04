@@ -1,0 +1,12 @@
+{
+  "Name": "Baseline",
+  "Vendor": "Dell",
+  "Description": "Example: Secure Boot, TPM and no Wake on LAN. Option names are Dell Command | Configure (cctk) options.",
+  "ChangePassword": true,
+  "Settings": [
+    { "Name": "SecureBoot", "Value": "Enabled" },
+    { "Name": "TpmSecurity", "Value": "Enabled" },
+    { "Name": "TpmActivation", "Value": "Enabled" },
+    { "Name": "WakeOnLan", "Value": "Disabled" }
+  ]
+}

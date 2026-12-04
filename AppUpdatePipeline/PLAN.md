@@ -3,6 +3,8 @@
 Working name for an end-to-end tool built on ApplicationUpdateChecker: **check → download → scan → package → test → publish**, with a WPF GUI.
 "AppUpdatePipeline" is a placeholder name and can be renamed.
 
+> **Phase 11 built (2026-12-04).** BIOS hub for Dell, HP and Lenovo: profiles, task sequence packages with Apply, Clear-password and Get-settings scripts, passwords only in masked variables. Not yet run on real hardware. See [Phase 11 notes](#phase-11-notes).
+>
 > **Phase 10 built (2026-12-04).** Drivers hub for Dell, HP and Lenovo: signed vendor catalogs, current pack per model, verified downloads, extraction, ConfigMgr driver packages. Phase 9 (Intune) stays deferred. See [Phase 10 notes](#phase-10-notes).
 >
 > **Phase 8 built (2026-12-04).** Optional reminder mails (overdue and known exploited) through an SMTP relay, once per review period, never blocking other stages; daily scheduled task helper. See [Phase 8 notes](#phase-8-notes).
@@ -256,7 +258,7 @@ AppUpdatePipeline/
 | 8. Reminders | Scheduled task, SMTP relay (Graph mail once Graph is on) | Overdue apps produce one mail per review period; with no relay configured every other stage still runs | **Built and verified** with a local capture relay, see [Phase 8 notes](#phase-8-notes) |
 | 9. Intune | Certificate Graph sign-in, IntuneWinAppUtil, Win32 publish | Built and tested against a test tenant, disabled by default | Deferred |
 | 10. Drivers hub | Driver-pack version tracking from the Dell (`DriverPackCatalog.cab`), HP (`HPClientDriverPackCatalog.cab`) and **Lenovo** (`catalogv2.xml`) catalog files, scraping as fallback; ConfigMgr driver packages | Current pack per model detected without downloading it; driver package created in a lab site | **Built and verified** (standard package `CHQ00026`); driver-catalog import mode not run in the lab, see [Phase 10 notes](#phase-10-notes) |
-| 11. BIOS hubs | Config editors, Apply/Clear/Get scripts with Dell cctk, HPCMSL and Lenovo TBCT v2; secret store; redacted logs | Apply package runs on one model per vendor; no password appears in scripts or logs | Approved (R1–R4) |
+| 11. BIOS hubs | Config editors, Apply/Clear/Get scripts with Dell cctk, HPCMSL and Lenovo TBCT v2; secret store; redacted logs | Apply package runs on one model per vendor; no password appears in scripts or logs | **Built**; packages `CHQ00027`–`CHQ00029` in CHQ, no password in scripts, packages or logs (verified). Apply on real hardware **not run**: the lab has no Dell, HP or Lenovo devices. See [Phase 11 notes](#phase-11-notes) |
 | 12. Hardening | Retries, resume, docs | | |
 
 ### Phase 2 notes
@@ -538,6 +540,31 @@ A cached rerun takes about 0.3 s per app.
 - **Inventory import:** the lab inventory has only Hyper-V VMs, so it found no models. It was tested with unit tests only.
 - **Page scraping fallback:** not built. The signed vendor catalogs covered every model tried.
 
+### Phase 11 notes
+
+**Built:**
+- **`AUP.Bios`:**
+  - **Profiles** in `bios.json` (same lock, change check and `.bak` as the catalog): a name, a vendor, a list of settings and whether the profile sets the BIOS password. A changed profile gets the next version, which becomes a new package. Profiles can be imported from a JSON file or from a `Get-BiosSettings.ps1` export of a reference device (`-Include` picks settings). Checks refuse passwords as settings, duplicates, blank values, Dell option names with spaces and Lenovo values with `,` or `;`.
+  - **Client scripts** (`Modules\AUP.Bios\Scripts`, Windows PowerShell 5.1, for a task sequence "Run PowerShell Script" step): `Apply-BiosSettings.ps1` (exit 0, 3010 or 1), `Clear-BiosPassword.ps1` and `Get-BiosSettings.ps1`. On a device of another vendor they do nothing and exit 0. `-Simulate` logs every action without touching the BIOS.
+  - **Vendor interfaces:** Dell uses `cctk.exe` from Dell Command | Configure (R1). HP and Lenovo use the BIOS WMI built into their firmware (`HP_BIOSSettingInterface`; `Lenovo_SetBiosSetting`, `Lenovo_SaveBiosSettings`, `Lenovo_SetBiosPassword`), so HPCMSL (R2) and Lenovo TBCT (R3) are not needed on clients. That is one dependency less per vendor; both stay approved if a later need comes up.
+  - **cctk.exe** comes from the winget manifest of `Dell.CommandConfigure` (5.2.1.16 now): SHA256 checked, Dell signature required on the installer and on `cctk.exe`, unpacked with the installer's extract switch and an MSI administrative image (nothing installed on the server), cached in `Data\Cache\bios`. Only the 64-bit folder (19 MB) goes into packages.
+  - **Passwords:** never in a profile, package or log. Each admin stores them per user with DPAPI (`BIOS_PASSWORD`, `BIOS_NEW_PASSWORD`; never loaded into the environment). The Password stage writes them to a device collection as **masked** collection variables `AUPBiosPassword` and `AUPBiosNewPassword`, which the scripts read from the task sequence environment. Every package is scanned (UTF-8 and UTF-16) for the stored passwords before it is published, and the client log replaces any password with `********`.
+- **`Invoke-AUPBiosHub.ps1`:** stages Profile, Simulate, Package, Password (supports `-WhatIf`, `-RemovePassword`) and Status. Roles: Status for Viewers; Profile and Simulate for Operators; Package and Password for Admins.
+- **Settings:** `BiosPackageShare`, `BiosPackageNameTemplate`, `BiosPasswordCollection`. The GUI settings page now has Drivers hub and BIOS hub groups.
+- Example profiles in `Modules\AUP.Bios\Examples` (Secure Boot, TPM, Wake on LAN off, set password).
+
+**Verified on 2026-12-04:**
+- Packages in CHQ, distributed to Corp DPs: `CHQ00027` "BIOS - HP - Baseline v1", `CHQ00028` "BIOS - Lenovo - Baseline v1", `CHQ00029` "BIOS - Dell - Baseline v1" (with the signed `cctk.exe` 5.2.1.16).
+- Simulation as each vendor: every setting and the password change are listed, passwords show as `********` in output and log, and a test checks neither test password appears anywhere. Without a new password a password-setting profile exits 1.
+- The real Apply script (no `-Simulate`) on GW1 and in tests exits 0 with "not a Dell; nothing to do".
+- Password stage: refuses without stored passwords; `-WhatIf` makes no change; a mocked run creates the variable with `IsMask`.
+- 451 Pester tests pass in Windows PowerShell 5.1, 12 of them for the BIOS hub.
+
+**Not verified:**
+- **Apply on a real Dell, HP or Lenovo device:** the lab has only Hyper-V VMs. The exit criterion needs one pilot device per vendor; run `Get-BiosSettings.ps1` there first to confirm the setting names, then Apply in a test task sequence.
+- **Masked variables in CHQ:** not created, to avoid storing a password on a lab collection without your say. Run `-Stage Password -WhatIf`, then without `-WhatIf`.
+- **Setting names in the examples** follow vendor documentation; models differ, so take names and values from a `Get-BiosSettings.ps1` export.
+- **Security notes:** cctk receives the password on its command line, which local administrators and SYSTEM on the device can see while it runs; HP and Lenovo get it through WMI. Task sequence logs never contain it because the variables are masked and the scripts redact.
 ## Risks and open items
 
 - **Status latency.** ConfigMgr state messages are slow; test runs are asynchronous and can be resumed (15–60 minutes per cycle).

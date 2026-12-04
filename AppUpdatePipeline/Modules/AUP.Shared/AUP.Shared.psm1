@@ -20,7 +20,7 @@ Import-Module (Join-Path $PSScriptRoot '..\AUP.Core\AUP.Core.psd1')
 
 $script:HeldLock = $null
 $script:LockFileName = 'catalog.lock'
-$script:SecretNames = @('GITHUB_TOKEN', 'NVD_API_KEY', 'SMTP_PASSWORD')
+$script:SecretNames = @('GITHUB_TOKEN', 'NVD_API_KEY', 'SMTP_PASSWORD', 'BIOS_PASSWORD', 'BIOS_NEW_PASSWORD')
 $script:RegistryKey = 'HKCU:\Software\AppUpdatePipeline'
 
 #region Lock
@@ -214,6 +214,7 @@ $script:StageRoles = @{
     Import = 'Operator'; Check = 'Operator'; Download = 'Operator'; Scan = 'Operator'; Analyze = 'Operator'
     Package = 'Operator'; LabTest = 'Operator'; TestSite = 'Operator'; Test = 'Operator'; Recipe = 'Operator'; Cve = 'Operator'; Remind = 'Operator'
     DriverStatus = 'Viewer'; DriverImport = 'Operator'; DriverCheck = 'Operator'; DriverDownload = 'Operator'; DriverPackage = 'Admin'
+    BiosStatus = 'Viewer'; BiosProfile = 'Operator'; BiosSimulate = 'Operator'; BiosPackage = 'Admin'; BiosPassword = 'Admin'
     Override = 'Admin'; Approve = 'Admin'; Publish = 'Admin'; Supersede = 'Admin'; Promote = 'Admin'
     Settings = 'Admin'; BreakLock = 'Admin'
 }
@@ -373,8 +374,8 @@ function Get-AUPSecretNames {
 function Import-AUPSecrets {
     # Sets environment variables for this process from the user's stored keys, when they are
     # not set already. Returns the names that were loaded.
-    # The SMTP password is read where it is used, never put in the environment
-    foreach ($name in @($script:SecretNames | Where-Object { $_ -ne 'SMTP_PASSWORD' })) {
+    # The SMTP and BIOS passwords are read where they are used, never put in the environment
+    foreach ($name in @($script:SecretNames | Where-Object { $_ -notin 'SMTP_PASSWORD', 'BIOS_PASSWORD', 'BIOS_NEW_PASSWORD' })) {
         if ([Environment]::GetEnvironmentVariable($name)) { continue }
         $value = Get-AUPSecret -Name $name
         if ($value) { [Environment]::SetEnvironmentVariable($name, $value, 'Process'); $name }

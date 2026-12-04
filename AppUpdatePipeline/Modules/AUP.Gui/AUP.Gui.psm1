@@ -269,6 +269,15 @@ $script:SettingFields = @(
     @{ Key = 'ReminderIncludeKev'; Group = 'Reminders (optional)'; Kind = 'Bool'; Help = 'List apps with a known exploited CVE in the deployed version at once, not only when overdue.' }
     @{ Key = 'CveCacheHours'; Group = 'CVE'; Kind = 'Number'; Help = 'How long NVD, EPSS and KEV answers are reused before asking again. Your NVD_API_KEY (Your keys, above) makes lookups about ten times faster.' }
     @{ Key = 'LockStaleMinutes'; Group = 'Shared mode'; Kind = 'Number'; Help = 'A catalog lock without a heartbeat for this long belongs to a run that died, and is taken over.' }
+    @{ Key = 'DriverOs'; Group = 'Drivers hub'; Kind = 'Choice'; Choices = @('Windows11', 'Windows10'); Help = 'Windows version whose driver packs the drivers hub tracks.' }
+    @{ Key = 'DriverOsRelease'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'Release, e.g. 24H2. Blank: the newest release a vendor has a pack for.' }
+    @{ Key = 'DriverSourceShare'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'UNC folder for extracted driver packs, e.g. \\server\Sources\DriverSources.' }
+    @{ Key = 'DriverPackageShare'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'UNC folder for driver package content (DriverPackage mode).' }
+    @{ Key = 'DriverPackageMode'; Group = 'Drivers hub'; Kind = 'Choice'; Choices = @('DriverPackage', 'Package'); Help = 'DriverPackage imports the drivers into the driver catalog; Package makes a standard package for DISM in a task sequence.' }
+    @{ Key = 'DriverPackageNameTemplate'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'Package name; {Make} {Model} {Os} {OsRelease} {ReleaseId}.' }
+    @{ Key = 'BiosPackageShare'; Group = 'BIOS hub'; Kind = 'Text'; Help = 'UNC folder for BIOS package content, e.g. \\server\Sources\BiosPackages.' }
+    @{ Key = 'BiosPackageNameTemplate'; Group = 'BIOS hub'; Kind = 'Text'; Help = 'Package name; {Vendor} {Name} {Version} {Id}.' }
+    @{ Key = 'BiosPasswordCollection'; Group = 'BIOS hub'; Kind = 'Text'; Help = 'Device collection that gets the masked variables AUPBiosPassword / AUPBiosNewPassword from your BIOS_PASSWORD / BIOS_NEW_PASSWORD keys.' }
 )
 
 # The role each GUI action needs (the stage names map through Get-AUPStageRole)

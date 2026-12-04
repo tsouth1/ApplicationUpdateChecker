@@ -1,0 +1,11 @@
+{
+  "Name": "Baseline",
+  "Vendor": "HP",
+  "Description": "Example: Secure Boot, TPM and no Wake on LAN. Names and values as HP_BIOSEnumeration shows them (Get-BiosSettings.ps1).",
+  "ChangePassword": true,
+  "Settings": [
+    { "Name": "Configure Legacy Support and Secure Boot", "Value": "Legacy Support Disable and Secure Boot Enable" },
+    { "Name": "TPM State", "Value": "Enable" },
+    { "Name": "Wake On LAN", "Value": "Disabled" }
+  ]
+}
