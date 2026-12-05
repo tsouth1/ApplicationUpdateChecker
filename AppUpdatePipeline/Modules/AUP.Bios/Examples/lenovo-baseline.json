@@ -1,0 +1,11 @@
+{
+  "Name": "Baseline",
+  "Vendor": "Lenovo",
+  "Description": "Example: Secure Boot, TPM and no Wake on LAN. Names and values as Lenovo_BiosSetting shows them (Get-BiosSettings.ps1).",
+  "ChangePassword": true,
+  "Settings": [
+    { "Name": "SecureBoot", "Value": "Enable" },
+    { "Name": "SecurityChip", "Value": "Enable" },
+    { "Name": "WakeOnLAN", "Value": "Disable" }
+  ]
+}

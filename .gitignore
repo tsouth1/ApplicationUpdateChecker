@@ -5,3 +5,6 @@
 
 # Installers downloaded by Save-AppInstallers.ps1
 Downloads/
+
+# AppUpdatePipeline data folder: catalog, settings, audit log, downloads and reports
+AppUpdatePipeline/Data/
