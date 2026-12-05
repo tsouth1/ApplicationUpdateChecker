@@ -8,6 +8,14 @@
     FunctionsToExport = @(
         # Paths, settings, audit
         'Get-AUPDataPath'
+        # Ignore list (ignore.json)
+        'Get-AUPIgnoreKey'
+        'Get-AUPIgnoreList'
+        'Save-AUPIgnoreList'
+        'Test-AUPAppIgnored'
+        'Set-AUPAppIgnored'
+        'Set-AUPCatalogScope'
+        'Test-AUPAppInScope'
         'Write-AUPJsonFile'
         'Get-AUPTextHash'
         'Format-AUPTime'

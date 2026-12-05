@@ -31,6 +31,7 @@
             </Style>
             <Style x:Key="StatusCell" TargetType="TextBlock">
                 <Style.Triggers>
+                    <Trigger Property="Text" Value="SourceBroken"><Setter Property="Foreground" Value="#E0484B" /><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
                     <Trigger Property="Text" Value="Blocked"><Setter Property="Foreground" Value="#E0484B" /><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
                     <Trigger Property="Text" Value="Failed"><Setter Property="Foreground" Value="#E0484B" /><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
                     <Trigger Property="Text" Value="Review"><Setter Property="Foreground" Value="#E0782A" /></Trigger>
@@ -88,9 +89,13 @@
                             <Button x:Name="BtnOverride" Content="Override scan..." Style="{StaticResource ActionButton}" ToolTip="Accept a blocked or unsigned installer after checking it" />
                             <Button x:Name="BtnSupersede" Content="Supersede..." Style="{StaticResource ActionButton}" ToolTip="Make the published version supersede the previous one" />
                             <Button x:Name="BtnPromote" Content="Promote" Style="{StaticResource ActionButton}" ToolTip="Deploy tested apps to the promote collection" />
-                            <CheckBox x:Name="ChkSelectedOnly" Content="Run stages on selected apps only" Margin="12,0,12,6" VerticalAlignment="Center" />
+                            <TextBlock Text="Run on" Margin="12,0,6,6" VerticalAlignment="Center" />
+                            <ComboBox x:Name="RunScope" Width="180" Margin="0,0,12,6" VerticalAlignment="Center" ToolTip="Which apps the stage buttons run on. Visible apps: those the column filters and the filter box show (up-to-date apps are still skipped)." />
                             <CheckBox x:Name="ChkForce" Content="Force" Margin="0,0,12,6" VerticalAlignment="Center" ToolTip="Download, package or publish again even when already done" />
                             <TextBox x:Name="FilterBox" Width="220" Margin="0,0,6,6" Controls:TextBoxHelper.Watermark="Filter apps" Controls:TextBoxHelper.ClearTextButton="True" />
+                            <CheckBox x:Name="ChkShowIgnored" Content="Show excluded" Margin="0,0,6,6" VerticalAlignment="Center" ToolTip="Also list the excluded apps, so they can be included again" />
+                            <Button x:Name="BtnIgnore" Content="Exclude selected..." Style="{StaticResource ActionButton}" ToolTip="Exclude the selected apps (or include them again when all are excluded). Excluded apps are skipped by every stage and not added again by imports; later versions of the app stay excluded." />
+                            <Button x:Name="BtnClearFilters" Content="Clear filters" Style="{StaticResource ActionButton}" ToolTip="Remove every column filter and the filter text" />
                             <Button x:Name="BtnRefresh" Content="Refresh" Style="{StaticResource ActionButton}" />
                         </WrapPanel>
                     </StackPanel>
@@ -103,7 +108,15 @@
                         <DataGrid x:Name="AppGrid" Grid.Column="0" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Extended"
                                   CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="Horizontal">
                             <DataGrid.Columns>
+                                <DataGridTemplateColumn Header="Exclude" SortMemberPath="Ignored">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <CheckBox IsChecked="{Binding Ignored, Mode=OneWay}" Tag="{Binding Id}" HorizontalAlignment="Center" ToolTip="Exclude this app: skipped by every stage and not added again by imports" />
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
                                 <DataGridTextColumn Header="Id" Binding="{Binding Id}" />
+                                <DataGridTextColumn Header="Publisher" Binding="{Binding Publisher}" />
                                 <DataGridTextColumn Header="Deployed" Binding="{Binding Deployed}" />
                                 <DataGridTextColumn Header="Latest" Binding="{Binding Latest}" />
                                 <DataGridTextColumn Header="Status" Binding="{Binding Status}" ElementStyle="{StaticResource StatusCell}" />
@@ -125,6 +138,37 @@
                                 <DataGridTextColumn Header="Overdue" Binding="{Binding Overdue}" ElementStyle="{StaticResource StatusCell}" />
                             </DataGrid.Columns>
                         </DataGrid>
+                        <!-- Column filter (one popup shared by every column header filter button) -->
+                        <Popup x:Name="FilterPopup" StaysOpen="False" Placement="Bottom" AllowsTransparency="True">
+                            <Border Background="{DynamicResource MahApps.Brushes.ThemeBackground}" BorderBrush="{DynamicResource MahApps.Brushes.Accent}" BorderThickness="1" Padding="8" Width="280">
+                                <StackPanel>
+                                    <TextBlock x:Name="FilterTitle" FontWeight="Bold" Margin="0,0,0,6" />
+                                    <Grid x:Name="FilterRange" Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="6" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox x:Name="FilterMin" Grid.Column="0" Controls:TextBoxHelper.Watermark="At least" />
+                                        <TextBox x:Name="FilterMax" Grid.Column="2" Controls:TextBoxHelper.Watermark="At most" />
+                                    </Grid>
+                                    <TextBox x:Name="FilterSearch" Margin="0,0,0,6" Controls:TextBoxHelper.Watermark="Search values" Controls:TextBoxHelper.ClearTextButton="True" />
+                                    <CheckBox x:Name="FilterAll" Content="(Select all)" Margin="4,0,0,4" />
+                                    <ListBox x:Name="FilterList" Height="240" VirtualizingStackPanel.IsVirtualizing="True">
+                                        <ListBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Content="{Binding Display}" />
+                                            </DataTemplate>
+                                        </ListBox.ItemTemplate>
+                                    </ListBox>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+                                        <Button x:Name="FilterClear" Content="Clear filter" Style="{StaticResource ActionButton}" />
+                                        <Button x:Name="FilterOk" Content="OK" Width="60" Style="{StaticResource AccentButton}" Margin="0,0,6,6" />
+                                        <Button x:Name="FilterCancel" Content="Cancel" Style="{StaticResource ActionButton}" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </Popup>
                         <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" />
                         <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
                             <StackPanel Margin="8,0,0,0">
@@ -137,6 +181,8 @@
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
                                         <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" />
@@ -153,7 +199,18 @@
                                         <TextBox x:Name="RecipeCloseProcesses" Grid.Row="4" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="e.g. app.exe, helper" />
                                         <TextBlock Text="CPE (for CVEs)" Grid.Row="5" VerticalAlignment="Center" />
                                         <TextBox x:Name="RecipeCpe" Grid.Row="5" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*" />
-                                        <Button x:Name="BtnSaveRecipe" Grid.Row="6" Grid.Column="1" Content="Save recipe" HorizontalAlignment="Left" Margin="0,6,0,0" Style="{StaticResource AccentButton}" />
+                                        <TextBlock Grid.Row="6" Grid.ColumnSpan="2" Margin="0,10,0,2" FontWeight="SemiBold" Text="Web source (for apps no other source finds; https only)" />
+                                        <TextBlock Text="Web URL" Grid.Row="7" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeWebUrl" Grid.Row="7" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="A download link, a permalink, or a page with the version" />
+                                        <TextBlock Text="Manual version" Grid.Row="8" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeWebVersion" Grid.Row="8" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="Only when the URL is a fixed download you update by hand" />
+                                        <TextBlock Text="Version pattern" Grid.Row="9" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeWebVersionPattern" Grid.Row="9" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="Regex, e.g. Version (\d+(\.\d+)+)" />
+                                        <TextBlock Text="Link pattern" Grid.Row="10" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeWebLinkPattern" Grid.Row="10" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="Regex for the download link on the page, e.g. href=&quot;([^&quot;]+x64\.msi)&quot;" />
+                                        <TextBlock Text="URL template" Grid.Row="11" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeWebUrlTemplate" Grid.Row="11" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="Or build the link: https://vendor.com/dl/app-{version}-x64.msi" />
+                                        <Button x:Name="BtnSaveRecipe" Grid.Row="12" Grid.Column="1" Content="Save recipe" HorizontalAlignment="Left" Margin="0,6,0,0" Style="{StaticResource AccentButton}" />
                                     </Grid>
                                 </GroupBox>
                             </StackPanel>
@@ -168,6 +225,7 @@
                         <Button x:Name="BtnSaveSettings" Content="Save settings" Style="{StaticResource AccentButton}" />
                         <Button x:Name="BtnReloadSettings" Content="Reload" Style="{StaticResource ActionButton}" />
                         <Button x:Name="BtnTestSite" Content="Test ConfigMgr connection" Style="{StaticResource ActionButton}" ToolTip="Checks the site, content share access, DP group and collections. Changes nothing." />
+                        <Button x:Name="BtnConnectivity" Content="Test internet access" Style="{StaticResource ActionButton}" ToolTip="Tests, as your account, every website the tool uses (version sources, CVE data, driver and BIOS catalogs, and the download sites of your apps). Changes nothing." />
                         <Button x:Name="BtnDataFolder" Content="Change data folder..." Style="{StaticResource ActionButton}" ToolTip="Use another data folder, e.g. a shared one on a file share, and remember it for you" />
                         <TextBlock x:Name="DataPathText" Margin="12,5,0,0" Foreground="{DynamicResource MahApps.Brushes.Gray1}" />
                     </WrapPanel>

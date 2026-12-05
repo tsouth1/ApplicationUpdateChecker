@@ -175,3 +175,35 @@ Import-AUPGuiLibraries
         ($output -join ' ') | Should Match 'type=MetroWindow controls=\d+ missing=0'
     }
 }
+
+Describe 'Run on and column filters' {
+    It 'runs on the visible apps through -AppFilter only when the grid is filtered' {
+        $p = ConvertTo-AUPGuiParameters -Action Cve -Scope Visible -VisibleIds @('a', 'c') -Filtered
+        ($p.AppFilter -join ',') | Should BeExactly 'a,c'
+        $p.ContainsKey('AppName') | Should Be $false
+        (ConvertTo-AUPGuiParameters -Action Check -Scope Visible -VisibleIds @('a')).ContainsKey('AppFilter') | Should Be $false
+        { ConvertTo-AUPGuiParameters -Action Check -Scope Visible -Filtered } | Should Throw 'filters show no apps'
+        (ConvertTo-AUPGuiParameters -Action Check -Scope Selected -SelectedIds @('b')).AppName | Should BeExactly 'b'
+        (ConvertTo-AUPGuiParameters -Action Approve -Scope Visible -VisibleIds @('a', 'b') -Filtered -SelectedIds @('b')).AppName | Should BeExactly 'b'
+    }
+    It 'filters rows by allowed values, blanks and number ranges, Excel style' {
+        InModuleScope AUP.Gui {
+            $rows = @(
+                [pscustomobject]@{ Id = 'a'; Publisher = 'Contoso'; MaxCvss = 9.8; KEV = $true }
+                [pscustomobject]@{ Id = 'b'; Publisher = '';        MaxCvss = $null; KEV = $false }
+                [pscustomobject]@{ Id = 'c'; Publisher = 'Fabrikam'; MaxCvss = 5.0; KEV = $null }
+            )
+            $set = New-Object 'System.Collections.Generic.HashSet[string]'
+            [void]$set.Add(''); [void]$set.Add('Fabrikam')
+            $filters = @{ Publisher = @{ Values = $set; Min = $null; Max = $null } }
+            (@($rows | Where-Object { Test-AUPGuiRowFilter -Row $_ -Filters $filters }).Id -join ',') | Should BeExactly 'b,c'
+            $filters = @{ MaxCvss = @{ Values = $null; Min = 7.0; Max = $null } }
+            (@($rows | Where-Object { Test-AUPGuiRowFilter -Row $_ -Filters $filters }).Id -join ',') | Should BeExactly 'a'
+            $kev = New-Object 'System.Collections.Generic.HashSet[string]'; [void]$kev.Add('True')
+            $filters = @{ KEV = @{ Values = $kev; Min = $null; Max = $null } }
+            (@($rows | Where-Object { Test-AUPGuiRowFilter -Row $_ -Filters $filters }).Id -join ',') | Should BeExactly 'a'
+            # The column being edited ignores its own filter, as Excel lists its values
+            @($rows | Where-Object { Test-AUPGuiRowFilter -Row $_ -Filters $filters -Except 'KEV' }).Count | Should Be 3
+        }
+    }
+}

@@ -12,6 +12,7 @@
         'Compare-AppVersion'
         'Get-GitHubHeaders'
         'Get-JsonFromUrl'
+        'Get-AUPWinGetPath'
         'Set-AUPRetryPolicy'
         'Get-AUPRetryPolicy'
         'Get-AUPWebErrorInfo'

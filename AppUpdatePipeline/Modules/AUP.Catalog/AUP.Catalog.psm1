@@ -111,7 +111,9 @@ $script:ApprovalFields = [ordered]@{
 
 # Per-app fields that select and identify the version source, in input CSV column order
 $script:LookupFields = @('Source', 'SourceId', 'Architecture', 'Type', 'Channel',
-    'WinGetId', 'IdMatch', 'EvergreenName', 'EvergreenMatch', 'ChocolateyId', 'ChocolateyMatch')
+    'WinGetId', 'IdMatch', 'EvergreenName', 'EvergreenMatch', 'ChocolateyId', 'ChocolateyMatch',
+    # The Web source (a vendor's own site), see Get-LatestFromWeb
+    'WebUrl', 'WebVersion', 'WebVersionPattern', 'WebLinkPattern', 'WebUrlTemplate')
 
 # Fields the automatic id lookup fills in, copied back to the catalog after a check
 $script:IdLookupFields = @('WinGetId', 'IdMatch', 'EvergreenName', 'EvergreenMatch', 'ChocolateyId', 'ChocolateyMatch')
@@ -434,13 +436,15 @@ function ConvertTo-AUPAppRecord {
 
 function New-AUPAppId {
     # Short id from the name, e.g. "Notepad++ (64-bit)" becomes notepad-64-bit, made unique
-    param([string]$AppName, [string[]]$ExistingIds)
+    # -IdSet (a HashSet the caller keeps up to date) is the fast form for bulk imports
+    param([string]$AppName, [string[]]$ExistingIds, [Collections.Generic.HashSet[string]]$IdSet)
 
     $slug = ($AppName.ToLower() -replace '[^a-z0-9]+', '-').Trim('-')
     if (-not $slug) { $slug = 'app' }
+    $taken = if ($IdSet) { { param($candidate) $IdSet.Contains($candidate) } } else { { param($candidate) $ExistingIds -contains $candidate } }
     $id = $slug
     $n = 2
-    while ($ExistingIds -contains $id) { $id = "$slug-$n"; $n++ }
+    while (& $taken $id) { $id = "$slug-$n"; $n++ }
     return $id
 }
 
@@ -474,8 +478,130 @@ function Get-AUPCatalog {
     }
 
     # LoadedHash lets Save-AUPCatalog notice a catalog someone else saved in the meantime
-    [pscustomobject]@{ DataPath = $dataPath; Path = $path; Apps = $apps; LoadedHash = (Get-AUPTextHash $text) }
+    # IgnoredKeys: the ignore list (ignore.json), kept apart from the catalog so it survives a
+    # deleted or rebuilt catalog
+    $ignored = (Get-AUPIgnoreList -DataPath $dataPath).Keys
+    [pscustomobject]@{ DataPath = $dataPath; Path = $path; Apps = $apps; LoadedHash = (Get-AUPTextHash $text); IgnoredKeys = $ignored }
 }
+
+#endregion
+
+#region Ignore list
+
+function Get-AUPIgnoreKey {
+    # The key an app is ignored by: its name without versions, architecture and installer
+    # wording, letters and digits only. "Contoso Timesheet 3.2 (x64)" and "Contoso Timesheet 3.3"
+    # share the key, so an ignored app stays ignored when the next version is imported.
+    param([string]$AppName)
+    $key = ConvertTo-MatchKey (Get-SearchName $AppName)
+    if (-not $key) { $key = ConvertTo-MatchKey $AppName }
+    return $key
+}
+
+function Get-AUPIgnoreList {
+    # Loads ignore.json from the data folder: Entries (Key, Name, Added, By, Reason) and Keys
+    # (a case-insensitive set). Returns an empty list when the file does not exist.
+    param([string]$DataPath)
+
+    $dataPath = Get-AUPDataPath $DataPath
+    $path = Join-Path $dataPath 'ignore.json'
+    $entries = New-Object System.Collections.Generic.List[object]
+    $keys = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $text = ''
+    if (Test-Path -LiteralPath $path) {
+        try {
+            $text = [IO.File]::ReadAllText($path)
+            $saved = $text | ConvertFrom-Json
+        }
+        catch { throw "ignore.json is not valid JSON ($path): $($_.Exception.Message). The previous version is in ignore.json.bak." }
+        foreach ($item in @($saved.Apps)) {
+            if (-not $item -or -not $item.Key) { continue }
+            if ($keys.Add([string]$item.Key)) {
+                $entries.Add([pscustomobject][ordered]@{ Key = [string]$item.Key; Name = [string]$item.Name; Added = [string]$item.Added; By = [string]$item.By; Reason = [string]$item.Reason })
+            }
+        }
+    }
+    [pscustomobject]@{ DataPath = $dataPath; Path = $path; Entries = $entries; Keys = $keys; LoadedHash = (Get-AUPTextHash $text) }
+}
+
+function Save-AUPIgnoreList {
+    # Saves ignore.json with the same protections as the catalog: refused under another user's
+    # lock or when the file changed since it was loaded; the previous file is kept as .bak
+    param([Parameter(Mandatory)]$List)
+
+    Assert-AUPCanWrite -DataPath $List.DataPath
+    $onDisk = if (Test-Path -LiteralPath $List.Path) { Get-AUPTextHash ([IO.File]::ReadAllText($List.Path)) } else { '' }
+    if ($onDisk -ne $List.LoadedHash) { throw "ignore.json was changed by someone else since it was loaded ($($List.Path)); nothing was saved. Reload and repeat the change." }
+    $document = [ordered]@{
+        SchemaVersion = 1
+        Saved         = Format-AUPTime (Get-AUPUtcNow)
+        Apps          = [object[]]@($List.Entries | Sort-Object Key)
+    }
+    $json = $document | ConvertTo-Json -Depth 5
+    Write-AUPJsonFile -Path $List.Path -Json $json -Backup
+    $List.LoadedHash = Get-AUPTextHash $json
+}
+
+function Test-AUPAppIgnored {
+    # $true when the app's name is on the catalog's ignore list
+    param([Parameter(Mandatory)]$Catalog, [Parameter(Mandatory)]$App)
+    if (-not $Catalog.PSObject.Properties['IgnoredKeys'] -or -not $Catalog.IgnoredKeys) { return $false }
+    return $Catalog.IgnoredKeys.Contains((Get-AUPIgnoreKey $App.AppName))
+}
+
+function Set-AUPCatalogScope {
+    # Limits this run to the apps matching -AppFilter (ids or names, wildcards allowed), e.g.
+    # the apps visible in the window's filtered grid. Unlike -AppName it only narrows the run:
+    # stages still skip apps that are up to date. Nothing is saved.
+    param([Parameter(Mandatory)]$Catalog, [Parameter(Mandatory)][string[]]$AppFilter)
+    $ids = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($app in Get-AUPCatalogApp -Catalog $Catalog -Name $AppFilter) { [void]$ids.Add($app.Id) }
+    if ($Catalog.PSObject.Properties['ScopeIds']) { $Catalog.ScopeIds = $ids }
+    else { $Catalog | Add-Member -NotePropertyName ScopeIds -NotePropertyValue $ids }
+    return $ids.Count
+}
+
+function Test-AUPAppInScope {
+    # $false for ignored apps and for apps outside the run's scope (Set-AUPCatalogScope)
+    param([Parameter(Mandatory)]$Catalog, [Parameter(Mandatory)]$App)
+    if (Test-AUPAppIgnored -Catalog $Catalog -App $App) { return $false }
+    if ($Catalog.PSObject.Properties['ScopeIds'] -and $null -ne $Catalog.ScopeIds) { return $Catalog.ScopeIds.Contains([string]$App.Id) }
+    return $true
+}
+
+function Set-AUPAppIgnored {
+    # Adds the apps with ids -Id to the ignore list (or removes them with -Ignored $false).
+    # Ignored apps stay in the catalog with their history but are hidden, skipped by every
+    # stage, and not added again by imports. Returns the number of apps whose state changed.
+    param([Parameter(Mandatory)]$Catalog, [Parameter(Mandatory)][string[]]$Id, [bool]$Ignored = $true, [string]$Reason = '')
+
+    $list = Get-AUPIgnoreList -DataPath $Catalog.DataPath
+    $changed = 0
+    foreach ($appId in $Id) {
+        $app = $Catalog.Apps | Where-Object { $_.Id -eq $appId } | Select-Object -First 1
+        if (-not $app) { throw "App '$appId' is not in the catalog." }
+        $key = Get-AUPIgnoreKey $app.AppName
+        if ($Ignored) {
+            if (-not $list.Keys.Add($key)) { continue }
+            $list.Entries.Add([pscustomobject][ordered]@{ Key = $key; Name = $app.AppName; Added = Format-AUPTime (Get-AUPUtcNow); By = "$env:USERDOMAIN\$env:USERNAME"; Reason = $Reason })
+        }
+        else {
+            if (-not $list.Keys.Remove($key)) { continue }
+            foreach ($entry in @($list.Entries | Where-Object { $_.Key -eq $key })) { [void]$list.Entries.Remove($entry) }
+        }
+        $changed++
+        $detail = if ($Ignored) { "Ignored (key $key)$(if ($Reason) { ": $Reason" })" } else { "No longer ignored (key $key)" }
+        Write-AUPAudit -DataPath $Catalog.DataPath -Action $(if ($Ignored) { 'Ignore' } else { 'Unignore' }) -AppId $app.Id -Detail $detail
+    }
+    if ($changed) { Save-AUPIgnoreList $list }
+    if ($Catalog.PSObject.Properties['IgnoredKeys']) { $Catalog.IgnoredKeys = $list.Keys }
+    else { $Catalog | Add-Member -NotePropertyName IgnoredKeys -NotePropertyValue $list.Keys }
+    return $changed
+}
+
+#endregion
+
+#region Catalog save
 
 function Get-AUPTextHash {
     param([string]$Text)
@@ -519,11 +645,12 @@ function Save-AUPCatalog {
 
 function Get-AUPCatalogApp {
     # Returns apps whose Id or AppName matches any -Name pattern (wildcards allowed).
-    # Without -Name returns every app. -EnabledOnly leaves out disabled apps.
+    # Without -Name returns every app. -EnabledOnly leaves out disabled and ignored apps, and
+    # apps outside the run's scope (Set-AUPCatalogScope).
     param([Parameter(Mandatory)]$Catalog, [string[]]$Name, [switch]$EnabledOnly)
 
     foreach ($app in $Catalog.Apps) {
-        if ($EnabledOnly -and -not $app.Enabled) { continue }
+        if ($EnabledOnly -and (-not $app.Enabled -or -not (Test-AUPAppInScope -Catalog $Catalog -App $app))) { continue }
         if ($Name) {
             $hit = $false
             foreach ($pattern in $Name) {
@@ -569,7 +696,23 @@ function Import-AUPCatalogRows {
     # Returns Added, Updated and Unchanged counts. Call Save-AUPCatalog afterwards.
     param([Parameter(Mandatory)]$Catalog, $Rows, [ValidateSet('Csv', 'ConfigMgr')][string]$Origin = 'Csv', [string]$Label = '')
 
-    $added = 0; $updated = 0; $unchanged = 0
+    $added = 0; $updated = 0; $unchanged = 0; $ignored = 0; $excludeChanges = 0
+    $ignoreList = Get-AUPIgnoreList -DataPath $Catalog.DataPath
+
+    # Indexes of the catalog, so each row is matched without scanning every app (a full import
+    # of thousands of apps was quadratic). Same rules as Find-AUPCatalogMatch: by Id, then
+    # ConfigMgr application name, then AppName; the first app wins. Keys are case-insensitive.
+    $byId = @{}; $byConfigMgr = @{}; $byName = @{}
+    $ids = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $addToIndex = {
+        param($record)
+        [void]$ids.Add([string]$record.Id)
+        if ($record.Id -and -not $byId.ContainsKey($record.Id)) { $byId[$record.Id] = $record }
+        $cmName = [string]$record.ConfigMgr.ApplicationName
+        if ($cmName -and -not $byConfigMgr.ContainsKey($cmName)) { $byConfigMgr[$cmName] = $record }
+        if ($record.AppName -and -not $byName.ContainsKey($record.AppName)) { $byName[$record.AppName] = $record }
+    }
+    foreach ($existing in $Catalog.Apps) { & $addToIndex $existing }
 
     foreach ($row in @($Rows)) {
         $value = { param($name) if ($row.PSObject.Properties[$name]) { [string]$row.$name } else { '' } }
@@ -581,16 +724,41 @@ function Import-AUPCatalogRows {
         if ($isReport) { $appName = & $value 'Application' }
         if (-not $appName) { continue }
 
-        $app = Find-AUPCatalogMatch -Catalog $Catalog -Id (& $value 'Id') -AppName $appName
+        $rowId = & $value 'Id'
+        $app = if ($rowId -and $byId.ContainsKey($rowId)) { $byId[$rowId] }
+               elseif ($byConfigMgr.ContainsKey($appName)) { $byConfigMgr[$appName] }
+               elseif ($byName.ContainsKey($appName)) { $byName[$appName] }
+               else { $null }
         $isNew = -not $app
+        # Exclude column (as Export writes it): TRUE puts the app on the ignore list, FALSE takes
+        # it off; blank leaves it as it is
+        $exclude = & $value 'Exclude'
+        if ($exclude -match '^(?i)(true|false|yes|no|1|0)$') {
+            $key = Get-AUPIgnoreKey $appName
+            if ($exclude -match '^(?i)(true|yes|1)$') {
+                if ($ignoreList.Keys.Add($key)) {
+                    $ignoreList.Entries.Add([pscustomobject][ordered]@{ Key = $key; Name = $appName; Added = Format-AUPTime (Get-AUPUtcNow); By = "$env:USERDOMAIN\$env:USERNAME"; Reason = "Exclude column of $Origin import $Label".Trim() })
+                    $excludeChanges++
+                    Write-AUPAudit -DataPath $Catalog.DataPath -Action 'Ignore' -AppId $(if ($app) { $app.Id } else { '' }) -Detail "Excluded by the Exclude column of $Origin import $Label (key $key)".Trim()
+                }
+            }
+            elseif ($ignoreList.Keys.Remove($key)) {
+                foreach ($entry in @($ignoreList.Entries | Where-Object { $_.Key -eq $key })) { [void]$ignoreList.Entries.Remove($entry) }
+                $excludeChanges++
+                Write-AUPAudit -DataPath $Catalog.DataPath -Action 'Unignore' -AppId $(if ($app) { $app.Id } else { '' }) -Detail "Included again by the Exclude column of $Origin import $Label (key $key)".Trim()
+            }
+        }
+        # Apps on the ignore list are not added; one already in the catalog is still updated (and stays hidden)
+        if ($isNew -and $ignoreList.Keys.Contains((Get-AUPIgnoreKey $appName))) { $ignored++; continue }
         if ($isNew) {
-            $id = New-AUPAppId -AppName $appName -ExistingIds @($Catalog.Apps | ForEach-Object { $_.Id })
+            $id = New-AUPAppId -AppName $appName -IdSet $ids
             $app = New-AUPAppRecord -Id $id -AppName $appName
             $Catalog.Apps.Add($app)
         }
         $before = $app | ConvertTo-Json -Depth 5 -Compress
 
         if ($Origin -eq 'ConfigMgr') { $app.ConfigMgr.ApplicationName = $appName }
+        & $addToIndex $app
         $publisher = & $value 'Publisher'
         if ($publisher) { $app.Publisher = $publisher }
         $installed = & $value 'InstalledVersion'
@@ -618,6 +786,8 @@ function Import-AUPCatalogRows {
             if ($cpe -notmatch '^cpe:2\.3:[aho]:') { Write-AUPLog "$appName`: Cpe '$cpe' ignored; use a CPE 2.3 name such as cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*" 'WARN' }
             elseif ($app.Vulnerability.Cpe -ne $cpe) { $app.Vulnerability.Cpe = $cpe; $app.Vulnerability.CpeSource = 'Csv' }
         }
+        $webProblems = @(Test-AUPWebSettings $app.Lookup)
+        if ($webProblems) { Write-AUPLog "$appName`: Web source settings will fail until fixed: $($webProblems -join ' ')" 'WARN' }
         $enabled = & $value 'Enabled'
         if ($enabled -match '^(?i)(true|false|yes|no|1|0)$') { $app.Enabled = $enabled -match '^(?i)(true|yes|1)$' }
 
@@ -631,8 +801,13 @@ function Import-AUPCatalogRows {
         else { $unchanged++ }
     }
 
-    $summary = [pscustomobject]@{ Added = $added; Updated = $updated; Unchanged = $unchanged }
-    Write-AUPAudit -DataPath $Catalog.DataPath -Action 'Import' -Detail ("$Origin $Label".Trim() + ": $added added, $updated updated, $unchanged unchanged")
+    if ($excludeChanges) {
+        Save-AUPIgnoreList $ignoreList
+        if ($Catalog.PSObject.Properties['IgnoredKeys']) { $Catalog.IgnoredKeys = $ignoreList.Keys }
+        else { $Catalog | Add-Member -NotePropertyName IgnoredKeys -NotePropertyValue $ignoreList.Keys }
+    }
+    $summary = [pscustomobject]@{ Added = $added; Updated = $updated; Unchanged = $unchanged; Ignored = $ignored; ExcludeChanges = $excludeChanges }
+    Write-AUPAudit -DataPath $Catalog.DataPath -Action 'Import' -Detail ("$Origin $Label".Trim() + ": $added added, $updated updated, $unchanged unchanged$(if ($ignored) { ", $ignored ignored" })")
     return $summary
 }
 
@@ -643,10 +818,11 @@ function Set-AUPCatalogApp {
         [Parameter(Mandatory)]$Catalog,
         [Parameter(Mandatory)][string]$Id,
         [string]$AppName, [string]$Publisher, [bool]$Enabled,
-        [ValidateSet('', 'Evergreen', 'Nevergreen', 'WinGet', 'MSStore', 'WinGetRepo', 'Chocolatey', 'GitHub', 'Scoop')]
+        [ValidateSet('', 'Evergreen', 'Nevergreen', 'WinGet', 'MSStore', 'WinGetRepo', 'Chocolatey', 'GitHub', 'Scoop', 'Web')]
         [string]$Source,
         [string]$SourceId, [string]$Architecture, [string]$Type, [string]$Channel,
         [string]$WinGetId, [string]$EvergreenName, [string]$ChocolateyId,
+        [string]$WebUrl, [string]$WebVersion, [string]$WebVersionPattern, [string]$WebLinkPattern, [string]$WebUrlTemplate,
         [string]$DeployedVersion, [Nullable[int]]$ReviewEveryDays,
         [string]$Cpe
     )
@@ -658,7 +834,15 @@ function Set-AUPCatalogApp {
     foreach ($name in 'AppName', 'Publisher', 'Enabled', 'ReviewEveryDays') {
         if ($PSBoundParameters.ContainsKey($name)) { $app.$name = $PSBoundParameters[$name]; $changes += "$name=$($PSBoundParameters[$name])" }
     }
-    foreach ($name in 'Source', 'SourceId', 'Architecture', 'Type', 'Channel', 'WinGetId', 'EvergreenName', 'ChocolateyId') {
+    # Web settings are checked together, as they would be after the change
+    $webNames = @('WebUrl', 'WebVersion', 'WebVersionPattern', 'WebLinkPattern', 'WebUrlTemplate')
+    if (@($webNames | Where-Object { $PSBoundParameters.ContainsKey($_) }).Count) {
+        $proposed = $app.Lookup.PSObject.Copy()
+        foreach ($name in $webNames) { if ($PSBoundParameters.ContainsKey($name)) { $proposed.$name = $PSBoundParameters[$name] } }
+        $problems = @(Test-AUPWebSettings $proposed)
+        if ($problems) { throw "Web source for $($app.AppName): $($problems -join ' ')" }
+    }
+    foreach ($name in @('Source', 'SourceId', 'Architecture', 'Type', 'Channel', 'WinGetId', 'EvergreenName', 'ChocolateyId') + $webNames) {
         if ($PSBoundParameters.ContainsKey($name)) {
             $app.Lookup.$name = $PSBoundParameters[$name]
             $changes += "$name=$($PSBoundParameters[$name])"
@@ -742,6 +926,8 @@ function Export-AUPCatalogCsv {
         }
         $row['Cpe'] = $app.Vulnerability.Cpe
         $row['Enabled'] = $app.Enabled
+        # TRUE for excluded apps; type TRUE (or FALSE) here and import the file to change it
+        $row['Exclude'] = if (Test-AUPAppIgnored -Catalog $Catalog -App $app) { 'TRUE' } else { '' }
         [pscustomobject]$row
     }
     @($rows) | Export-Csv -Path $Path -NoTypeInformation
@@ -969,7 +1155,9 @@ function Update-AUPAppScanState {
     param([Parameter(Mandatory)]$App, [Parameter(Mandatory)][string]$DataPath)
 
     $security = $App.Security
-    $scan = Invoke-AUPFileScan -Path $App.State.DownloadedFile -TrustedSigner $security.TrustedSigner -Override $security.Override
+    # The Web source has no published hash, so its installers must at least be signed
+    $scan = Invoke-AUPFileScan -Path $App.State.DownloadedFile -TrustedSigner $security.TrustedSigner -Override $security.Override `
+        -RequireSignature:($App.State.LatestSource -eq 'Web')
 
     $security.File = $scan.File
     $security.Sha256 = $scan.Sha256
@@ -1551,7 +1739,7 @@ function Invoke-AUPCatalogRemind {
     $now = (Get-AUPUtcNow).ToUniversalTime()
     $rows = foreach ($status in Get-AUPCatalogStatus -Catalog $Catalog -AppName $AppName -ReviewEveryDays $Settings.ReviewEveryDays) {
         $app = $Catalog.Apps | Where-Object { $_.Id -eq $status.Id } | Select-Object -First 1
-        if (-not $app.Enabled) { continue }
+        if (-not $app.Enabled -or -not (Test-AUPAppInScope -Catalog $Catalog -App $app)) { continue }
         $days = if ($null -ne $app.ReviewEveryDays) { [int]$app.ReviewEveryDays } else { [int]$Settings.ReviewEveryDays }
         $reason = Get-AUPReminderReason -Status $status -Reminder $app.Reminder -LatestVersion $app.State.LatestVersion `
             -Kev ([bool]$app.Vulnerability.Kev) -Days $days -IncludeKev:([bool]$Settings.ReminderIncludeKev) -Now $now
@@ -1928,7 +2116,9 @@ function Get-AUPCatalogStatus {
         [pscustomobject][ordered]@{
             Id          = $app.Id
             AppName     = $app.AppName
+            Publisher   = $app.Publisher
             Enabled     = $app.Enabled
+            Ignored     = Test-AUPAppIgnored -Catalog $Catalog -App $app
             Deployed    = $app.ConfigMgr.DeployedVersion
             Latest      = $app.State.LatestVersion
             Status      = $app.State.Status

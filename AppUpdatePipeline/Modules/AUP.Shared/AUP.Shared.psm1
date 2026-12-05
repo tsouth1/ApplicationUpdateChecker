@@ -212,7 +212,7 @@ $script:RoleRank = @{ None = 0; Viewer = 1; Operator = 2; Admin = 3 }
 $script:StageRoles = @{
     Status = 'Viewer'; Export = 'Viewer'
     Import = 'Operator'; Check = 'Operator'; Download = 'Operator'; Scan = 'Operator'; Analyze = 'Operator'
-    Package = 'Operator'; LabTest = 'Operator'; TestSite = 'Operator'; Test = 'Operator'; Recipe = 'Operator'; Cve = 'Operator'; Remind = 'Operator'
+    Package = 'Operator'; LabTest = 'Operator'; TestSite = 'Operator'; Connectivity = 'Viewer'; Test = 'Operator'; Recipe = 'Operator'; Ignore = 'Operator'; Unignore = 'Operator'; Cve = 'Operator'; Remind = 'Operator'
     DriverStatus = 'Viewer'; DriverImport = 'Operator'; DriverCheck = 'Operator'; DriverDownload = 'Operator'; DriverPackage = 'Admin'
     BiosStatus = 'Viewer'; BiosProfile = 'Operator'; BiosSimulate = 'Operator'; BiosPackage = 'Admin'; BiosPassword = 'Admin'
     Override = 'Admin'; Approve = 'Admin'; Publish = 'Admin'; Supersede = 'Admin'; Promote = 'Admin'

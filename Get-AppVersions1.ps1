@@ -134,7 +134,7 @@ param(
     [string]$DefaultArchitecture = 'x64',
     [ValidateSet('FirstMatch', 'Highest')]
     [string]$SearchMode = 'FirstMatch',
-    [ValidateSet('Evergreen', 'Nevergreen', 'WinGet', 'MSStore', 'WinGetRepo', 'Chocolatey', 'GitHub', 'Scoop')]
+    [ValidateSet('Evergreen', 'Nevergreen', 'WinGet', 'MSStore', 'WinGetRepo', 'Chocolatey', 'GitHub', 'Scoop', 'Web')]
     [string[]]$Sources,
     [switch]$NoIdLookup
 )

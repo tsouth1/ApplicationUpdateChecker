@@ -23,7 +23,8 @@ The tool needs HTTPS (443) to these hosts:
 
 | Purpose | Hosts |
 |---|---|
-| Version checks and manifests | `api.github.com`, `raw.githubusercontent.com`, `github.com` and `objects.githubusercontent.com` (release downloads), `community.chocolatey.org` |
+| Version checks and manifests | `cdn.winget.microsoft.com` (winget package index), `api.github.com`, `raw.githubusercontent.com`, `github.com` and `objects.githubusercontent.com` (release downloads), `community.chocolatey.org` |
+| Microsoft Store source (optional) | `storeedgefd.dsx.mp.microsoft.com`. It pins its certificate, so it fails behind TLS inspection, and it needs the winget program. |
 | Installers | The vendor hosts named in each winget manifest (for example `download.mozilla.org`, `dl.google.com`). They vary by app; the Download log shows each URL. |
 | CVE data | `services.nvd.nist.gov`, `cvedb.shodan.io`, `api.first.org` (EPSS), `www.cisa.gov` (KEV) |
 | Drivers hub | `downloads.dell.com`, `dl.dell.com`, `hpia.hpcloud.hp.com`, `ftp.hp.com`, `download.lenovo.com` |
@@ -31,6 +32,15 @@ The tool needs HTTPS (443) to these hosts:
 | Reminders | Your SMTP relay (port 25 or 587) |
 
 Clients need nothing from the internet. They get all content from your distribution points.
+
+**Check access as the account that runs the tool:** run `-Stage Connectivity`, or click **Test internet access** on the Settings tab. It tests every host above, plus the download hosts of the apps in your catalog, and changes nothing. For each host it reports OK or FAILED, with the reason: a DNS failure, a blocked connection, a timeout, a certificate problem, or a proxy asking for authentication. It also shows the certificate issuer, and warns when most hosts present the same issuer, which usually means a proxy inspects TLS. The results are saved to `Reports\Connectivity_<timestamp>.csv`, ready to hand to your web or proxy team. Per-account web filtering matters here, because the tool runs as your account or a service account.
+
+**Windows Server 2022 has no winget program.** Microsoft includes winget only with Windows 11 and Windows Server 2025 (Desktop Experience). Without it, the tool reads winget's own package index (`cdn.winget.microsoft.com/cache/source.msix`) instead:
+- The index is downloaded at most every 6 hours, per user, to `%LOCALAPPDATA%\AppUpdatePipeline\WinGetIndex`.
+- Before it is used, the tool checks its Microsoft signature, the signed block map, and every block of the database.
+- It is read with Windows' built-in SQLite (`winsqlite3.dll`).
+
+The automatic winget ID lookup, the WinGet source and manifest downloads all work this way. Only the Microsoft Store source and the `winget download` fallback need the program itself.
 
 ## 3. Failures, retries and resuming
 
