@@ -35,6 +35,35 @@ Describe 'Select-LatestCandidate' {
         (Select-LatestCandidate -Candidates $candidates -Row (New-Row @{}) -Arch 'x64').Version | Should Be '1.0'
         (Select-LatestCandidate -Candidates $candidates -Row (New-Row @{ Channel = 'Beta' }) -Arch 'x64').Version | Should Be '2.0'
     }
+    It 'leaves out a pre-release channel named by word, such as Firefox "Developer"' {
+        $candidates = @(
+            [pscustomobject]@{ Version = '162.0b5'; Architecture = 'x64'; Channel = 'Developer'; Language = 'en-US'; Type = 'msi' }
+            [pscustomobject]@{ Version = '162.0b5'; Architecture = 'x64'; Channel = 'Beta'; Language = 'en-US'; Type = 'msi' }
+            [pscustomobject]@{ Version = '161.0.1'; Architecture = 'x64'; Channel = 'Current'; Language = 'en-US'; Type = 'msi' }
+            [pscustomobject]@{ Version = '153.8.0'; Architecture = 'x64'; Channel = 'Extended Support'; Language = 'en-US'; Type = 'msi' }
+        )
+        (Select-LatestCandidate -Candidates $candidates -Row (New-Row @{}) -Arch 'x64').Version | Should BeExactly '161.0.1'
+    }
+    It 'prefers an English or language-neutral build (Firefox has one per language)' {
+        $candidates = @(
+            [pscustomobject]@{ Version = '161.0.1'; Architecture = 'x64'; Channel = 'Current'; Language = 'fur'; Type = 'msi'; URI = 'https://x/fur/Firefox.msi' }
+            [pscustomobject]@{ Version = '161.0.1'; Architecture = 'x64'; Channel = 'Current'; Language = 'en-GB'; Type = 'msi'; URI = 'https://x/en-GB/Firefox.msi' }
+            [pscustomobject]@{ Version = '161.0.1'; Architecture = 'x64'; Channel = 'Current'; Language = 'en-US'; Type = 'msi'; URI = 'https://x/en-US/Firefox.msi' }
+            [pscustomobject]@{ Version = '161.0.1'; Architecture = 'x64'; Channel = 'Current'; Language = 'dsb'; Type = 'msi'; URI = 'https://x/dsb/Firefox.msi' }
+        )
+        (Select-LatestCandidate -Candidates $candidates -Row (New-Row @{}) -Arch 'x64').URI | Should BeExactly 'https://x/en-US/Firefox.msi'
+    }
+    It 'prefers an installer to a portable archive of the same release (Notepad++)' {
+        $base = 'https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.9.9.1'
+        $candidates = @(
+            [pscustomobject]@{ Version = '8.9.9.1'; Architecture = 'x64'; Type = 'zip'; URI = "$base/npp.8.9.9.1.portable.x64.zip" }
+            [pscustomobject]@{ Version = '8.9.9.1'; Architecture = 'x64'; Type = '7z'; URI = "$base/npp.8.9.9.1.portable.x64.7z" }
+            [pscustomobject]@{ Version = '8.9.9.1'; Architecture = 'x64'; Type = 'exe'; URI = "$base/npp.8.9.9.1.Installer.x64.exe" }
+            [pscustomobject]@{ Version = '8.9.9.1'; Architecture = 'x64'; Type = 'msi'; URI = "$base/npp.8.9.9.1.Installer.x64.msi" }
+        )
+        (Select-LatestCandidate -Candidates $candidates -Row (New-Row @{}) -Arch 'x64').URI | Should Match 'Installer\.x64\.(exe|msi)$'
+        (Select-LatestCandidate -Candidates $candidates -Row (New-Row @{ Type = 'zip' }) -Arch 'x64').URI | Should Match 'portable\.x64\.zip$'
+    }
     It 'throws when results exist but none fit the architecture' {
         $candidates = @([pscustomobject]@{ Version = '1.0'; Architecture = 'x64' })
         { Select-LatestCandidate -Candidates $candidates -Row (New-Row @{ Architecture = 'arm64' }) -Arch 'x64' } |
@@ -185,6 +214,25 @@ Describe 'Find-WinGetId' {
         $match = Find-WinGetId -Row (New-Row @{ AppName = 'Microsoft Windows Desktop Runtime - 8.0.24 (x64)'; Publisher = 'Microsoft Corporation' })
         $match.Id | Should BeExactly 'Microsoft.DotNet.DesktopRuntime.8'
     }
+    It 'takes the (en-US) package as the plain name, not another language edition (Firefox)' {
+        Mock -ModuleName AUP.Sources Search-WinGetByName {
+            @(
+                [pscustomobject]@{ Name = 'Mozilla Firefox (id)'; Id = 'Mozilla.Firefox.id' }
+                [pscustomobject]@{ Name = 'Mozilla Firefox (de)'; Id = 'Mozilla.Firefox.de' }
+                [pscustomobject]@{ Name = 'Mozilla Firefox ESR (en-US)'; Id = 'Mozilla.Firefox.ESR' }
+                [pscustomobject]@{ Name = 'Mozilla Firefox (en-US)'; Id = 'Mozilla.Firefox' }
+                [pscustomobject]@{ Name = 'Mozilla Firefox (MSIX)'; Id = 'Mozilla.Firefox.MSIX' }
+            )
+        }
+        $match = Find-WinGetId -Row (New-Row @{ AppName = 'Mozilla Firefox'; Publisher = 'Mozilla' })
+        $match.Id | Should BeExactly 'Mozilla.Firefox'
+        $match.Detail | Should Match "exact name 'Mozilla Firefox \(en-US\)'"
+        (Find-WinGetId -Row (New-Row @{ AppName = 'Mozilla Firefox (de)'; Publisher = 'Mozilla' })).Id | Should BeExactly 'Mozilla.Firefox.de'
+    }
+    It 'does not take a locale edition as the only match' {
+        Mock -ModuleName AUP.Sources Search-WinGetByName { @([pscustomobject]@{ Name = 'Mozilla Firefox (id)'; Id = 'Mozilla.Firefox.id' }) }
+        Find-WinGetId -Row (New-Row @{ AppName = 'Mozilla Firefox'; Publisher = 'Mozilla' }) | Should BeNullOrEmpty
+    }
     It 'returns null when nothing scores high enough' {
         Mock -ModuleName AUP.Sources Search-WinGetByName { @([pscustomobject]@{ Name = 'Something Else'; Id = 'Other.Thing' }) }
         Find-WinGetId -Row (New-Row @{ AppName = 'KeePass Password Safe 2.55'; Publisher = 'Dominik Reichl' }) | Should BeNullOrEmpty
@@ -200,6 +248,24 @@ Describe 'Find-EvergreenName' {
     It 'matches with the publisher name prefixed' {
         (Find-EvergreenName -Row (New-Row @{ AppName = 'VLC media player'; Publisher = 'VideoLAN' }) -Catalog $catalog).Name |
             Should BeExactly 'VideoLanVlcPlayer'
+    }
+    It 'does not count a publisher that is just the start of the app name (Git is not GitHub CLI)' {
+        $gitCatalog = @(
+            [pscustomobject]@{ Name = 'GitHubCLI'; Application = 'GitHub CLI' }
+            [pscustomobject]@{ Name = 'GitHubDesktop'; Application = 'GitHub Desktop' }
+            [pscustomobject]@{ Name = 'GitForWindows'; Application = 'Git for Windows' }
+            [pscustomobject]@{ Name = 'GitKraken'; Application = 'GitKraken' }
+        )
+        Find-EvergreenName -Row (New-Row @{ AppName = 'Git'; Publisher = 'The Git Development Community' }) -Catalog $gitCatalog | Should BeNullOrEmpty
+        (Find-EvergreenName -Row (New-Row @{ AppName = 'Git for Windows'; Publisher = 'The Git Development Community' }) -Catalog $gitCatalog).Name |
+            Should BeExactly 'GitForWindows'
+    }
+    It 'still matches an exact name when the publisher starts the name (Mozilla Firefox)' {
+        $mozillaCatalog = @(
+            [pscustomobject]@{ Name = 'MozillaThunderbird'; Application = 'Mozilla Thunderbird' }
+            [pscustomobject]@{ Name = 'MozillaFirefox'; Application = 'Mozilla Firefox' }
+        )
+        (Find-EvergreenName -Row (New-Row @{ AppName = 'Mozilla Firefox'; Publisher = 'Mozilla' }) -Catalog $mozillaCatalog).Name | Should BeExactly 'MozillaFirefox'
     }
     It 'rejects entries with numbers the AppName lacks' {
         Find-EvergreenName -Row (New-Row @{ AppName = '1Password'; Publisher = 'AgileBits' }) -Catalog $catalog | Should BeNullOrEmpty
