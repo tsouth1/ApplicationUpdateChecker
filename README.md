@@ -47,6 +47,62 @@ Both scripts are thin wrappers over the modules in `AppUpdatePipeline\Modules`. 
 
 The window runs in Windows PowerShell 5.1. Started from PowerShell 7, it restarts itself in `powershell.exe -STA`. It uses the MahApps.Metro, ControlzEx and Xaml.Behaviors DLLs in `AppUpdatePipeline\Lib`.
 
+#### Screenshots
+
+These come from a demo catalog of seven real apps, run through Check, CVE check, Download, Scan, Analyze and Package with live data, on 2026-12-04. Nothing was published to ConfigMgr, so the Published, Lab, Test and Promoted columns are empty. The drivers and BIOS hubs are command-line only, so their settings appear on the Settings tab.
+
+**The catalog.** Each app shows its deployed and latest version, CVEs, whether one is known to be exploited (KEV), and how far it has gone through the pipeline. Problems are coloured: an unsigned 7-Zip MSI is held for *Review*.
+
+![Applications tab with seven apps, their versions, CVE counts, scan verdicts and approvals](docs/screenshots/applications.png)
+
+**CVEs for an app.** The details pane shows the CPE, the CVEs in the deployed version, how many the update fixes, and the CVEs on CISA's Known Exploited Vulnerabilities list.
+
+![Details of 7-Zip: 15 CVEs in 23.01, all fixed by 26.06, one known exploited](docs/screenshots/app-details.png)
+
+**Analysis and package.** The details pane also shows the installer type, the silent switches and their source, detection, who approved them, and the package built. The recipe below it overrides anything the analysis got wrong.
+
+![Details of Firefox: NSIS installer inside a self-extractor, approved switches, PSADT package, recipe fields](docs/screenshots/app-package.png)
+
+**Further along the pipeline.** Scroll right for the package format, then publishing, lab test, collection test, promotion and days pending.
+
+![Grid scrolled right to the Packaged, Format, Published, Lab, Test, Promoted, Days and Overdue columns](docs/screenshots/pipeline-columns.png)
+
+**Approving switches.** EXE installers wait until someone confirms the install and uninstall switches and the detection. The approval is recorded with the user's name.
+
+![Approve switches dialog for Git 2.56.1 showing InnoSetup arguments, uninstall and detection](docs/screenshots/approve-switches.png)
+
+**Overriding a scan.** A Review or Blocked installer goes on only after someone records why it is acceptable. The override applies to that file's SHA256 only.
+
+![Override scan dialog for 7-Zip, whose installer is not signed, asking for a reason](docs/screenshots/override-scan.png)
+
+**Running a stage.** Stages run in the background with live output, and can be cancelled. The buttons wait until the run ends.
+
+![Check running for 7 seconds, buttons disabled, log streaming per-app progress](docs/screenshots/running-stage.png)
+
+![Check done: summary line and the status, updates-required and HTML report paths](docs/screenshots/stage-finished.png)
+
+**Shared mode: the catalog is in use.** When another person's run holds the catalog, the window names that person, their computer and their stages, and refuses to start a second write.
+
+![Status bar showing the catalog in use by another user on another computer, and the refused Download](docs/screenshots/catalog-in-use.png)
+
+**Shared mode: Viewer role.** Someone in neither the Admin nor the Operator group sees everything but can only export.
+
+![The window for a Viewer: every stage button disabled except Export CSV](docs/screenshots/viewer-role.png)
+
+**Settings.** Each user's own keys are encrypted with DPAPI and never stored on the share. Below them is every setting, grouped, with help text.
+
+![Settings tab with the personal keys box and the General settings](docs/screenshots/settings.png)
+
+![Settings tab scrolled to the Drivers hub settings](docs/screenshots/settings-hubs.png)
+
+**Audit log.** Every change is listed with time, user, action, app and detail. The entries include approvals and the Git scan override, with its reason.
+
+![Audit log with check, package, switch confirmation and scan override entries](docs/screenshots/audit-log.png)
+
+**Dark theme.** Remembered per user.
+
+![Applications tab in the dark theme](docs/screenshots/applications-dark.png)
+
 ### Catalog CLI
 
 `AppUpdatePipeline\Invoke-AppUpdatePipeline.ps1` keeps every app in `catalog.json`: its lookup ids, the deployed version, and the latest, downloaded and packaged versions. Automatic WinGet, Evergreen and Chocolatey matches are stored, so there is no MappedImport CSV to re-import.

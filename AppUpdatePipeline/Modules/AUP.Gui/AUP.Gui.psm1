@@ -235,6 +235,8 @@ $script:SettingFields = @(
     @{ Key = 'Scope'; Group = 'General'; Kind = 'Choice'; Choices = @('machine', 'user'); Help = 'Installer scope preferred from winget manifests.' }
     @{ Key = 'SkipHashCheck'; Group = 'General'; Kind = 'Bool'; Help = 'Keep downloads whose SHA256 does not match the manifest (not recommended).' }
     @{ Key = 'ReviewEveryDays'; Group = 'General'; Kind = 'Number'; Help = 'An update pending this many days is overdue.' }
+    @{ Key = 'RetryCount'; Group = 'General'; Kind = 'Number'; Help = 'Retries after a timeout, a dropped connection, HTTP 429 or a 5xx error (0 turns retries off). Interrupted downloads continue where they stopped.' }
+    @{ Key = 'RetryDelaySeconds'; Group = 'General'; Kind = 'Number'; Help = 'First wait before a retry; each further wait doubles. A server''s Retry-After is honoured.' }
     @{ Key = 'DownloadRoot'; Group = 'Folders'; Kind = 'Text'; Help = 'Where installers are downloaded.' }
     @{ Key = 'PackageRoot'; Group = 'Folders'; Kind = 'Text'; Help = 'Where packages are built. Keep it short: PSADT nests files 96 characters deep.' }
     @{ Key = 'ReportRoot'; Group = 'Folders'; Kind = 'Text'; Help = 'Where reports and logs are written.' }
@@ -269,8 +271,6 @@ $script:SettingFields = @(
     @{ Key = 'ReminderIncludeKev'; Group = 'Reminders (optional)'; Kind = 'Bool'; Help = 'List apps with a known exploited CVE in the deployed version at once, not only when overdue.' }
     @{ Key = 'CveCacheHours'; Group = 'CVE'; Kind = 'Number'; Help = 'How long NVD, EPSS and KEV answers are reused before asking again. Your NVD_API_KEY (Your keys, above) makes lookups about ten times faster.' }
     @{ Key = 'LockStaleMinutes'; Group = 'Shared mode'; Kind = 'Number'; Help = 'A catalog lock without a heartbeat for this long belongs to a run that died, and is taken over.' }
-    @{ Key = 'RetryCount'; Group = 'General'; Kind = 'Number'; Help = 'Retries after a timeout, a dropped connection, HTTP 429 or a 5xx error (0 turns retries off). Interrupted downloads continue where they stopped.' }
-    @{ Key = 'RetryDelaySeconds'; Group = 'General'; Kind = 'Number'; Help = 'First wait before a retry; each further wait doubles. A server''s Retry-After is honoured.' }
     @{ Key = 'DriverOs'; Group = 'Drivers hub'; Kind = 'Choice'; Choices = @('Windows11', 'Windows10'); Help = 'Windows version whose driver packs the drivers hub tracks.' }
     @{ Key = 'DriverOsRelease'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'Release, e.g. 24H2. Blank: the newest release a vendor has a pack for.' }
     @{ Key = 'DriverSourceShare'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'UNC folder for extracted driver packs, e.g. \\server\Sources\DriverSources.' }

@@ -186,7 +186,7 @@
                             <PasswordBox x:Name="KeyGitHub" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="GitHub token (raises the API limit)" />
                             <TextBlock x:Name="KeyGitHubState" Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center" Opacity="0.7" />
                             <TextBlock Text="NVD_API_KEY" Grid.Row="1" VerticalAlignment="Center" />
-                            <PasswordBox x:Name="KeyNvd" Grid.Row="1" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="NVD API key (CVE lookups, later phase)" />
+                            <PasswordBox x:Name="KeyNvd" Grid.Row="1" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="NVD API key (about ten times faster CVE lookups)" />
                             <TextBlock x:Name="KeyNvdState" Grid.Row="1" Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center" Opacity="0.7" />
                             <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Margin="0,6,0,0">
                                 <Button x:Name="BtnSaveKeys" Content="Save keys" Style="{StaticResource AccentButton}" ToolTip="Saves the keys you typed; empty boxes leave stored keys as they are" />
