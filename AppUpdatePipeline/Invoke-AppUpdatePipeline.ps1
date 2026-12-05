@@ -23,6 +23,11 @@
       Scan      Checks the Authenticode signature of each downloaded installer. A changed signer
                 or an invalid signature blocks packaging; an unsigned installer is flagged for
                 review. The first valid signer seen becomes the app's trusted signer.
+      Ignore    Puts the apps named with -AppName on the ignore list (ignore.json in the data
+                folder), with an optional -Reason. Ignored apps stay in the catalog but are
+                hidden, skipped by every stage and not added again by imports. The list matches
+                the name without its version, so later versions of the app stay ignored.
+      Unignore  Takes the apps named with -AppName off the ignore list.
       Override  Accepts a blocked or flagged installer after an operator has checked it.
                 Needs -AppName (one app) and -Reason. Applies to that exact file only.
       Analyze   Works out the installer type, silent switches, uninstall method and detection.
@@ -37,6 +42,9 @@
                 copies the package over WinRM or SSH, installs, detects, uninstalls, detects.
                 Leaves the VM as it was. Apps already lab-tested at the packaged version are
                 skipped unless named with -AppName.
+      Connectivity  Tests every host the tool uses (version sources, CVE data, driver and BIOS
+                catalogs, and the download hosts of the apps in the catalog) as the account
+                running it, and writes Connectivity_<timestamp>.csv. Changes nothing.
       TestSite  Checks the ConfigMgr settings: site, content share (reachable, writable, readable
                 by the site server), DP group, test and promote collections. Changes nothing.
       Publish   Copies each new package to ContentShare (folder from ContentFolderPattern,
@@ -80,6 +88,11 @@
 .PARAMETER Stage
     One or more of Import, Check, Download, Scan, Override, Analyze, Approve, Package, Export,
     Status.
+
+.PARAMETER AppFilter
+    Limits every stage to apps whose Id or name matches (wildcards allowed), like a filter:
+    unlike -AppName, apps that are up to date or already done are still skipped. The window
+    passes the apps visible in its filtered grid this way.
 
 .PARAMETER AppName
     Limits the stages to apps whose Id or name matches (wildcards allowed). With Download and
@@ -151,7 +164,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Import', 'Check', 'Cve', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'LabTest', 'TestSite', 'Publish', 'Supersede', 'Test', 'Promote', 'Remind', 'Export', 'Status')]
+    [ValidateSet('Connectivity', 'Import', 'Ignore', 'Unignore', 'Check', 'Cve', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'LabTest', 'TestSite', 'Publish', 'Supersede', 'Test', 'Promote', 'Remind', 'Export', 'Status')]
     [string[]]$Stage,
 
     [string]$DataPath,
@@ -164,9 +177,11 @@ param(
 
     # Check, Download, Status
     [string[]]$AppName,
+    # Limits the run to these apps without naming them (up-to-date apps are still skipped)
+    [string[]]$AppFilter,
     [ValidateSet('FirstMatch', 'Highest')]
     [string]$SearchMode,
-    [ValidateSet('Evergreen', 'Nevergreen', 'WinGet', 'MSStore', 'WinGetRepo', 'Chocolatey', 'GitHub', 'Scoop')]
+    [ValidateSet('Evergreen', 'Nevergreen', 'WinGet', 'MSStore', 'WinGetRepo', 'Chocolatey', 'GitHub', 'Scoop', 'Web')]
     [string[]]$Sources,
     [switch]$NoIdLookup,
     [ValidateSet('x64', 'x86', 'arm64')]
@@ -176,7 +191,7 @@ param(
     [switch]$Force,
     [switch]$SkipHashCheck,
 
-    # Override
+    # Override, Ignore
     [string]$Reason,
 
     # LabTest, Test
@@ -223,7 +238,7 @@ $loadedSecrets = @(Import-AUPSecrets)
 if ($loadedSecrets) { Write-AUPLog "Loaded your stored key(s): $($loadedSecrets -join ', ')" }
 
 # Stages that change the catalog hold the data folder's lock for the whole run
-$writesCatalog = @($Stage | Where-Object { $_ -notin 'Status', 'Export', 'TestSite' }).Count -gt 0
+$writesCatalog = @($Stage | Where-Object { $_ -notin 'Status', 'Export', 'TestSite', 'Connectivity' }).Count -gt 0
 if ($writesCatalog) {
     $lock = Enter-AUPLock -DataPath $settings.DataPath -Purpose ($Stage -join ', ') -WaitSeconds $LockWaitSeconds `
         -StaleMinutes $settings.LockStaleMinutes -Break:$BreakLock
@@ -237,6 +252,11 @@ if ($writesCatalog) {
 try {
 $catalog = Get-AUPCatalog -DataPath $settings.DataPath
 Write-AUPLog "Data folder: $($settings.DataPath) ($($catalog.Apps.Count) app(s) in the catalog)"
+if ($AppFilter) {
+    $inScope = Set-AUPCatalogScope -Catalog $catalog -AppFilter $AppFilter
+    Write-AUPLog "Limited to $inScope app(s) by -AppFilter"
+    if (-not $inScope) { throw '-AppFilter matches no app in the catalog.' }
+}
 
 # Parameters override settings.json
 $effective = @{
@@ -258,6 +278,9 @@ function Get-SingleApp {
 }
 
 # Check that the single-app stages have what they need before any stage runs
+foreach ($name in 'Ignore', 'Unignore') {
+    if ($name -in $Stage -and -not $AppName) { throw "$name needs -AppName for the apps to act on." }
+}
 if ('Override' -in $Stage) {
     if (-not $Reason) { throw 'Override needs -Reason.' }
     [void](Get-SingleApp 'Override')
@@ -266,7 +289,7 @@ if ('Approve' -in $Stage) { [void](Get-SingleApp 'Approve') }
 if ('Supersede' -in $Stage) { [void](Get-SingleApp 'Supersede') }
 if ('Promote' -in $Stage -and -not $AppName) { throw 'Promote needs -AppName for the apps to promote.' }
 
-$order = 'Import', 'Check', 'Cve', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'LabTest', 'TestSite', 'Publish', 'Supersede', 'Test', 'Promote', 'Remind', 'Export', 'Status'
+$order = 'Connectivity', 'Import', 'Ignore', 'Unignore', 'Check', 'Cve', 'Download', 'Scan', 'Override', 'Analyze', 'Approve', 'Package', 'LabTest', 'TestSite', 'Publish', 'Supersede', 'Test', 'Promote', 'Remind', 'Export', 'Status'
 foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
     Write-AUPLog "=== $current ==="
     switch ($current) {
@@ -295,7 +318,7 @@ foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
                 }
             }
             Save-AUPCatalog $catalog
-            Write-AUPLog "Import done. $($summary.Added) added, $($summary.Updated) updated, $($summary.Unchanged) unchanged. $($catalog.Apps.Count) app(s) in the catalog."
+            Write-AUPLog "Import done. $($summary.Added) added, $($summary.Updated) updated, $($summary.Unchanged) unchanged, $($summary.Ignored) not added (excluded)$(if ($summary.ExcludeChanges) { "; Exclude column changed $($summary.ExcludeChanges) exclusion(s)" }). $($catalog.Apps.Count) app(s) in the catalog."
         }
         'Check' {
             $check = Invoke-AUPCatalogCheck -Catalog $catalog -AppName $AppName -DefaultArchitecture $effective.Architecture `
@@ -317,6 +340,12 @@ foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
         }
         'Scan' {
             [void](Invoke-AUPCatalogScan -Catalog $catalog -AppName $AppName)
+        }
+        { $_ -in 'Ignore', 'Unignore' } {
+            $apps = @(Get-AUPCatalogApp -Catalog $catalog -Name $AppName)
+            if (-not $apps) { throw "${current}: no app matches -AppName $($AppName -join ', ')." }
+            $count = Set-AUPAppIgnored -Catalog $catalog -Id @($apps | ForEach-Object { $_.Id }) -Ignored ($current -eq 'Ignore') -Reason $Reason
+            Write-AUPLog "${current}: $count of $($apps.Count) app(s) changed ($(($apps | ForEach-Object { $_.AppName }) -join ', '))"
         }
         'Override' {
             $app = Get-SingleApp 'Override'
@@ -342,6 +371,18 @@ foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
         'LabTest' {
             $rows = @(Invoke-AUPCatalogLabTest -Catalog $catalog -Settings $settings -AppName $AppName -Vm $LabVm)
             if ($rows) { $rows | Format-Table Id, Version, Vm, Transport, Status, Reason -AutoSize | Out-String -Width 250 }
+        }
+        'Connectivity' {
+            $connectivity = Test-AUPConnectivity -Catalog $catalog
+            Write-AUPLog "Account: $($connectivity.Account); winget program: $($connectivity.WinGet); Windows SQLite (winget index): $(if ($connectivity.Sqlite) { 'present' } else { 'MISSING' })"
+            $connectivity.Rows | Format-Table Result, Area, Name, Status, Detail, Issuer, Proxy, Seconds -AutoSize | Out-String -Width 300
+            New-Item -ItemType Directory -Force -Path $settings.ReportRoot | Out-Null
+            $report = Join-Path $settings.ReportRoot "Connectivity_$(Get-AUPTimestamp).csv"
+            $connectivity.Rows | Export-Csv -Path $report -NoTypeInformation
+            $failed = @($connectivity.Rows | Where-Object { $_.Result -ne 'OK' })
+            if ($connectivity.Inspection) { Write-AUPLog "Most hosts present certificates issued by '$($connectivity.Inspection)': the connection is probably TLS-inspected by a proxy. The Microsoft Store source pins its certificate and fails under inspection." 'WARN' }
+            if ($failed) { Write-AUPLog "$($failed.Count) of $($connectivity.Rows.Count) host(s) failed for this account: $(($failed | ForEach-Object { $_.Host }) -join ', '). Report: $report" 'WARN' }
+            else { Write-AUPLog "All $($connectivity.Rows.Count) hosts are reachable for this account. Report: $report" }
         }
         'TestSite' {
             $checks = @(Test-AUPCMEnvironment -Settings $settings)
@@ -378,7 +419,10 @@ foreach ($current in ($order | Where-Object { $_ -in $Stage })) {
             Write-AUPLog "Catalog exported to $path"
         }
         'Status' {
-            Get-AUPCatalogStatus -Catalog $catalog -AppName $AppName -ReviewEveryDays $settings.ReviewEveryDays |
+            $statusRows = @(Get-AUPCatalogStatus -Catalog $catalog -AppName $AppName -ReviewEveryDays $settings.ReviewEveryDays)
+            $hidden = @($statusRows | Where-Object { $_.Ignored }).Count
+            if ($hidden) { Write-AUPLog "$hidden ignored app(s) not shown (ignore.json; -Stage Unignore to bring one back)" }
+            $statusRows | Where-Object { -not $_.Ignored } |
                 Format-Table Id, Deployed, Latest, Status, CVEs, MaxCvss, KEV, Scan, Installer, Approval, Packaged, Published, Lab, Test, Promoted, DaysPending, Overdue -AutoSize |
                 Out-String -Width 250
         }

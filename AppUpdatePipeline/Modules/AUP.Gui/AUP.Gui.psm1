@@ -14,6 +14,7 @@
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Core\AUP.Core.psd1')
 # AUP.Shared before AUP.Catalog, so both use the same lock state
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Shared\AUP.Shared.psd1')
+Import-Module (Join-Path $PSScriptRoot '..\AUP.Sources\AUP.Sources.psd1')   # Web source mode in the details pane
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Package\AUP.Package.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Test\AUP.Test.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Catalog\AUP.Catalog.psd1')
@@ -22,10 +23,27 @@ $script:State = $null
 $script:CliPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\Invoke-AppUpdatePipeline.ps1'))
 $script:MaxLogLines = 5000
 
+# One value in a column filter's list; tells the list when (Select all) changes its tick
+if (-not ('AUPFilterItem' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System.ComponentModel;
+public class AUPFilterItem : INotifyPropertyChanged {
+    bool isChecked;
+    public string Value { get; set; }
+    public string Display { get; set; }
+    public bool IsChecked {
+        get { return isChecked; }
+        set { if (isChecked == value) return; isChecked = value; if (PropertyChanged != null) PropertyChanged(this, new PropertyChangedEventArgs("IsChecked")); }
+    }
+    public event PropertyChangedEventHandler PropertyChanged;
+}
+'@
+}
+
 #region Actions
 
-# What each button runs. Selection: None (ignores the selection), Optional (the selection is
-# used when "selected apps only" is ticked), Any (needs at least one app), One (exactly one).
+# What each button runs. Selection: None (ignores the selection), Optional (all apps, the
+# selected apps or the visible ones, as "Run on" says), Any (needs at least one app), One (exactly one).
 $script:Actions = [ordered]@{
     ImportCsv  = @{ Stages = @('Import');   Selection = 'None';     Label = 'Import CSV' }
     ImportSccm = @{ Stages = @('Import');   Selection = 'None';     Label = 'Import from ConfigMgr'; Extra = @{ FromSccm = $true } }
@@ -44,6 +62,7 @@ $script:Actions = [ordered]@{
     Test       = @{ Stages = @('Test');     Selection = 'Optional'; Label = 'Test';
                     Confirm = 'Deploy the published applications as Required to {TestCollection}, then uninstall them again?' }
     TestSite   = @{ Stages = @('TestSite'); Selection = 'None';     Label = 'Test ConfigMgr connection' }
+    Connectivity = @{ Stages = @('Connectivity'); Selection = 'None'; Label = 'Test internet access' }
     Remind     = @{ Stages = @('Remind');   Selection = 'Optional'; Label = 'Send reminders';
                     Confirm = 'Mail the reminder digest of due apps to {ReminderTo} through {SmtpServer}?' }
     Approve    = @{ Stages = @('Approve');  Selection = 'One';      Label = 'Approve switches' }
@@ -76,6 +95,10 @@ function ConvertTo-AUPGuiParameters {
         [Parameter(Mandatory)][string]$Action,
         [string[]]$SelectedIds = @(),
         [switch]$SelectedOnly,
+        # Run on: All apps, Selected apps, or the Visible ones (-VisibleIds, when -Filtered)
+        [ValidateSet('All', 'Selected', 'Visible')][string]$Scope = 'All',
+        [string[]]$VisibleIds = @(),
+        [switch]$Filtered,
         [switch]$Force,
         [hashtable]$Extra = @{},
         [string]$DataPath
@@ -96,9 +119,17 @@ function ConvertTo-AUPGuiParameters {
             $parameters['AppName'] = [string[]]$selected
         }
         'Optional' {
-            if ($SelectedOnly) {
-                if ($selected.Count -lt 1) { throw "'Run stages on selected apps only' is ticked, but no app is selected." }
+            if ($SelectedOnly) { $Scope = 'Selected' }
+            if ($Scope -eq 'Selected') {
+                if ($selected.Count -lt 1) { throw "'Run on: Selected apps' is chosen, but no app is selected." }
                 $parameters['AppName'] = [string[]]$selected
+            }
+            elseif ($Scope -eq 'Visible' -and $Filtered) {
+                # -AppFilter, not -AppName: it only narrows the run, so up-to-date apps among
+                # the visible ones are still skipped instead of being downloaded or packaged again
+                $visible = @($VisibleIds | Where-Object { $_ })
+                if ($visible.Count -lt 1) { throw "'Run on: Visible apps' is chosen, but the filters show no apps." }
+                $parameters['AppFilter'] = [string[]]$visible
             }
         }
     }
@@ -282,11 +313,14 @@ $script:SettingFields = @(
     @{ Key = 'BiosPasswordCollection'; Group = 'BIOS hub'; Kind = 'Text'; Help = 'Device collection that gets the masked variables AUPBiosPassword / AUPBiosNewPassword from your BIOS_PASSWORD / BIOS_NEW_PASSWORD keys.' }
 )
 
+# Web source fields edited in the recipe box (catalog Lookup fields), shown as Recipe<Field>
+$script:WebRecipeFields = @('WebUrl', 'WebVersion', 'WebVersionPattern', 'WebLinkPattern', 'WebUrlTemplate')
+
 # The role each GUI action needs (the stage names map through Get-AUPStageRole)
 $script:ActionStages = @{
     ImportCsv = 'Import'; ImportSccm = 'Import'; Export = 'Export'; Check = 'Check'; Cve = 'Cve'; Download = 'Download'; Scan = 'Scan'
     Analyze = 'Analyze'; Package = 'Package'; Pipeline = 'Package'; LabTest = 'LabTest'; Publish = 'Publish'; Test = 'Test'
-    TestSite = 'TestSite'; Approve = 'Approve'; Override = 'Override'; Supersede = 'Supersede'; Promote = 'Promote'
+    TestSite = 'TestSite'; Connectivity = 'Connectivity'; Approve = 'Approve'; Override = 'Override'; Supersede = 'Supersede'; Promote = 'Promote'
     Remind = 'Remind'
 }
 
@@ -389,6 +423,7 @@ function Get-AUPAppDetailText {
     & $section 'Version'
     & $add 'Status' $App.State.Status
     & $add 'Latest' $(if ($App.State.LatestVersion) { "$($App.State.LatestVersion) from $($App.State.LatestSource)" })
+    if ($App.State.LatestSource -eq 'Web') { & $add 'Web source' "$(Get-AUPWebMode $App.Lookup) mode, found with this app's own Web settings (no published hash: the installer must be signed)" }
     & $add 'First seen' $App.State.LatestFirstSeen
     & $add 'Last checked' $App.State.LastChecked
     $lookup = @($App.Lookup.PSObject.Properties | Where-Object { $_.Value } | ForEach-Object { "$($_.Name)=$($_.Value)" })
@@ -571,22 +606,237 @@ function Update-AUPGuiCatalog {
     $entries = @(Get-AUPAuditLog -DataPath $state.DataPath -Last 1000)
     [array]::Reverse($entries)
     $state.Controls.AuditGrid.ItemsSource = $entries
-    $state.Window.Title = "AppUpdatePipeline - $($state.Catalog.Apps.Count) app(s) - $($state.DataPath)"
+    Update-AUPGuiTitle
 }
 
+function Update-AUPGuiTitle {
+    $state = $script:State
+    $ignoredCount = @($state.Rows | Where-Object { $_.Ignored }).Count
+    $shown = if (Test-AUPGuiFiltered) { ", $(@($state.VisibleRows).Count) shown by the filters" } else { '' }
+    $state.Window.Title = "AppUpdatePipeline - $($state.Catalog.Apps.Count) app(s)$(if ($ignoredCount) { ", $ignoredCount excluded" })$shown - $($state.DataPath)"
+}
+
+#region Column filters (Excel-style)
+
+# Columns with numbers get "at least / at most" boxes besides the value list
+$script:NumericColumns = @('CVEs', 'MaxCvss', 'Fixed', 'DaysPending')
+
+function ConvertTo-AUPGuiCellText {
+    # The text a filter compares for one cell: '' for blanks, True/False for booleans
+    param($Value)
+    if ($null -eq $Value) { return '' }
+    if ($Value -is [bool]) { if ($Value) { return 'True' } else { return 'False' } }
+    return [string]$Value
+}
+
+function Test-AUPGuiRowFilter {
+    # $true when -Row passes every column filter except the one on -Except (for building that
+    # column's value list, as Excel does). A filter has Values (allowed texts, or $null for all)
+    # and Min / Max (numbers, or $null).
+    param([Parameter(Mandatory)]$Row, [Parameter(Mandatory)][hashtable]$Filters, [string]$Except)
+    foreach ($property in $Filters.Keys) {
+        if ($property -eq $Except) { continue }
+        $filter = $Filters[$property]
+        $text = ConvertTo-AUPGuiCellText $Row.$property
+        if ($null -ne $filter.Values -and -not $filter.Values.Contains($text)) { return $false }
+        if ($null -ne $filter.Min -or $null -ne $filter.Max) {
+            $number = 0.0
+            if (-not [double]::TryParse($text, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$number)) { return $false }
+            if ($null -ne $filter.Min -and $number -lt $filter.Min) { return $false }
+            if ($null -ne $filter.Max -and $number -gt $filter.Max) { return $false }
+        }
+    }
+    return $true
+}
+
+function Select-AUPGuiRows {
+    # The rows the grid shows: Show ignored, the filter box, then the column filters
+    param([string]$Except)
+    $state = $script:State
+    $rows = $state.Rows
+    # Ignored apps are hidden unless "Show ignored" is ticked
+    if (-not $state.Controls.ChkShowIgnored.IsChecked) { $rows = @($rows | Where-Object { -not $_.Ignored }) }
+    $filter = $state.Controls.FilterBox.Text
+    if ($filter) {
+        $rows = @($rows | Where-Object { $_.Id -like "*$filter*" -or $_.AppName -like "*$filter*" -or $_.Status -like "*$filter*" -or $_.Publisher -like "*$filter*" })
+    }
+    if ($state.ColumnFilters.Count) {
+        $filters = $state.ColumnFilters
+        $rows = @($rows | Where-Object { Test-AUPGuiRowFilter -Row $_ -Filters $filters -Except $Except })
+    }
+    $rows
+}
+
+function Test-AUPGuiFiltered {
+    # $true when the filter box or a column filter limits the grid
+    $state = $script:State
+    return [bool]($state.ColumnFilters.Count -or $state.Controls.FilterBox.Text)
+}
+
+function Initialize-AUPGuiColumnFilters {
+    # Gives every grid column a filter button in its header
+    $state = $script:State
+    $state.FilterButtons = @{}
+    foreach ($column in $state.Controls.AppGrid.Columns) {
+        $property = if ($column -is [Windows.Controls.DataGridBoundColumn]) { $column.Binding.Path.Path } else { $column.SortMemberPath }
+        # The Exclude column needs no filter: excluded apps are hidden anyway ("Show excluded")
+        if (-not $property -or $property -eq 'Ignored') { continue }
+        $title = [string]$column.Header
+        $panel = New-Object Windows.Controls.StackPanel
+        $panel.Orientation = 'Horizontal'
+        $label = New-Object Windows.Controls.TextBlock
+        $label.Text = $title.ToUpper()
+        $label.VerticalAlignment = 'Center'
+        $button = [Windows.Markup.XamlReader]::Parse('<Button xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Margin="4,0,0,0" Cursor="Hand" Focusable="False" ToolTip="Filter this column"><Button.Template><ControlTemplate TargetType="Button"><Border Background="Transparent" Padding="3,1"><ContentPresenter /></Border></ControlTemplate></Button.Template></Button>')
+        $glyph = New-Object Windows.Controls.TextBlock
+        $glyph.FontFamily = 'Segoe MDL2 Assets'
+        $glyph.Text = [string][char]0xE71C   # the filter (funnel) icon
+        $glyph.FontSize = 11
+        $glyph.Opacity = 0.45
+        $button.Content = $glyph
+        $button.Tag = @{ Property = $property; Title = $title }
+        $button.Add_Click({ param($sender, $eventArgs) $eventArgs.Handled = $true; Invoke-AUPGuiSafely { Show-AUPGuiColumnFilter -Button $sender } })
+        [void]$panel.Children.Add($label)
+        [void]$panel.Children.Add($button)
+        $column.Header = $panel
+        $state.FilterButtons[$property] = $glyph
+    }
+}
+
+function Update-AUPGuiFilterGlyphs {
+    # A filtered column shows its filter icon solid and in the accent colour
+    $state = $script:State
+    foreach ($property in $state.FilterButtons.Keys) {
+        $glyph = $state.FilterButtons[$property]
+        if ($state.ColumnFilters.ContainsKey($property)) {
+            $glyph.Opacity = 1
+            $glyph.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MahApps.Brushes.Accent')
+        }
+        else {
+            $glyph.Opacity = 0.45
+            $glyph.ClearValue([Windows.Controls.TextBlock]::ForegroundProperty)
+        }
+    }
+}
+
+function Show-AUPGuiColumnFilter {
+    # Opens the filter popup under a column header: the column's values (of the rows the other
+    # filters leave) with checkboxes, a search box, and at least / at most for numbers
+    param([Parameter(Mandatory)]$Button)
+    $state = $script:State
+    $c = $state.Controls
+    $property = $Button.Tag.Property
+    $current = $state.ColumnFilters[$property]
+
+    $counts = @{}
+    foreach ($row in @(Select-AUPGuiRows -Except $property)) {
+        $text = ConvertTo-AUPGuiCellText $row.$property
+        $counts[$text] = 1 + [int]$counts[$text]
+    }
+    # Values the current filter allows but no row has any more stay listed, so OK keeps them
+    if ($current -and $current.Values) { foreach ($value in $current.Values) { if (-not $counts.ContainsKey($value)) { $counts[$value] = 0 } } }
+    $numeric = $property -in $script:NumericColumns
+    $sorted = if ($numeric) {
+        $counts.Keys | Sort-Object { $n = 0.0; if ([double]::TryParse($_, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$n)) { $n } else { [double]::MinValue } }
+    } else { $counts.Keys | Sort-Object }
+    $items = New-Object 'System.Collections.ObjectModel.ObservableCollection[object]'
+    foreach ($value in $sorted) {
+        $item = New-Object AUPFilterItem
+        $item.Value = $value
+        $item.Display = "$(if ($value -eq '') { '(Blanks)' } else { $value })  ($($counts[$value]))"
+        $item.IsChecked = (-not $current -or $null -eq $current.Values -or $current.Values.Contains($value))
+        $items.Add($item)
+    }
+
+    $state.FilterEdit = @{ Property = $property; Items = $items }
+    $c.FilterTitle.Text = "Filter: $($Button.Tag.Title)"
+    $c.FilterRange.Visibility = if ($numeric) { 'Visible' } else { 'Collapsed' }
+    $c.FilterMin.Text = if ($current -and $null -ne $current.Min) { [string]$current.Min } else { '' }
+    $c.FilterMax.Text = if ($current -and $null -ne $current.Max) { [string]$current.Max } else { '' }
+    $c.FilterSearch.Text = ''
+    $c.FilterList.ItemsSource = $items
+    [Windows.Data.CollectionViewSource]::GetDefaultView($items).Filter = $null
+    $c.FilterAll.IsChecked = -not @($items | Where-Object { -not $_.IsChecked }).Count
+    $c.FilterPopup.PlacementTarget = $Button
+    $c.FilterPopup.IsOpen = $true
+    [void]$c.FilterSearch.Focus()
+}
+
+function Set-AUPGuiFilterSearch {
+    # Narrows the popup's value list to values containing the search text
+    $state = $script:State
+    if (-not $state.FilterEdit) { return }
+    $text = $state.Controls.FilterSearch.Text
+    $view = [Windows.Data.CollectionViewSource]::GetDefaultView($state.FilterEdit.Items)
+    $view.Filter = if ($text) { [Predicate[object]]{ param($item) $item.Display -like "*$text*" }.GetNewClosure() } else { $null }
+}
+
+function Get-AUPGuiFilterListed {
+    # The value items the search leaves in the popup
+    $state = $script:State
+    $text = $state.Controls.FilterSearch.Text
+    @($state.FilterEdit.Items | Where-Object { -not $text -or $_.Display -like "*$text*" })
+}
+
+function Set-AUPGuiFilterAll {
+    # (Select all) ticks or clears the listed values
+    param([bool]$Checked)
+    foreach ($item in Get-AUPGuiFilterListed) { $item.IsChecked = $Checked }
+}
+
+function Read-AUPGuiFilterNumber {
+    param([string]$Text, [string]$Label)
+    if (-not $Text.Trim()) { return $null }
+    $number = 0.0
+    if (-not [double]::TryParse($Text.Trim(), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$number)) { throw "$Label must be a number (for example 7 or 7.5)." }
+    return $number
+}
+
+function Save-AUPGuiColumnFilter {
+    # OK in the popup: keeps the ticked values (only those the search lists, as in Excel) and
+    # the number range; a column with everything ticked and no range has no filter
+    $state = $script:State
+    $c = $state.Controls
+    $edit = $state.FilterEdit
+    $min = Read-AUPGuiFilterNumber $c.FilterMin.Text 'At least'
+    $max = Read-AUPGuiFilterNumber $c.FilterMax.Text 'At most'
+    $listed = Get-AUPGuiFilterListed
+    $allowed = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($item in $listed) { if ($item.IsChecked) { [void]$allowed.Add($item.Value) } }
+    $everything = $allowed.Count -eq @($edit.Items).Count
+    if ($everything -and $null -eq $min -and $null -eq $max) { [void]$state.ColumnFilters.Remove($edit.Property) }
+    else {
+        $state.ColumnFilters[$edit.Property] = @{ Values = $(if ($everything) { $null } else { $allowed }); Min = $min; Max = $max }
+    }
+    $c.FilterPopup.IsOpen = $false
+    Update-AUPGuiGrid -SelectIds @(Get-AUPGuiSelectedIds)
+}
+
+function Clear-AUPGuiFilters {
+    # Removes one column's filter (-Property), or every filter and the filter box text
+    param([string]$Property)
+    $state = $script:State
+    if ($Property) { [void]$state.ColumnFilters.Remove($Property) }
+    else { $state.ColumnFilters.Clear(); $state.Controls.FilterBox.Text = '' }
+    $state.Controls.FilterPopup.IsOpen = $false
+    Update-AUPGuiGrid -SelectIds @(Get-AUPGuiSelectedIds)
+}
+
+#endregion
+
 function Update-AUPGuiGrid {
-    # Shows the catalog rows that match the filter box, keeping the selection
+    # Shows the catalog rows that pass the filters, keeping the selection
     param([string[]]$SelectIds)
     $state = $script:State
-    $filter = $state.Controls.FilterBox.Text
-    $rows = if ($filter) {
-        @($state.Rows | Where-Object { $_.Id -like "*$filter*" -or $_.AppName -like "*$filter*" -or $_.Status -like "*$filter*" })
-    } else { $state.Rows }
+    $rows = @(Select-AUPGuiRows)
+    $state.VisibleRows = $rows
     $grid = $state.Controls.AppGrid
-    $grid.ItemsSource = @($rows)
+    $grid.ItemsSource = $rows
     if ($SelectIds) {
         foreach ($row in $grid.Items) { if ($SelectIds -contains $row.Id) { [void]$grid.SelectedItems.Add($row) } }
     }
+    Update-AUPGuiFilterGlyphs
+    if ($state.Catalog) { Update-AUPGuiTitle }
     Show-AUPGuiDetail
 }
 
@@ -610,7 +860,37 @@ function Show-AUPGuiDetail {
     $c.RecipeUninstallCommand.Text = [string]$app.Recipe.UninstallCommand
     $c.RecipeCloseProcesses.Text = (@($app.Recipe.CloseProcesses) | Where-Object { $_ }) -join ', '
     $c.RecipeCpe.Text = [string]$app.Vulnerability.Cpe
+    foreach ($field in $script:WebRecipeFields) { $c."Recipe$field".Text = [string]$app.Lookup.$field }
     $c.RecipeBox.IsEnabled = ($ids.Count -eq 1 -and -not $state.Job -and $state.Role -and (Test-AUPRoleAllows -Role $state.Role.Role -Stage 'Recipe'))
+}
+
+function Set-AUPGuiIgnored {
+    # Puts apps on the ignore list or takes them off. Asks for an optional reason when ignoring.
+    param([Parameter(Mandatory)][string[]]$Ids, [Parameter(Mandatory)][bool]$Ignored)
+    $state = $script:State
+    if ($state.Job) { throw 'A run is in progress; change exclusions when it has finished.' }
+    Assert-AUPGuiRole $(if ($Ignored) { 'Ignore' } else { 'Unignore' })
+    $names = @($Ids | ForEach-Object { (Get-AUPGuiApp $_).AppName })
+    $reason = ''
+    if ($Ignored) {
+        $shown = if ($names.Count -gt 10) { (($names | Select-Object -First 10) -join "`n") + "`n... and $($names.Count - 10) more" } else { $names -join "`n" }
+        $reason = Read-AUPGuiInput -Title 'Exclude apps' -Message "Exclude these $($names.Count) app(s)? They stay in the catalog but are hidden, skipped by every stage and not added again by imports; later versions of the same app stay excluded.`n`n$shown`n`nReason (optional, recorded in the audit log):"
+        if ($null -eq $reason) { Update-AUPGuiGrid -SelectIds $Ids; return }
+    }
+    Invoke-AUPGuiLocked -Purpose 'Ignore list edit' -Action {
+        $catalog = Get-AUPCatalog -DataPath $state.DataPath
+        $count = Set-AUPAppIgnored -Catalog $catalog -Id $Ids -Ignored $Ignored -Reason $reason
+        Add-AUPGuiLog "$(if ($Ignored) { 'Excluded' } else { 'Included again' }): $count app(s) ($($names -join ', '))"
+    }
+    Update-AUPGuiCatalog
+}
+
+function Invoke-AUPGuiIgnoreSelected {
+    # The bulk button: ignores the selected apps, or takes them off the list when all are ignored
+    $ids = @(Get-AUPGuiSelectedIds)
+    if (-not $ids) { throw 'Select the apps to exclude first.' }
+    $allIgnored = @($script:State.Controls.AppGrid.SelectedItems | Where-Object { -not $_.Ignored }).Count -eq 0
+    Set-AUPGuiIgnored -Ids $ids -Ignored (-not $allIgnored)
 }
 
 function Assert-AUPGuiRole {
@@ -659,14 +939,23 @@ function Save-AUPGuiRecipeCore {
     if ((@($app.Recipe.CloseProcesses) -join ',') -ne ($processes -join ',')) { $changes['CloseProcesses'] = [string[]]$processes }
     $cpe = $c.RecipeCpe.Text.Trim()
     $cpeChanged = $cpe -ne [string]$app.Vulnerability.Cpe
-    if (-not $changes.Count -and -not $cpeChanged) { Add-AUPGuiLog "$($app.Id): recipe unchanged"; return }
+    $webChanges = @{}
+    foreach ($field in $script:WebRecipeFields) {
+        $text = $c."Recipe$field".Text.Trim()
+        if ($text -ne [string]$app.Lookup.$field) { $webChanges[$field] = $text }
+    }
+    if (-not $changes.Count -and -not $cpeChanged -and -not $webChanges.Count) { Add-AUPGuiLog "$($app.Id): recipe unchanged"; return }
 
+    # Web settings first: they are checked together and refused with the reason when wrong
+    if ($webChanges.Count) { [void](Set-AUPCatalogApp -Catalog $catalog -Id $app.Id @webChanges); foreach ($key in $webChanges.Keys) { $changes[$key] = $webChanges[$key] } }
     if ($cpeChanged) { [void](Set-AUPCatalogApp -Catalog $catalog -Id $app.Id -Cpe $cpe); $changes['Cpe'] = $cpe }
     $recipeChanges = @{} + $changes
     $recipeChanges.Remove('Cpe')
+    foreach ($key in $webChanges.Keys) { $recipeChanges.Remove($key) }
     if ($recipeChanges.Count) { [void](Set-AUPAppRecipe -Catalog $catalog -Id $app.Id @recipeChanges) }
     Save-AUPCatalog $catalog
-    Add-AUPGuiLog "$($app.Id): recipe saved ($(($changes.Keys | Sort-Object) -join ', ')). Run Analyze or Package; changed switches need a new approval."
+    $next = if ($webChanges.Count -and -not $recipeChanges.Count) { 'Run Check to try the Web source.' } else { 'Run Analyze or Package; changed switches need a new approval.' }
+    Add-AUPGuiLog "$($app.Id): recipe saved ($(($changes.Keys | Sort-Object) -join ', ')). $next"
     Update-AUPGuiCatalog
 }
 
@@ -753,10 +1042,11 @@ function Set-AUPGuiBusy {
     $state = $script:State
     $c = $state.Controls
     $role = if ($state.Role) { $state.Role.Role } else { 'Viewer' }
-    foreach ($name in @($c.Keys | Where-Object { $_ -like 'Btn*' -and $_ -notin 'BtnCancel', 'BtnClearLog', 'BtnRefresh', 'BtnReloadSettings', 'BtnDataFolder', 'BtnSaveKeys', 'BtnRemoveKeys' })) {
+    foreach ($name in @($c.Keys | Where-Object { $_ -like 'Btn*' -and $_ -notin 'BtnCancel', 'BtnClearLog', 'BtnRefresh', 'BtnClearFilters', 'BtnReloadSettings', 'BtnDataFolder', 'BtnSaveKeys', 'BtnRemoveKeys' })) {
         $allowed = switch ($name) {
             'BtnSaveSettings' { Test-AUPRoleAllows -Role $role -Stage 'Settings' }
             'BtnSaveRecipe'   { Test-AUPRoleAllows -Role $role -Stage 'Recipe' }
+            'BtnIgnore'       { Test-AUPRoleAllows -Role $role -Stage 'Ignore' }
             default           { if ($c[$name].Tag) { Test-AUPGuiActionAllowed -Name $c[$name].Tag -Role $role } else { $true } }
         }
         $c[$name].IsEnabled = $allowed -and -not $Busy
@@ -835,7 +1125,7 @@ function Invoke-AUPGuiAction {
     $state = $script:State
     if ($state.Job) { throw 'A run is already in progress. Wait for it, or cancel it.' }
     Assert-AUPGuiRole $script:ActionStages[$Name]
-    if ($Name -notin 'Export', 'TestSite') {
+    if ($Name -notin 'Export', 'TestSite', 'Connectivity') {
         $lock = Get-AUPLockInfo -DataPath $state.DataPath -StaleMinutes $state.Settings.LockStaleMinutes
         if ($lock -and -not $lock.Mine -and -not $lock.Stale) { throw "The catalog is in use by $(Format-AUPLockInfo $lock). Try again when that run has finished." }
     }
@@ -891,15 +1181,20 @@ function Invoke-AUPGuiAction {
         }
     }
 
-    $parameters = ConvertTo-AUPGuiParameters -Action $Name -SelectedIds $selected -SelectedOnly:([bool]$state.Controls.ChkSelectedOnly.IsChecked) `
+    $scope = @('All', 'Selected', 'Visible')[[Math]::Max(0, $state.Controls.RunScope.SelectedIndex)]
+    $parameters = ConvertTo-AUPGuiParameters -Action $Name -SelectedIds $selected -Scope $scope `
+        -VisibleIds @($state.VisibleRows | ForEach-Object { $_.Id }) -Filtered:(Test-AUPGuiFiltered) `
         -Force:([bool]$state.Controls.ChkForce.IsChecked) -Extra $extra -DataPath $state.DataPath
     if ($definition.Confirm) {
         $count = if ($parameters.ContainsKey('AppName')) { @($parameters.AppName).Count } else { 0 }
-        $scope = if ($parameters.ContainsKey('AppName')) { "`n`nApps: $(@($parameters.AppName) -join ', ')" } else { "`n`nApps: every app the stage applies to" }
+        $scope = if ($parameters.ContainsKey('AppName')) { "`n`nApps: $(@($parameters.AppName) -join ', ')" }
+                 elseif ($parameters.ContainsKey('AppFilter')) { "`n`nApps: the $(@($parameters.AppFilter).Count) shown by the filters (those the stage applies to)" }
+                 else { "`n`nApps: every app the stage applies to" }
         if (-not (Show-AUPGuiMessage -Title $definition.Label -Message ((Format-AUPGuiConfirm -Message $definition.Confirm -Settings $state.Settings -Count $count) + $scope) -Ask)) { return }
     }
 
-    Add-AUPGuiLog ("=== $($definition.Label): " + (($parameters.GetEnumerator() | Where-Object { $_.Key -ne 'DataPath' } | Sort-Object Key | ForEach-Object { "-$($_.Key) $(@($_.Value) -join ',')" }) -join ' '))
+    Add-AUPGuiLog ("=== $($definition.Label): " + (($parameters.GetEnumerator() | Where-Object { $_.Key -ne 'DataPath' } | Sort-Object Key | ForEach-Object {
+        if ($_.Key -eq 'AppFilter') { "-AppFilter <$(@($_.Value).Count) visible apps>" } else { "-$($_.Key) $(@($_.Value) -join ',')" } }) -join ' '))
     $state.Job = Start-AUPGuiJob -ScriptPath $script:CliPath -Parameters $parameters -Label $definition.Label
     Set-AUPGuiBusy -Busy $true -Text "$($definition.Label) running..."
 }
@@ -999,18 +1294,32 @@ function Initialize-AUPMainWindow {
         Role            = $null
         CatalogStamp    = ''
         Ticks           = 0
+        ColumnFilters   = @{}
+        FilterButtons   = @{}
+        FilterEdit      = $null
+        VisibleRows     = @()
     }
     $state = $script:State
     $c = $state.Controls
     $window = $state.Window
 
     foreach ($format in 'Auto', 'Plain', 'PSADT') { [void]$c.RecipeFormat.Items.Add($format) }
+    # Run on: filters start clean every time, so a forgotten filter never limits a run
+    foreach ($scope in 'All apps', 'Selected apps', 'Visible apps (filtered)') { [void]$c.RunScope.Items.Add($scope) }
+    $c.RunScope.SelectedIndex = 0
+    Initialize-AUPGuiColumnFilters
+    $c.FilterOk.Add_Click({ Invoke-AUPGuiSafely { Save-AUPGuiColumnFilter } })
+    $c.FilterCancel.Add_Click({ $script:State.Controls.FilterPopup.IsOpen = $false })
+    $c.FilterClear.Add_Click({ Invoke-AUPGuiSafely { Clear-AUPGuiFilters -Property $script:State.FilterEdit.Property } })
+    $c.FilterSearch.Add_TextChanged({ Invoke-AUPGuiSafely { Set-AUPGuiFilterSearch } })
+    $c.FilterAll.Add_Click({ Invoke-AUPGuiSafely { Set-AUPGuiFilterAll -Checked ([bool]$script:State.Controls.FilterAll.IsChecked) } })
+    $c.BtnClearFilters.Add_Click({ Invoke-AUPGuiSafely { Clear-AUPGuiFilters } })
 
     # Stage buttons
     $buttons = @{
         BtnImportCsv = 'ImportCsv'; BtnImportSccm = 'ImportSccm'; BtnExport = 'Export'; BtnCheck = 'Check'; BtnCve = 'Cve'; BtnDownload = 'Download'
         BtnScan = 'Scan'; BtnAnalyze = 'Analyze'; BtnPackage = 'Package'; BtnPipeline = 'Pipeline'; BtnLabTest = 'LabTest'
-        BtnPublish = 'Publish'; BtnTest = 'Test'; BtnTestSite = 'TestSite'; BtnApprove = 'Approve'; BtnOverride = 'Override'
+        BtnPublish = 'Publish'; BtnTest = 'Test'; BtnTestSite = 'TestSite'; BtnConnectivity = 'Connectivity'; BtnApprove = 'Approve'; BtnOverride = 'Override'
         BtnSupersede = 'Supersede'; BtnPromote = 'Promote'; BtnRemind = 'Remind'
     }
     foreach ($button in $buttons.Keys) {
@@ -1032,6 +1341,18 @@ function Initialize-AUPMainWindow {
             Update-AUPGuiKeys
         } } })
     $c.AppGrid.Add_SelectionChanged({ Invoke-AUPGuiSafely { Show-AUPGuiDetail } })
+    $c.BtnIgnore.Add_Click({ Invoke-AUPGuiSafely { Invoke-AUPGuiIgnoreSelected } })
+    $c.ChkShowIgnored.Add_Click({ Invoke-AUPGuiSafely { Update-AUPGuiGrid -SelectIds @(Get-AUPGuiSelectedIds) } })
+    # The Ignore checkbox of a row: clicks bubble up to the grid, the box carries the app id
+    $c.AppGrid.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent, [Windows.RoutedEventHandler]{
+        param($sender, $eventArgs)
+        $box = $eventArgs.OriginalSource
+        if ($box -isnot [Windows.Controls.CheckBox] -or -not $box.Tag) { return }
+        $eventArgs.Handled = $true
+        Invoke-AUPGuiSafely { Set-AUPGuiIgnored -Ids @([string]$box.Tag) -Ignored ([bool]$box.IsChecked) }
+        # Shows the saved state again when the change was refused or cancelled
+        Invoke-AUPGuiSafely { Update-AUPGuiGrid -SelectIds @(Get-AUPGuiSelectedIds) }
+    })
     $c.FilterBox.Add_TextChanged({ Invoke-AUPGuiSafely { Update-AUPGuiGrid -SelectIds @(Get-AUPGuiSelectedIds) } })
     $c.ThemeSwitch.Add_Toggled({ Set-AUPGuiTheme -Dark ([bool]$script:State.Controls.ThemeSwitch.IsOn) })
 

@@ -272,6 +272,136 @@ Describe 'Find-EvergreenName' {
     }
 }
 
+Describe 'Automatic lookups' {
+    Mock -ModuleName AUP.Sources Write-AUPLog { }
+
+    It 'looks up Chocolatey ids automatically, only for apps nothing else matched' {
+        Mock -ModuleName AUP.Sources Get-AUPWinGetPath { 'C:\winget.exe' }
+        Mock -ModuleName AUP.Sources Find-WinGetId { if ($Row.AppName -eq 'Matched App') { [pscustomobject]@{ Id = 'Vendor.Matched'; Detail = 'exact' } } }
+        Mock -ModuleName AUP.Sources Find-ChocolateyId { [pscustomobject]@{ Id = 'embrava-connect'; Detail = 'choco exact' } }
+        $rows = @((New-Row @{ AppName = 'Matched App'; Publisher = 'Vendor' }), (New-Row @{ AppName = 'Embrava Connect 5.5.41'; Publisher = 'Embrava' }))
+        Invoke-IdLookup -Rows $rows -UsedSources @() -Sources @()
+        $rows[0].ChocolateyId | Should BeExactly ''
+        $rows[1].ChocolateyId | Should BeExactly 'embrava-connect'
+        Assert-MockCalled -ModuleName AUP.Sources Find-ChocolateyId -Times 1 -Exactly -Scope It
+        (Get-SourceOrder -Row $rows[1] -CommandLineSources @()) -join ',' | Should BeExactly 'Evergreen,Nevergreen,Chocolatey'
+    }
+    It 'does not look up Chocolatey ids when -Sources names other sources only' {
+        Mock -ModuleName AUP.Sources Get-AUPWinGetPath { '' }
+        Mock -ModuleName AUP.Sources Find-ChocolateyId { [pscustomobject]@{ Id = 'x'; Detail = 'x' } }
+        $rows = @(New-Row @{ AppName = 'Some Tool'; Publisher = 'Vendor' })
+        Invoke-IdLookup -Rows $rows -UsedSources @('WinGet') -Sources @('WinGet')
+        Assert-MockCalled -ModuleName AUP.Sources Find-ChocolateyId -Times 0 -Exactly -Scope It
+    }
+    It 'skips Evergreen for an app the name lookup found no match for, unless Evergreen is pinned' {
+        Mock -ModuleName AUP.Sources Get-Command { $true } -ParameterFilter { $Name -eq 'Get-EvergreenApp' }
+        function global:Get-EvergreenApp { param($Name) [pscustomobject]@{ Version = '9.9'; URI = 'https://x.test/a.msi'; Architecture = 'x64' } }
+        try {
+            Get-LatestFromEvergreen -Row (New-Row @{ AppName = 'RealVNC Viewer'; EvergreenMatch = 'No confident Evergreen match' }) -Arch 'x64' | Should BeNullOrEmpty
+            (Get-LatestFromEvergreen -Row (New-Row @{ AppName = 'Pinned'; Source = 'Evergreen'; SourceId = 'Pinned'; EvergreenMatch = 'No confident Evergreen match' }) -Arch 'x64').Version | Should BeExactly '9.9'
+            (Get-LatestFromEvergreen -Row (New-Row @{ AppName = 'No lookup ran' }) -Arch 'x64').Version | Should BeExactly '9.9'
+        }
+        finally { Remove-Item Function:\Get-EvergreenApp -ErrorAction SilentlyContinue }
+    }
+}
+Describe 'Without the winget program (Windows Server 2022)' {
+    Mock -ModuleName AUP.Sources Write-AUPLog { }
+    It 'searches the winget package index instead' {
+        Mock -ModuleName AUP.Sources Get-AUPWinGetPath { '' }
+        Mock -ModuleName AUP.Sources Search-AUPWinGetIndex { @([pscustomobject]@{ Name = 'TortoiseSVN'; Id = 'TortoiseSVN.TortoiseSVN' }) }
+        & (Get-Module AUP.Sources) { $script:WinGetSearchCache = @{} }
+        $match = Find-WinGetId -Row (New-Row @{ AppName = 'TortoiseSVN 1.14.9.29743 (64 bit)'; Publisher = 'TortoiseSVN' })
+        $match.Id | Should BeExactly 'TortoiseSVN.TortoiseSVN'
+        $match.Detail | Should Match "^winget index search 'TortoiseSVN'"
+    }
+    It 'answers the WinGet source from the index, and refuses the Microsoft Store source with the reason' {
+        Mock -ModuleName AUP.Sources Get-AUPWinGetPath { '' }
+        Mock -ModuleName AUP.Sources Get-AUPWinGetIndexVersion { '3.0.24' }
+        $hit = Get-LatestFromWinGet -Id 'VideoLAN.VLC'
+        $hit.Version | Should BeExactly '3.0.24'
+        $hit.DownloadUrl | Should BeExactly 'winget:winget/VideoLAN.VLC'
+        { Get-LatestFromWinGet -Id '9WZDNCRFJ3PV' -Source 'msstore' } | Should Throw 'not available on Windows Server 2022'
+    }
+    It 'records on each app when neither winget nor its index is available' {
+        Mock -ModuleName AUP.Sources Get-AUPWinGetPath { '' }
+        Mock -ModuleName AUP.Sources Get-AUPWinGetIndex { throw 'cdn.winget.microsoft.com is blocked' }
+        $rows = @(New-Row @{ AppName = 'Some Tool'; Publisher = 'Vendor' })
+        Invoke-IdLookup -Rows $rows -UsedSources @('WinGet') -Sources @('WinGet')
+        $rows[0].IdMatch | Should Match '^Lookup failed: no winget program, and the winget package index could not be loaded \(cdn\.winget\.microsoft\.com is blocked\)'
+    }
+}
+
+Describe 'winget search failures' {
+    Mock -ModuleName AUP.Sources Write-AUPLog { }
+    $global:FakeWinget = Join-Path $TestDrive 'winget.cmd'
+    It 'treats "no package found" as no candidates' {
+        Set-Content -LiteralPath $global:FakeWinget -Value "@echo off`r`necho No package found matching input criteria.`r`nexit /b -1978335212"
+        Mock -ModuleName AUP.Sources Get-AUPWinGetPath { $global:FakeWinget }
+        @(& (Get-Module AUP.Sources) { Invoke-WinGetSearch -Name 'Nothing' }).Count | Should Be 0
+    }
+    It 'reports any other failure, and the ID lookup records it on the app instead of "no match"' {
+        Set-Content -LiteralPath $global:FakeWinget -Value "@echo off`r`necho Failed when searching source: winget`r`necho An unexpected error occurred while executing the command:`r`necho 0x80072efd : The connection to the server could not be established`r`nexit /b -1978335217"
+        Mock -ModuleName AUP.Sources Get-AUPWinGetPath { $global:FakeWinget }
+        { & (Get-Module AUP.Sources) { Invoke-WinGetSearch -Name 'RealVNC' } } | Should Throw 'winget search failed (exit 0x8A15000F): 0x80072efd'
+        & (Get-Module AUP.Sources) { $script:WinGetSearchCache = @{} }
+        $rows = @(New-Row @{ AppName = 'RealVNC Viewer 7.18.3 64-bit'; Publisher = 'RealVNC' })
+        Mock -ModuleName AUP.Sources Find-ChocolateyId { $null }
+        Invoke-IdLookup -Rows $rows -UsedSources @('WinGet') -Sources @('WinGet')
+        $rows[0].IdMatch | Should Match '^Lookup failed: winget search failed'
+    }
+    It 'treats 32-bit and 64-bit in a package id as architectures' {
+        Mock -ModuleName AUP.Sources Search-WinGetByName {
+            @([pscustomobject]@{ Name = 'Adobe Acrobat Reader DC MUI'; Id = 'Adobe.Acrobat.Reader.32-bit' })
+        }
+        Find-WinGetId -Row (New-Row @{ AppName = 'Adobe Acrobat Reader DC MUI (x64) 26.003'; Publisher = 'Adobe' }) | Should BeNullOrEmpty
+        (Find-WinGetId -Row (New-Row @{ AppName = 'Adobe Acrobat Reader DC MUI (32-bit) 26.003'; Publisher = 'Adobe' })).Id | Should BeExactly 'Adobe.Acrobat.Reader.32-bit'
+    }
+}
+
+Describe 'Connectivity check' {
+    $port = Get-Random -Minimum 20000 -Maximum 40000
+    $listener = New-Object Net.HttpListener; $listener.Prefixes.Add("http://localhost:$port/"); $listener.Start()
+    $runspace = [runspacefactory]::CreateRunspace(); $runspace.Open(); $ps = [powershell]::Create(); $ps.Runspace = $runspace
+    [void]$ps.AddScript({
+        param($listener)
+        while ($listener.IsListening) {
+            try { $context = $listener.GetContext() } catch { break }
+            $request = $context.Request; $response = $context.Response
+            switch ($request.Url.AbsolutePath) {
+                '/ok'      { $response.StatusCode = 200 }
+                '/nohead'  { $response.StatusCode = $(if ($request.HttpMethod -eq 'HEAD') { 405 } else { 200 }) }
+                '/proxy'   { $response.StatusCode = 407 }
+                '/blocked' { $response.StatusCode = 403 }
+                default    { $response.StatusCode = 404 }
+            }
+            $response.Close()
+        }
+    }).AddArgument($listener)
+    [void]$ps.BeginInvoke()
+    try {
+        It 'calls a host reachable for any answer from the server, and explains the rest' {
+            $ok = Test-AUPEndpoint -Url "http://localhost:$port/ok"
+            $ok.Reachable | Should Be $true; $ok.Status | Should BeExactly 'HTTP 200'
+            (Test-AUPEndpoint -Url "http://localhost:$port/nohead").Status | Should BeExactly 'HTTP 200'
+            $proxy = Test-AUPEndpoint -Url "http://localhost:$port/proxy"
+            $proxy.Reachable | Should Be $false; $proxy.Detail | Should Match 'proxy needs authentication'
+            (Test-AUPEndpoint -Url "http://localhost:$port/blocked").Detail | Should Match 'refused'
+            $dns = Test-AUPEndpoint -Url 'https://aup-connectivity-test.invalid/' -TimeoutSec 10
+            $dns.Reachable | Should Be $false; $dns.Detail | Should Match 'DNS cannot resolve'
+        }
+        It 'adds the download hosts of the catalog apps, once each' {
+            Mock -ModuleName AUP.Sources Test-AUPEndpoint { [pscustomobject]@{ Reachable = $true; Status = 'HTTP 200'; Detail = 'OK'; Issuer = ''; Proxy = ''; Seconds = 0 } }
+            $catalog = [pscustomobject]@{ Apps = @(
+                [pscustomobject]@{ AppName = 'A'; State = [pscustomobject]@{ DownloadUrl = 'https://dl.vendor.test/a.msi' }; Lookup = [pscustomobject]@{ WebUrl = '' } }
+                [pscustomobject]@{ AppName = 'B'; State = [pscustomobject]@{ DownloadUrl = 'https://dl.vendor.test/b.msi' }; Lookup = [pscustomobject]@{ WebUrl = 'https://www.other.test/downloads' } }
+                [pscustomobject]@{ AppName = 'C'; State = [pscustomobject]@{ DownloadUrl = 'winget:winget/Vendor.C' }; Lookup = [pscustomobject]@{ WebUrl = '' } }) }
+            $result = Test-AUPConnectivity -Catalog $catalog
+            @($result.Rows | Where-Object Area -eq 'Downloads (from the catalog)').Host -join ',' | Should BeExactly 'dl.vendor.test,www.other.test'
+            @($result.Rows | Where-Object Result -eq 'OK').Count | Should Be $result.Rows.Count
+        }
+    }
+    finally { $listener.Stop(); $listener.Close(); $ps.Dispose(); $runspace.Dispose() }
+}
 Describe 'Find-ChocolateyId' {
     It 'prefers the exact package and rejects portable variants' {
         Mock -ModuleName AUP.Sources Invoke-ChocolateyFeed {

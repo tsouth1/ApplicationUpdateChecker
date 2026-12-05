@@ -341,6 +341,45 @@ Describe 'Invoke-AUPCatalogDownload' {
     }
 }
 
+Describe 'Web source fields' {
+    Mock -ModuleName AUP.Catalog Write-AUPLog { }
+    It 'imports the Web settings from a CSV and exports them again' {
+        $catalog = New-TestCatalog
+        $rows = @([pscustomobject]@{ AppName = 'Vendor Tool'; Publisher = 'Vendor'; InstalledVersion = '1.0'; Source = 'Web'
+            WebUrl = 'https://vendor.test/downloads'; WebVersionPattern = 'Version (\d+(\.\d+)+)'; WebUrlTemplate = 'https://vendor.test/dl/tool-{version}.msi' })
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows $rows)
+        $app = $catalog.Apps[0]
+        $app.Lookup.Source | Should BeExactly 'Web'
+        $app.Lookup.WebUrlTemplate | Should BeExactly 'https://vendor.test/dl/tool-{version}.msi'
+        (ConvertTo-AUPCheckRow $app).WebVersionPattern | Should BeExactly 'Version (\d+(\.\d+)+)'
+        $csv = Join-Path $TestDrive 'web-export.csv'
+        Export-AUPCatalogCsv -Catalog $catalog -Path $csv
+        (Import-Csv $csv)[0].WebUrl | Should BeExactly 'https://vendor.test/downloads'
+    }
+    It 'warns on import about Web settings that will fail' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @([pscustomobject]@{ AppName = 'Old Tool'; Publisher = 'X'; WebUrl = 'http://vendor.test/latest' }))
+        Assert-MockCalled -ModuleName AUP.Catalog Write-AUPLog -ParameterFilter { $Message -match 'Old Tool: Web source settings will fail until fixed: WebUrl must be an https' }
+    }
+    It 'refuses Web settings that would fail, and keeps the old ones' {
+        $catalog = New-TestCatalog
+        $catalog.Apps.Add((New-AUPAppRecord -Id 'tool' -AppName 'Tool'))
+        Mock -ModuleName AUP.Catalog Write-AUPAudit { }
+        [void](Set-AUPCatalogApp -Catalog $catalog -Id 'tool' -WebUrl 'https://vendor.test/a.msi' -WebVersion '2.0')
+        { Set-AUPCatalogApp -Catalog $catalog -Id 'tool' -WebUrl 'http://vendor.test/a.msi' } | Should Throw 'WebUrl must be an https'
+        { Set-AUPCatalogApp -Catalog $catalog -Id 'tool' -WebVersion '' -WebLinkPattern 'href="([^"]+)"' } | Should Throw 'needs WebVersionPattern'
+        $catalog.Apps[0].Lookup.WebUrl | Should BeExactly 'https://vendor.test/a.msi'
+        $catalog.Apps[0].Lookup.WebVersion | Should BeExactly '2.0'
+        [void](Set-AUPCatalogApp -Catalog $catalog -Id 'tool' -WebUrl '' -WebVersion '')
+        $catalog.Apps[0].Lookup.WebUrl | Should BeExactly ''
+    }
+    It 'loads an older catalog without Web fields' {
+        $old = [pscustomobject]@{ Id = 'legacy'; AppName = 'Legacy'; Lookup = [pscustomobject]@{ Source = 'WinGet'; SourceId = 'Legacy.App' } }
+        $record = ConvertTo-AUPAppRecord -InputObject $old
+        $record.Lookup.SourceId | Should BeExactly 'Legacy.App'
+        $record.Lookup.WebUrl | Should BeExactly ''
+    }
+}
 Describe 'Settings' {
     It 'returns defaults with folders inside the data folder' {
         $data = Join-Path $TestDrive 'settings1'
@@ -754,5 +793,108 @@ Describe 'CVE stage' {
         $path = Join-Path $catalog.DataPath 'cpe.csv'
         Export-AUPCatalogCsv -Catalog $catalog -Path $path
         (Import-Csv $path)[0].Cpe | Should BeExactly 'cpe:2.3:a:acme:tool:*:*:*:*:*:*:*:*'
+    }
+}
+
+Describe 'Ignore list' {
+    It 'Get-AUPIgnoreKey drops versions and architecture, so later versions share the key' {
+        Get-AUPIgnoreKey 'Contoso Timesheet 3.2 (x64)' | Should BeExactly 'contosotimesheet'
+        Get-AUPIgnoreKey 'Contoso Timesheet 3.3' | Should BeExactly 'contosotimesheet'
+        Get-AUPIgnoreKey 'RealVNC Server 7.19.1 x64-Domain' | Should BeExactly (Get-AUPIgnoreKey 'RealVNC Server 7.20.0 x64-Domain')
+        Get-AUPIgnoreKey '2024' | Should BeExactly '2024'
+    }
+    It 'Ignored apps stay in the catalog, are hidden from stages and are listed as Ignored' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @((New-InputRow @{ AppName = 'Inhouse Tool 1.0' }), (New-InputRow @{ AppName = 'Git' })))
+        $id = ($catalog.Apps | Where-Object AppName -eq 'Inhouse Tool 1.0').Id
+        Set-AUPAppIgnored -Catalog $catalog -Id $id -Reason 'Internal' | Should Be 1
+        Set-AUPAppIgnored -Catalog $catalog -Id $id | Should Be 0
+        $catalog.Apps.Count | Should Be 2
+        @(Get-AUPCatalogApp -Catalog $catalog -EnabledOnly).AppName | Should BeExactly 'Git'
+        @(Get-AUPCatalogApp -Catalog $catalog).Count | Should Be 2
+        (Get-AUPCatalogStatus -Catalog $catalog | Where-Object Id -eq $id).Ignored | Should Be $true
+        $list = Get-AUPIgnoreList -DataPath $catalog.DataPath
+        $list.Entries[0].Reason | Should BeExactly 'Internal'
+        $list.Entries[0].Name | Should BeExactly 'Inhouse Tool 1.0'
+        @(Get-AUPAuditLog -DataPath $catalog.DataPath | Where-Object Action -eq 'Ignore').Count | Should Be 1
+    }
+    It 'Survives a new catalog: imports do not add ignored apps, including later versions' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @(New-InputRow @{ AppName = 'Inhouse Tool 1.0' }))
+        [void](Set-AUPAppIgnored -Catalog $catalog -Id $catalog.Apps[0].Id)
+        Remove-Item (Join-Path $catalog.DataPath 'catalog.json') -ErrorAction SilentlyContinue
+        $fresh = Get-AUPCatalog -DataPath $catalog.DataPath
+        $summary = Import-AUPCatalogRows -Catalog $fresh -Rows @((New-InputRow @{ AppName = 'Inhouse Tool 1.1' }), (New-InputRow @{ AppName = 'Git' }))
+        $summary.Added | Should Be 1
+        $summary.Ignored | Should Be 1
+        $fresh.Apps.Count | Should Be 1
+        $fresh.Apps[0].AppName | Should BeExactly 'Git'
+    }
+    It 'An ignored app already in the catalog is still updated by imports and stays hidden' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @(New-InputRow @{ AppName = 'Inhouse Tool'; InstalledVersion = '1.0' }))
+        [void](Set-AUPAppIgnored -Catalog $catalog -Id $catalog.Apps[0].Id)
+        $summary = Import-AUPCatalogRows -Catalog $catalog -Rows @(New-InputRow @{ AppName = 'Inhouse Tool'; InstalledVersion = '1.1' })
+        $summary.Updated | Should Be 1
+        $catalog.Apps[0].ConfigMgr.DeployedVersion | Should BeExactly '1.1'
+        Test-AUPAppIgnored -Catalog $catalog -App $catalog.Apps[0] | Should Be $true
+    }
+    It 'Un-ignoring brings the app back with its history' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @(New-InputRow @{ AppName = 'Inhouse Tool' }))
+        $catalog.Apps[0].State.LatestVersion = '9.9'
+        [void](Set-AUPAppIgnored -Catalog $catalog -Id $catalog.Apps[0].Id)
+        Set-AUPAppIgnored -Catalog $catalog -Id $catalog.Apps[0].Id -Ignored $false | Should Be 1
+        @(Get-AUPCatalogApp -Catalog $catalog -EnabledOnly)[0].State.LatestVersion | Should BeExactly '9.9'
+        (Get-AUPIgnoreList -DataPath $catalog.DataPath).Entries.Count | Should Be 0
+    }
+    It 'Refuses to save over an ignore list changed by someone else' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @((New-InputRow @{ AppName = 'A' }), (New-InputRow @{ AppName = 'B' })))
+        $list = Get-AUPIgnoreList -DataPath $catalog.DataPath
+        [void](Set-AUPAppIgnored -Catalog $catalog -Id $catalog.Apps[0].Id)
+        $list.Entries.Add([pscustomobject]@{ Key = 'b'; Name = 'B'; Added = ''; By = ''; Reason = '' })
+        { Save-AUPIgnoreList $list } | Should Throw 'changed by someone else'
+    }
+}
+
+Describe 'Run scope (-AppFilter)' {
+    It 'limits the stages to the scope without treating apps as named' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @((New-InputRow @{ AppName = 'A' }), (New-InputRow @{ AppName = 'B' }), (New-InputRow @{ AppName = 'C' })))
+        Set-AUPCatalogScope -Catalog $catalog -AppFilter @('a', 'c') | Should Be 2
+        (@(Get-AUPCatalogApp -Catalog $catalog -EnabledOnly).Id -join ',') | Should BeExactly 'a,c'
+        @(Get-AUPCatalogApp -Catalog $catalog).Count | Should Be 3
+        # Up-to-date apps in scope are still skipped by Download (unlike -AppName)
+        foreach ($app in $catalog.Apps) { $app.State.Status = 'UpToDate'; $app.State.DownloadUrl = 'https://x.test/a.msi'; $app.State.LatestVersion = '1' }
+        @(Get-AUPDownloadCandidates -Catalog $catalog).Count | Should Be 0
+    }
+}
+
+Describe 'Exclude column in CSV export and import' {
+    It 'exports TRUE for excluded apps, and TRUE / FALSE typed in the file change exclusions on import' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @((New-InputRow @{ AppName = 'A' }), (New-InputRow @{ AppName = 'B' }), (New-InputRow @{ AppName = 'C' })))
+        [void](Set-AUPAppIgnored -Catalog $catalog -Id 'a')
+        $path = Join-Path $catalog.DataPath 'export.csv'
+        Export-AUPCatalogCsv -Catalog $catalog -Path $path
+        $rows = @(Import-Csv $path)
+        ($rows | Where-Object Id -eq 'a').Exclude | Should BeExactly 'TRUE'
+        ($rows | Where-Object Id -eq 'b').Exclude | Should BeExactly ''
+
+        ($rows | Where-Object Id -eq 'b').Exclude = 'TRUE'
+        ($rows | Where-Object Id -eq 'a').Exclude = 'FALSE'
+        $summary = Import-AUPCatalogRows -Catalog $catalog -Rows $rows -Label 'export.csv'
+        $summary.ExcludeChanges | Should Be 2
+        (@(Get-AUPCatalogApp -Catalog $catalog -EnabledOnly).Id -join ',') | Should BeExactly 'a,c'
+        # Saved to ignore.json, so it holds for later runs
+        (Get-AUPIgnoreList -DataPath $catalog.DataPath).Keys.Contains('b') | Should Be $true
+    }
+    It 'does not add a new app marked TRUE, but remembers the exclusion' {
+        $catalog = New-TestCatalog
+        $summary = Import-AUPCatalogRows -Catalog $catalog -Rows @([pscustomobject]@{ AppName = 'Inhouse 2.0'; Exclude = 'true' })
+        $summary.Added | Should Be 0
+        $catalog.Apps.Count | Should Be 0
+        (Get-AUPIgnoreList -DataPath $catalog.DataPath).Keys.Contains('inhouse') | Should Be $true
     }
 }

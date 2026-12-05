@@ -261,7 +261,7 @@ function Save-WithWinGet {
     param([string]$Id, [string]$Version, [string]$Source, [string]$Folder,
           [string]$Architecture = 'x64', [string]$Scope = 'machine')
 
-    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+    if (-not (Get-AUPWinGetPath)) {
         throw 'winget not found. Install App Installer from the Microsoft Store.'
     }
 
@@ -275,7 +275,7 @@ function Save-WithWinGet {
         $arguments += '--skip-license'
     }
 
-    $output = & winget @arguments 2>&1
+    $output = & (Get-AUPWinGetPath) @arguments 2>&1
     if ($LASTEXITCODE -ne 0) {
         $message = ($output | ForEach-Object { [string]$_ } | Where-Object { $_ -match '\w' } | Select-Object -Last 1)
         throw "winget download ($Source) failed with exit code $LASTEXITCODE. $message"

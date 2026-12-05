@@ -62,6 +62,22 @@ function Get-GitHubHeaders {
     return $headers
 }
 
+$script:WinGetPath = $null
+
+function Get-AUPWinGetPath {
+    # The winget.exe to run, or '' when there is none. The per-user App Execution Alias is
+    # used when it exists; otherwise the machine-wide App Installer package under
+    # Program Files\WindowsApps, which accounts without the alias (a second admin account, a
+    # service account, SYSTEM) can still run. Found once per session.
+    if ($null -ne $script:WinGetPath) { return $script:WinGetPath }
+    $command = Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($command) { $script:WinGetPath = $command.Source; return $script:WinGetPath }
+    $packaged = @(Resolve-Path -Path (Join-Path $env:ProgramFiles 'WindowsApps\Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe\winget.exe') -ErrorAction SilentlyContinue |
+        Sort-Object -Property @{ Expression = { $v = $null; [void][version]::TryParse(($_.Path -replace '^.*DesktopAppInstaller_([\d.]+)_.*$', '$1'), [ref]$v); $v }; Descending = $true })
+    $script:WinGetPath = if ($packaged) { $packaged[0].Path } else { '' }
+    return $script:WinGetPath
+}
+
 function Get-JsonFromUrl {
     param([string]$Url)
     $response = Invoke-AUPWebRequest -Uri $Url -Headers (Get-GitHubHeaders)
