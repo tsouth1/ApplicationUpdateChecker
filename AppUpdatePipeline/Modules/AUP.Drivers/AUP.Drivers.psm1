@@ -57,7 +57,7 @@ function Get-AUPVendorCatalog {
 
     $fresh = (Test-Path -LiteralPath $xmlPath) -and ((Get-Date) - (Get-Item -LiteralPath $xmlPath).LastWriteTime).TotalHours -lt $CacheHours
     if (-not $fresh) {
-        Invoke-WebRequest -Uri $url -OutFile $download -UseBasicParsing -TimeoutSec 300
+        [void](Save-AUPWebFile -Url $url -Destination $download -TimeoutSec 300 -NoResume)
         if ($download -like '*.cab') {
             $signature = Get-AuthenticodeSignature -LiteralPath $download
             if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch $script:VendorSigners[$Make]) {
@@ -208,13 +208,12 @@ function Save-AUPDriverPack {
     New-Item -ItemType Directory -Force -Path $Folder | Out-Null
     $file = Join-Path $Folder ([IO.Path]::GetFileName(([uri]$Pack.Url).AbsolutePath))
     if (-not ((Test-Path -LiteralPath $file) -and (Test-AUPFileHash -Path $file -HashType $Pack.HashType -Expected $Pack.Hash))) {
-        $partial = "$file.partial"
-        Invoke-WebRequest -Uri $Pack.Url -OutFile $partial -UseBasicParsing -TimeoutSec 7200
-        if (-not (Test-AUPFileHash -Path $partial -HashType $Pack.HashType -Expected $Pack.Hash)) {
-            Remove-Item -LiteralPath $partial -Force
+        # Retries, and resumes an interrupted download (a 2 GB pack need not start over)
+        [void](Save-AUPWebFile -Url $Pack.Url -Destination $file -TimeoutSec 600)
+        if (-not (Test-AUPFileHash -Path $file -HashType $Pack.HashType -Expected $Pack.Hash)) {
+            Remove-Item -LiteralPath $file -Force
             throw "$($Pack.HashType) of $($Pack.Url) does not match the $Make catalog."
         }
-        Move-Item -LiteralPath $partial -Destination $file -Force
     }
     $signature = Get-AuthenticodeSignature -LiteralPath $file
     if ($file -match '\.exe$' -and ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch $script:VendorSigners[$Make])) {

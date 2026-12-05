@@ -210,6 +210,8 @@ foreach ($name in 'AUP.Core', 'AUP.Shared', 'AUP.Sources', 'AUP.Download', 'AUP.
 
 $settings = Get-AUPSettings -DataPath $DataPath
 
+Set-AUPRetryPolicy -Count $settings.RetryCount -DelaySeconds $settings.RetryDelaySeconds
+
 # Role: stages the user's AD groups do not allow stop here, before anything changes
 $userRole = Get-AUPUserRole -Settings $settings
 $roleText = if ($userRole.Configured) { "$($userRole.Role)$(if ($userRole.Group) { " via $($userRole.Group)" })" } else { 'Admin (no role groups set)' }

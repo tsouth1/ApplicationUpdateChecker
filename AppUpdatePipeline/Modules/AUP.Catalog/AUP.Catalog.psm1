@@ -187,6 +187,8 @@ $script:DefaultSettings = [ordered]@{
     DriverPackageNameTemplate = 'Drivers - {Make} {Model} - {Os} {OsRelease}'
     BiosPackageShare       = ''           # UNC for BIOS package content, e.g. \\server\Sources\BiosPackages
     BiosPackageNameTemplate = 'BIOS - {Vendor} - {Name} v{Version}'
+    RetryCount             = 3            # retries after a timeout, dropped connection, HTTP 429 or 5xx (0 = none)
+    RetryDelaySeconds      = 5            # first wait; each further wait doubles (a server's Retry-After wins)
     BiosPasswordCollection = ''           # device collection that gets the masked BIOS password variables
     # Shared mode: roles from AD groups (none set: everyone is Admin), and the lock
     AdminGroups            = @()
@@ -835,6 +837,7 @@ function Invoke-AUPCatalogCheck {
             $detail = if ($previous) { "$previous -> $($result.LatestVersion) from $($result.Source)" } else { "$($result.LatestVersion) from $($result.Source)" }
             Write-AUPAudit -DataPath $Catalog.DataPath -Action 'NewVersion' -AppId $apps[$i].Id -Detail $detail
         }
+        Save-AUPCatalog $Catalog   # checkpoint: a stopped run keeps the apps it finished
     }
     Save-AUPCatalog $Catalog
 
@@ -929,6 +932,7 @@ function Invoke-AUPCatalogDownload {
         Update-AUPAppDownloadState -App $app -Result $result
         Write-AUPAudit -DataPath $Catalog.DataPath -Action 'Download' -AppId $app.Id -Detail (
             "$($result.Status) $($result.Version)" + $(if ($result.Method) { " via $($result.Method)" }) + $(if ($result.Error) { ": $($result.Error)" }))
+        Save-AUPCatalog $Catalog   # checkpoint
         $result
     }
     $results = @($results)
@@ -999,6 +1003,7 @@ function Invoke-AUPCatalogScan {
     Write-AUPLog "Scanning $($apps.Count) installer(s)"
     $rows = foreach ($app in $apps) {
         $scan = Update-AUPAppScanState -App $app -DataPath $Catalog.DataPath
+        Save-AUPCatalog $Catalog   # checkpoint
         [pscustomobject]@{ Id = $app.Id; AppName = $app.AppName; Verdict = $scan.Verdict; Signer = $scan.Signature.Signer; Reason = $scan.Reason }
     }
     Save-AUPCatalog $Catalog
@@ -1111,6 +1116,7 @@ function Invoke-AUPCatalogAnalyze {
     $rows = foreach ($app in $apps) {
         try {
             $spec = Update-AUPAppAnalysis -App $app -DataPath $Catalog.DataPath -SevenZipPath $SevenZipPath -Architecture $Architecture -Scope $Scope
+            Save-AUPCatalog $Catalog   # checkpoint
             [pscustomobject]@{
                 Id = $app.Id; Type = $spec.Type; Format = $spec.Format; InstallArgs = $spec.InstallArgs
                 NeedsConfirmation = $spec.NeedsConfirmation -and -not $app.Approvals.SwitchesConfirmed; Error = ''
@@ -1274,6 +1280,7 @@ function Invoke-AUPCatalogPackage {
 
     $rows = @(foreach ($app in $apps) {
         Invoke-AUPAppPackage -App $app -DataPath $Catalog.DataPath -PackageRoot $PackageRoot -SevenZipPath $SevenZipPath -Architecture $Architecture -Scope $Scope
+        Save-AUPCatalog $Catalog   # checkpoint
     })
     Save-AUPCatalog $Catalog
 
@@ -1382,6 +1389,7 @@ function Invoke-AUPCatalogPublish {
     Write-AUPLog "Publishing $($apps.Count) application(s) to site $($Settings.SiteCode)"
     $rows = @(foreach ($app in $apps) {
         Invoke-AUPAppPublish -App $app -Settings $Settings -DataPath $Catalog.DataPath -Architecture $Architecture -Force:$Force
+        Save-AUPCatalog $Catalog   # checkpoint
     })
     Save-AUPCatalog $Catalog
 
@@ -1512,7 +1520,7 @@ function Invoke-AUPCatalogCve {
     $keyNote = if ($env:NVD_API_KEY) { 'with an NVD API key' } else { 'without an NVD API key (about 6 seconds per request; store one with Set-AUPSecret NVD_API_KEY)' }
     Write-AUPLog "Looking up CVEs for $($apps.Count) app(s), $keyNote"
 
-    $rows = @(foreach ($app in $apps) { Update-AUPAppCve -App $app -DataPath $Catalog.DataPath -CacheHours $CacheHours })
+    $rows = @(foreach ($app in $apps) { Update-AUPAppCve -App $app -DataPath $Catalog.DataPath -CacheHours $CacheHours; Save-AUPCatalog $Catalog })
     Save-AUPCatalog $Catalog
     if ($ReportDirectory) {
         New-Item -ItemType Directory -Force -Path $ReportDirectory | Out-Null

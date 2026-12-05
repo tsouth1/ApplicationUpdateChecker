@@ -140,8 +140,8 @@ Describe 'Save-FromUrl' {
     [IO.File]::WriteAllText($tempFile, $content)
     $goodHash = (Get-FileHash $tempFile -Algorithm SHA256).Hash
 
-    Mock -ModuleName AUP.Download Invoke-WebRequest { [IO.File]::WriteAllText($OutFile, 'installer bytes') } -ParameterFilter { $Uri -like '*file*' }
-    Mock -ModuleName AUP.Download Invoke-WebRequest { [IO.File]::WriteAllText($OutFile, "  <!DOCTYPE html><html></html>") } -ParameterFilter { $Uri -like '*page*' }
+    Mock -ModuleName AUP.Download Save-AUPWebFile { [IO.File]::WriteAllText($Destination, 'installer bytes'); $Destination } -ParameterFilter { $Url -like '*file*' }
+    Mock -ModuleName AUP.Download Save-AUPWebFile { [IO.File]::WriteAllText($Destination, "  <!DOCTYPE html><html></html>"); $Destination } -ParameterFilter { $Url -like '*page*' }
 
     It 'reports HashChecked when the SHA256 matches' {
         $dest = Join-Path $TestDrive 'ok.msi'

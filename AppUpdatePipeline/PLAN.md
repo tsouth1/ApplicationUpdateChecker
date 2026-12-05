@@ -3,6 +3,8 @@
 Working name for an end-to-end tool built on ApplicationUpdateChecker: **check → download → scan → package → test → publish**, with a WPF GUI.
 "AppUpdatePipeline" is a placeholder name and can be renamed.
 
+> **Phase 12 built (2026-12-04).** Retries for every network call, resumable downloads, per-app checkpoints, and an operations guide ([OPERATIONS.md](OPERATIONS.md)). See [Phase 12 notes](#phase-12-notes).
+>
 > **Phase 11 built (2026-12-04).** BIOS hub for Dell, HP and Lenovo: profiles, task sequence packages with Apply, Clear-password and Get-settings scripts, passwords only in masked variables. Not yet run on real hardware. See [Phase 11 notes](#phase-11-notes).
 >
 > **Phase 10 built (2026-12-04).** Drivers hub for Dell, HP and Lenovo: signed vendor catalogs, current pack per model, verified downloads, extraction, ConfigMgr driver packages. Phase 9 (Intune) stays deferred. See [Phase 10 notes](#phase-10-notes).
@@ -259,7 +261,7 @@ AppUpdatePipeline/
 | 9. Intune | Certificate Graph sign-in, IntuneWinAppUtil, Win32 publish | Built and tested against a test tenant, disabled by default | Deferred |
 | 10. Drivers hub | Driver-pack version tracking from the Dell (`DriverPackCatalog.cab`), HP (`HPClientDriverPackCatalog.cab`) and **Lenovo** (`catalogv2.xml`) catalog files, scraping as fallback; ConfigMgr driver packages | Current pack per model detected without downloading it; driver package created in a lab site | **Built and verified** (standard package `CHQ00026`); driver-catalog import mode not run in the lab, see [Phase 10 notes](#phase-10-notes) |
 | 11. BIOS hubs | Config editors, Apply/Clear/Get scripts with Dell cctk, HPCMSL and Lenovo TBCT v2; secret store; redacted logs | Apply package runs on one model per vendor; no password appears in scripts or logs | **Built**; packages `CHQ00027`–`CHQ00029` in CHQ, no password in scripts, packages or logs (verified). Apply on real hardware **not run**: the lab has no Dell, HP or Lenovo devices. See [Phase 11 notes](#phase-11-notes) |
-| 12. Hardening | Retries, resume, docs | | |
+| 12. Hardening | Retries, resume, docs | Transient failures retried; an interrupted download and an interrupted stage continue where they stopped; operations guide | **Built and verified**, see [Phase 12 notes](#phase-12-notes) |
 
 ### Phase 2 notes
 
@@ -540,6 +542,27 @@ A cached rerun takes about 0.3 s per app.
 - **Inventory import:** the lab inventory has only Hyper-V VMs, so it found no models. It was tested with unit tests only.
 - **Page scraping fallback:** not built. The signed vendor catalogs covered every model tried.
 
+### Phase 12 notes
+
+**Built:**
+- **Retries (`AUP.Core`):** `Invoke-AUPWithRetry`, `Invoke-AUPWebRequest` and `Save-AUPWebFile` now carry all 13 network calls (GitHub, winget, Chocolatey, NVD, EPSS, KEV, CVEDB, vendor catalogs, installers, driver packs, Dell Command | Configure).
+  - **Retried:** timeouts, dropped connections, HTTP 408, 425, 429 and 5xx.
+  - **Waits:** start at `RetryDelaySeconds`, double each time up to two minutes, and honour `Retry-After`.
+  - **Not retried:** 401, 403, 404, unknown host names and certificate errors.
+  - **Settings:** `RetryCount` (3) and `RetryDelaySeconds` (5), shown in the GUI under General.
+- **Resumable downloads:**
+  - `Save-AUPWebFile` writes `<file>.partial` and records the URL and the server's ETag or Last-Modified.
+  - A later attempt or run asks for the rest with `Range` and `If-Range`; if the file changed, the server sends it whole.
+  - Cookies are kept across redirects, as with `Invoke-WebRequest`.
+  - Vendor catalogs always download whole.
+- **Checkpoints:** Check, Download, Scan, Analyze, Package, Publish and CVE now save the catalog after each app. Lab test, test and the hubs already did. A stopped run keeps finished apps, and the next run does the rest.
+- **[OPERATIONS.md](OPERATIONS.md):** production prerequisites (run account, ConfigMgr rights, NTFS, per-account DPAPI keys, the client execution-policy issue, proxy), a network allowlist, failure handling, logs, recovery, rollback, scheduling and upgrades.
+
+**Verified on 2026-12-04:**
+- **Local test server:** 503s with `Retry-After` retried and then successful; giving up after the retry count; no retry on 404; a dropped download resumed with `If-Range`; a file that changed mid-download fetched whole; a partial file from an earlier run continued; `-NoResume` ignored.
+- **Real vendor server:** a 2 GB HP driver pack (sp160195) was stopped at 1,486 MB by killing the process. The next run logged "resuming sp160195.exe at 1,486 MB" and finished in 40 s, and the file passed HP's SHA256 and signature checks. The killed run's lock did not block the next run.
+- **Checkpoint test:** a Download run stopped at the second of three apps kept the first; the next run downloaded only the other two.
+- 463 Pester tests pass in Windows PowerShell 5.1.
 ### Phase 11 notes
 
 **Built:**

@@ -175,7 +175,7 @@ function Get-AUPDellCctk {
     try {
         $exe = Join-Path $work ([IO.Path]::GetFileName(([uri]$installer.Url).AbsolutePath))
         Write-AUPLog "  Downloading Dell Command | Configure $Version"
-        Invoke-WebRequest -Uri $installer.Url -OutFile $exe -UseBasicParsing -UserAgent 'winget-cli WindowsPackageManager/1.29 DesktopAppInstaller/Microsoft.DesktopAppInstaller'
+        [void](Save-AUPWebFile -Url $installer.Url -Destination $exe -UserAgent 'winget-cli WindowsPackageManager/1.29 DesktopAppInstaller/Microsoft.DesktopAppInstaller' -TimeoutSec 600)
         if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $installer.Sha256.ToUpperInvariant()) { throw "Dell Command | Configure: the download does not match the manifest's SHA256." }
         Assert-AUPDellSigned -Path $exe
         $process = Start-Process -FilePath $exe -ArgumentList "/s /e=`"$work\x`"" -PassThru -Wait -WindowStyle Hidden

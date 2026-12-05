@@ -61,6 +61,8 @@ foreach ($module in 'AUP.Core', 'AUP.Shared', 'AUP.Catalog', 'AUP.ConfigMgr', 'A
 }
 
 $settings = Get-AUPSettings -DataPath $DataPath
+
+Set-AUPRetryPolicy -Count $settings.RetryCount -DelaySeconds $settings.RetryDelaySeconds
 $userRole = Get-AUPUserRole -Settings $settings
 Write-AUPLog "User: $($userRole.User), role $($userRole.Role)"
 Assert-AUPRole -UserRole $userRole -Stage @($Stage | ForEach-Object { "Bios$_" })

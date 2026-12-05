@@ -318,6 +318,27 @@ Describe 'Invoke-AUPCatalogDownload' {
         $app.State.DownloadedVersion | Should BeExactly '2.0'
         $app.State.DownloadError | Should BeExactly 'Direct: 404'
     }
+    It 'keeps the apps it finished when a run stops partway, and the next run does only the rest' {
+        $resume = New-TestCatalog
+        foreach ($name in 'First', 'Second', 'Third') {
+            $record = New-AUPAppRecord -Id $name.ToLower() -AppName $name
+            $record.State.Status = 'UpdateAvailable'; $record.State.LatestVersion = '5.0'
+            $resume.Apps.Add($record)
+        }
+        Save-AUPCatalog $resume
+        # The run stops at the second app (a crash or a killed process, not a per-app failure)
+        $global:StopAt = 'Second'
+        Mock -ModuleName AUP.Catalog Save-AppInstaller -ParameterFilter { $Row.Application -eq $global:StopAt } { throw 'run stopped' }
+        { Invoke-AUPCatalogDownload -Catalog (Get-AUPCatalog -DataPath $resume.DataPath) -OutputDirectory (Join-Path $resume.DataPath 'Downloads') } | Should Throw 'run stopped'
+
+        $saved = Get-AUPCatalog -DataPath $resume.DataPath
+        ($saved.Apps | Where-Object Id -eq 'first').State.DownloadedVersion | Should BeExactly '5.0'
+        (@(Get-AUPDownloadCandidates -Catalog $saved) | ForEach-Object { $_.Id }) -join ',' | Should BeExactly 'second,third'
+
+        $global:StopAt = 'none'
+        $again = @(Invoke-AUPCatalogDownload -Catalog $saved -OutputDirectory (Join-Path $resume.DataPath 'Downloads'))
+        ($again | ForEach-Object { $_.Application }) -join ',' | Should BeExactly 'Second,Third'
+    }
 }
 
 Describe 'Settings' {

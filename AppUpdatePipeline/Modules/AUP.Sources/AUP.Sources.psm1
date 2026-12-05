@@ -204,7 +204,7 @@ function Get-LatestFromWinGetRepo {
     $first = $segments[0].Substring(0, 1).ToLower()
     $path = "manifests/$first/" + ($segments -join '/')
 
-    $listing = Invoke-RestMethod -Uri "https://api.github.com/repos/microsoft/winget-pkgs/contents/$path" -Headers (Get-GitHubHeaders)
+    $listing = Invoke-AUPWebRequest -Rest -Uri "https://api.github.com/repos/microsoft/winget-pkgs/contents/$path" -Headers (Get-GitHubHeaders)
 
     $folders = @($listing | Where-Object { $_.type -eq 'dir' } | ForEach-Object { [string]$_.name })
     $latest = Select-WinGetRepoVersion -FolderNames $folders
@@ -226,7 +226,7 @@ function Invoke-ChocolateyFeed {
     if ($elapsed -lt 500) { Start-Sleep -Milliseconds (500 - $elapsed) }
     $script:ChocolateyLastCall = Get-Date
 
-    $content = (Invoke-WebRequest -Uri "https://community.chocolatey.org/api/v2/$Query" -UseBasicParsing -TimeoutSec 60).Content
+    $content = (Invoke-AUPWebRequest -Uri "https://community.chocolatey.org/api/v2/$Query" -TimeoutSec 60).Content
     $feed = [xml]$content
 
     foreach ($entry in @($feed.feed.entry)) {
@@ -272,7 +272,7 @@ function Get-LatestFromGitHub {
     }
 
     # /releases/latest excludes drafts and prereleases
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Id/releases/latest" -Headers (Get-GitHubHeaders)
+    $release = Invoke-AUPWebRequest -Rest -Uri "https://api.github.com/repos/$Id/releases/latest" -Headers (Get-GitHubHeaders)
 
     $asset = $release.assets |
         Where-Object { $_.name -match '(x64|amd64|x86_64).*\.(msi|exe|msix)$' } |
@@ -306,7 +306,7 @@ function Get-LatestFromScoop {
     $repo = $script:ScoopBuckets[$bucket]
 
     if ($bucket -eq 'versions') {
-        $listing = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/contents/bucket" -Headers (Get-GitHubHeaders)
+        $listing = Invoke-AUPWebRequest -Rest -Uri "https://api.github.com/repos/$repo/contents/bucket" -Headers (Get-GitHubHeaders)
         $pattern = '^' + [regex]::Escape($app) + '[@-](.+)\.json$'
 
         $pinned = @()

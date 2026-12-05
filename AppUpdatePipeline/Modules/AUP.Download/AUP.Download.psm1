@@ -169,7 +169,7 @@ function Get-InstallerFromManifest {
     foreach ($fileName in "$Id.installer.yaml", "$Id.yaml") {
         $url = "$script:RawManifestRoot/$Folder/$fileName"
         try {
-            $yaml = (Invoke-WebRequest -Uri $url -UseBasicParsing -UserAgent $script:UserAgent).Content
+            $yaml = (Invoke-AUPWebRequest -Uri $url -UserAgent $script:UserAgent).Content
         }
         catch {
             continue
@@ -231,7 +231,8 @@ function Save-FromUrl {
 
     # No -PassThru: in Windows PowerShell 5.1 it also loads the whole file into memory, which
     # fails for installers over about 1 GB. A web page is detected from the file's first bytes.
-    Invoke-WebRequest -Uri $Url -OutFile $Destination -UseBasicParsing -UserAgent $script:UserAgent
+    # Retries transient failures and resumes an interrupted download when the server confirms the file is unchanged
+    [void](Save-AUPWebFile -Url $Url -Destination $Destination -UserAgent $script:UserAgent -TimeoutSec 600)
 
     if (Test-FileIsWebPage -Path $Destination) {
         Remove-Item -Path $Destination -Force
