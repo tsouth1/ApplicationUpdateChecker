@@ -31,8 +31,9 @@ function Select-LatestCandidate {
 
     $architecture = if ($Row.Architecture) { $Row.Architecture } else { $Arch }
 
-    # Without a Channel on the row, pre-release builds are left out, e.g. Chrome Canary or VS Code Insider
-    $preRelease = '^(?i)(beta|dev|canary|insiders?|preview|nightly|alpha|rc|test|unstable)$'
+    # Without a Channel on the row, pre-release builds are left out, e.g. Chrome Canary, VS Code
+    # Insider or Firefox "Developer" (matched by word, so "Developer" and "Beta Channel" count)
+    $preRelease = '(?i)\b(beta|dev|developer|devedition|canary|insiders?|preview|nightly|alpha|rc|test|unstable|aurora)\b'
     $filtered = @($Candidates |
         Where-Object { $_.Version } |
         Where-Object { if ($Row.Channel) { -not $_.Channel -or $_.Channel -eq $Row.Channel } else { $_.Channel -notmatch $preRelease } } |
@@ -45,11 +46,19 @@ function Select-LatestCandidate {
                 elseif ($candidate.Architecture -eq $architecture) { 0 }
                 elseif (-not $Row.Architecture -and $candidate.Architecture -eq 'x86') { 2 }
                 else { continue }
-        [pscustomobject]@{ Rank = $rank; Candidate = $candidate }
+        # An installer before a portable archive of the same release (Notepad++ ships both)
+        $typeRank = if ([string]$candidate.Type -match '^(?i)(zip|7z|rar|tar|gz|tgz|xz)$' -or [string]$candidate.URI -match '(?i)portable|\.(zip|7z)$') { 1 } else { 0 }
+        # English or language-neutral builds before other languages (Firefox has one per language)
+        $language = [string]$candidate.Language
+        $languageRank = if ($Row.PSObject.Properties['Language'] -and $Row.Language) { if ($language -eq $Row.Language) { 0 } else { 1 } }
+                        elseif (-not $language -or $language -match '^(?i)(en|en-us|neutral|multi|multilingual|all)$') { 0 }
+                        elseif ($language -match '^(?i)en-') { 1 }
+                        else { 2 }
+        [pscustomobject]@{ Rank = $rank; TypeRank = $typeRank; LanguageRank = $languageRank; Candidate = $candidate }
     }
 
     $best = $ranked |
-        Sort-Object -Property Rank, @{ Expression = { ConvertTo-ComparableVersion $_.Candidate.Version }; Descending = $true } |
+        Sort-Object -Property Rank, TypeRank, LanguageRank, @{ Expression = { ConvertTo-ComparableVersion $_.Candidate.Version }; Descending = $true } |
         Select-Object -First 1
 
     if (-not $best -and @($Candidates).Count) {
@@ -423,7 +432,17 @@ function Find-WinGetId {
                 else { '' }
 
     $scored = foreach ($candidate in $candidates) {
-        $nameKey = ConvertTo-MatchKey $candidate.Name
+        # Locale variants: "Mozilla Firefox (en-US)" is the plain name, "Mozilla Firefox (id)"
+        # (Mozilla.Firefox.id) another language edition, unless the AppName names that language
+        $candidateName = $candidate.Name
+        $localeConflict = $false
+        # Case-sensitive: a lower-case language tag, not e.g. (ARM) or (MSIX)
+        if ($candidateName -cmatch '^(.*\S)\s*\(([a-z]{2,3}(?:-[A-Za-z]{2,4})?)\)$') {
+            $baseName = $Matches[1]; $tag = $Matches[2]
+            if ($tag -match '^(?i)en(-us)?$') { $candidateName = $baseName }
+            elseif ($Row.AppName -notmatch "(?i)\b$([regex]::Escape($tag))\b") { $localeConflict = $true }
+        }
+        $nameKey = ConvertTo-MatchKey $candidateName
         $idSegments = @($candidate.Id -split '\.')
         $idPublisherKey = ConvertTo-MatchKey $idSegments[0]
 
@@ -448,7 +467,7 @@ function Find-WinGetId {
         if ($nameMatch -eq 'exact')  { $score += 6 }
         if ($nameMatch -eq 'prefix') { $score += 2 }
         if ($publisherMatch)         { $score += 3 }
-        if ($conflict)               { $score -= 6 }
+        if ($conflict -or $localeConflict) { $score -= 6 }
 
         [pscustomobject]@{
             Id = $candidate.Id; Name = $candidate.Name; Score = $score
@@ -458,7 +477,7 @@ function Find-WinGetId {
 
     $best = $scored |
         Where-Object { $_.Score -ge 5 } |
-        Sort-Object -Property @{ Expression = 'Score'; Descending = $true }, @{ Expression = { $_.Name.Length } } |
+        Sort-Object -Property @{ Expression = 'Score'; Descending = $true }, @{ Expression = { $_.Name.Length } }, @{ Expression = { $_.Id.Length } } |
         Select-Object -First 1
     if (-not $best) { return $null }
 
@@ -492,7 +511,10 @@ function Find-EvergreenName {
                  else { '' }
         if (-not $match) { continue }
 
-        $publisherMatch = $publisherKey.Length -ge 3 -and ($appKey.StartsWith($publisherKey) -or $nameKey.StartsWith($publisherKey))
+        # The publisher only counts as evidence when it is not just the start of the app name:
+        # for "Git" by "The Git Development Community" every "Git..." entry would match (GitHub CLI)
+        $publisherMatch = $publisherKey.Length -ge 3 -and -not $queryKey.StartsWith($publisherKey) -and
+            ($appKey.StartsWith($publisherKey) -or $nameKey.StartsWith($publisherKey))
 
         # Numbers in the Evergreen name that the AppName lacks point to another edition, e.g. 1Password7
         $conflict = @([regex]::Matches($entry.Name, '\d+') | Where-Object { $_.Value.TrimStart('0') -notin $nameNumbers }).Count -gt 0

@@ -2,7 +2,8 @@
 # The window itself needs an STA thread and a desktop; these tests cover the logic behind it
 # and load the XAML in a separate STA process.
 $moduleRoot = Join-Path $PSScriptRoot '..\Modules'
-Import-Module (Join-Path $moduleRoot 'AUP.Gui\AUP.Gui.psd1') -Force
+# AUP.Shared before AUP.Catalog (shared lock state); AUP.Gui does not re-export catalog functions
+foreach ($name in 'AUP.Shared', 'AUP.Catalog', 'AUP.Gui') { Import-Module (Join-Path $moduleRoot "$name\$name.psd1") -Force }
 
 Describe 'GUI actions' {
     It 'knows every button action and rejects others' {
