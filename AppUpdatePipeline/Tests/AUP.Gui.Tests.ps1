@@ -251,3 +251,93 @@ Write-Progress -Id 1 -Activity 'Web request' -Status 'Reading stream'
         $job.Progress.StatusDescription | Should BeExactly '2 of 5: Git'
     }
 }
+
+Describe 'Grid rows, presets and summary (UI-2)' {
+    It 'counts pipeline steps only when they are for the latest version' {
+        InModuleScope AUP.Gui {
+            $row = [pscustomobject]@{ Status = 'UpdateAvailable'; Latest = '2.0'; Downloaded = '1.0'; Scan = 'Pass'; Approval = 'Approved'
+                Packaged = '1.0'; Published = '1.0'; Test = 'Passed'; Lab = ''; Promoted = '1.0' }
+            (@(Get-AUPGuiPipelineSteps -Row $row) | Where-Object { $_.State -ne 'Todo' }).Count | Should Be 0
+            (Get-AUPGuiStage -Row $row -Steps @(Get-AUPGuiPipelineSteps -Row $row)).Text | Should BeExactly 'To download'
+        }
+    }
+    It 'names the first step that is stuck or still to do' {
+        InModuleScope AUP.Gui {
+            function Stage([hashtable]$Values) {
+                $base = @{ Status = 'UpdateAvailable'; Latest = '2.0'; Downloaded = '2.0'; Scan = 'Pass'; Approval = 'Not needed'
+                    Packaged = '2.0'; Published = '2.0'; Test = 'Passed'; Lab = ''; Promoted = '2.0' }
+                foreach ($key in $Values.Keys) { $base[$key] = $Values[$key] }
+                $row = [pscustomobject]$base
+                Get-AUPGuiStage -Row $row -Steps @(Get-AUPGuiPipelineSteps -Row $row)
+            }
+            (Stage @{}).Text | Should BeExactly 'Promoted'
+            (Stage @{}).Level | Should BeExactly 'Done'
+            (Stage @{ Scan = 'Blocked' }).Text | Should BeExactly 'Scan blocked'
+            (Stage @{ Scan = 'Blocked' }).Level | Should BeExactly 'Fail'
+            (Stage @{ Approval = 'Needed' }).Text | Should BeExactly 'Needs approval'
+            (Stage @{ Approval = '' }).Text | Should BeExactly 'To analyze'
+            (Stage @{ Test = 'Failed' }).Text | Should BeExactly 'Test failed'
+            (Stage @{ Test = 'Running (Install)' }).Text | Should BeExactly 'Testing'
+            (Stage @{ Published = ''; Test = ''; Lab = 'Failed' }).Text | Should BeExactly 'To publish'
+            (Stage @{ Promoted = '' }).Text | Should BeExactly 'To promote'
+            (Stage @{ Status = 'UpToDate' }).Text | Should BeExactly ''
+        }
+    }
+    It 'adds friendly status, KEV, overdue and attention fields to a status row' {
+        $row = [pscustomobject]@{ Status = 'SourceBroken'; Latest = ''; KEV = $true; Overdue = $false }
+        $out = & (Get-Module AUP.Gui) { param($Row) $Row | ConvertTo-AUPGuiRow } $row
+        $out.StatusText | Should BeExactly 'Source broken'
+        $out.Exploited | Should BeExactly 'Yes'
+        $out.OverdueText | Should BeExactly 'No'
+        $out.Stage | Should BeExactly ''
+        $out.Attention | Should BeExactly 'No'
+        $blank = InModuleScope AUP.Gui { [pscustomobject]@{ Status = ''; KEV = $null; Overdue = $true } | ConvertTo-AUPGuiRow }
+        $blank.StatusText | Should BeExactly 'Not checked'
+        $blank.Exploited | Should BeExactly ''
+        $blank.OverdueText | Should BeExactly 'Yes'
+    }
+    It 'shows the preset columns plus Exclude and App, in grid order' {
+        InModuleScope AUP.Gui {
+            $all = @('Exclude', 'App', 'Id', 'Publisher', 'Deployed', 'Latest', 'Status', 'Pipeline', 'CVEs', 'KEV', 'Downloaded')
+            (Get-AUPGuiPresetColumns -Preset Overview -All $all) -join ',' | Should BeExactly 'Exclude,App,Deployed,Latest,Status,Pipeline,KEV'
+            (Get-AUPGuiPresetColumns -Preset All -All $all).Count | Should Be $all.Count
+            { Get-AUPGuiPresetColumns -Preset Nope -All $all } | Should Throw 'Unknown column preset'
+        }
+    }
+    It 'names only columns the grid has in its presets, and has a control for every chip' {
+        [xml]$xaml = Get-Content -Raw -Path (Join-Path $moduleRoot 'AUP.Gui\MainWindow.xaml')
+        $headers = @($xaml.SelectNodes('//*[local-name()="DataGrid"]//*[@Header]') | ForEach-Object { $_.Header })
+        $names = @($xaml.SelectNodes('//*[@*[local-name()="Name"]]') | ForEach-Object { $_.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml') })
+        & (Get-Module AUP.Gui) {
+            param($Headers, $Names)
+            foreach ($preset in $script:ColumnPresets.Values) { foreach ($column in $preset) { if ($column -ne '*') { $Headers -contains $column | Should Be $true } } }
+            foreach ($column in $script:FixedColumns) { $Headers -contains $column | Should Be $true }
+            foreach ($chip in $script:Chips.Keys) { $Names -contains $chip | Should Be $true }
+        } $headers $names
+    }
+    It 'counts the summary over apps that are not excluded, and toggles chip filters' {
+        InModuleScope AUP.Gui {
+            $rows = @(
+                [pscustomobject]@{ Ignored = $false; StatusText = 'Update available'; Exploited = 'Yes'; OverdueText = 'Yes'; Attention = 'No' }
+                [pscustomobject]@{ Ignored = $false; StatusText = 'Source broken';    Exploited = '';    OverdueText = 'No';  Attention = 'No' }
+                [pscustomobject]@{ Ignored = $true;  StatusText = 'Update available'; Exploited = 'Yes'; OverdueText = 'Yes'; Attention = 'Yes' }
+            )
+            $summary = Get-AUPGuiSummary -Rows $rows
+            $summary.Apps | Should Be 2
+            $summary.ChipUpdates | Should Be 1
+            $summary.ChipKev | Should Be 1
+            $summary.ChipAction | Should Be 0
+            $summary.ChipSource | Should Be 1
+
+            $filters = @{}
+            Set-AUPGuiChipFilter -Name ChipSource -On $true -Filters $filters
+            Test-AUPGuiChipActive -Name ChipSource -Filters $filters | Should Be $true
+            Test-AUPGuiChipActive -Name ChipUpdates -Filters $filters | Should Be $false   # same column, other values
+            (@($rows | Where-Object { Test-AUPGuiRowFilter -Row $_ -Filters $filters })).Count | Should Be 1
+            Set-AUPGuiChipFilter -Name ChipUpdates -On $true -Filters $filters   # replaces the Status filter
+            Test-AUPGuiChipActive -Name ChipSource -Filters $filters | Should Be $false
+            Set-AUPGuiChipFilter -Name ChipUpdates -On $false -Filters $filters
+            $filters.Count | Should Be 0
+        }
+    }
+}

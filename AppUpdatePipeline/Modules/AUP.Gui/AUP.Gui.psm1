@@ -626,7 +626,7 @@ function Update-AUPGuiCatalog {
     $state.Settings = Get-AUPSettings -DataPath $state.DataPath
     $state.Catalog = Get-AUPCatalog -DataPath $state.DataPath
     $state.CatalogStamp = Get-AUPGuiCatalogStamp
-    $state.Rows = @(Get-AUPCatalogStatus -Catalog $state.Catalog -ReviewEveryDays $state.Settings.ReviewEveryDays)
+    $state.Rows = @(Get-AUPCatalogStatus -Catalog $state.Catalog -ReviewEveryDays $state.Settings.ReviewEveryDays | ConvertTo-AUPGuiRow)
     $state.Role = Get-AUPUserRole -Settings $state.Settings
     $state.Controls.RoleText.Text = "$($state.Role.User): $($state.Role.Role)" + $(if (-not $state.Role.Configured) { ' (no role groups set)' } elseif ($state.Role.Group) { " via $($state.Role.Group)" })
     if (-not $state.Job) { Set-AUPGuiBusy -Busy $false }
@@ -644,6 +644,275 @@ function Update-AUPGuiTitle {
     $shown = if (Test-AUPGuiFiltered) { ", $(@($state.VisibleRows).Count) shown by the filters" } else { '' }
     $state.Window.Title = "AppUpdatePipeline - $($state.Catalog.Apps.Count) app(s)$(if ($ignoredCount) { ", $ignoredCount excluded" })$shown - $($state.DataPath)"
 }
+
+#region Grid rows, presets and summary (UI-2)
+
+# Friendly text for the catalog's check status
+$script:StatusText = @{
+    UpdateAvailable = 'Update available'; UpToDate = 'Up to date'; Unknown = 'Unknown version'
+    NoSourceFound = 'No source found'; SourceBroken = 'Source broken'; '' = 'Not checked'
+}
+
+# The pipeline steps of an update, in order, with the Stage text when a step is still to do
+$script:PipelineSteps = @(
+    @{ Name = 'Download'; Todo = 'To download' }
+    @{ Name = 'Scan';     Todo = 'To scan' }
+    @{ Name = 'Approve';  Todo = 'To analyze' }
+    @{ Name = 'Package';  Todo = 'To package' }
+    @{ Name = 'Publish';  Todo = 'To publish' }
+    @{ Name = 'Test';     Todo = 'To test' }
+    @{ Name = 'Promote';  Todo = 'To promote' }
+)
+
+function Get-AUPGuiPipelineSteps {
+    # The state of each pipeline step for the row's latest version: Done, Warn, Fail, Run or Todo.
+    # A step's result only counts when it is for the latest version (a scan of the downloaded
+    # latest installer, a test of the published latest version), so old results never look done.
+    param([Parameter(Mandatory)]$Row)
+
+    $latest = [string]$Row.Latest
+    $downloaded = $latest -and [string]$Row.Downloaded -eq $latest
+    $packaged = $latest -and [string]$Row.Packaged -eq $latest
+    $published = $latest -and [string]$Row.Published -eq $latest
+
+    $states = [ordered]@{}
+    $states.Download = if ($downloaded) { 'Done' } else { 'Todo' }
+    $states.Scan = if (-not $downloaded) { 'Todo' } else {
+        switch ([string]$Row.Scan) { 'Pass' { 'Done' } 'Review' { 'Warn' } 'Blocked' { 'Fail' } default { 'Todo' } }
+    }
+    $states.Approve = if (-not $downloaded) { 'Todo' } else {
+        switch ([string]$Row.Approval) { 'Approved' { 'Done' } 'Not needed' { 'Done' } 'Needed' { 'Warn' } default { 'Todo' } }
+    }
+    $states.Package = if ($packaged) { 'Done' } else { 'Todo' }
+    $states.Publish = if ($published) { 'Done' } else { 'Todo' }
+    $test = [string]$Row.Test
+    $states.Test = if ($published -and $test -eq 'Passed') { 'Done' }
+        elseif ($published -and $test -eq 'Failed') { 'Fail' }
+        elseif ($published -and $test -like 'Running*') { 'Run' }
+        elseif ($published -and $test -eq 'Inconclusive') { 'Warn' }
+        elseif ($packaged -and [string]$Row.Lab -eq 'Failed') { 'Fail' }
+        else { 'Todo' }
+    $states.Promote = if ($latest -and [string]$Row.Promoted -eq $latest) { 'Done' } else { 'Todo' }
+
+    foreach ($step in $script:PipelineSteps) {
+        $state = $states[$step.Name]
+        $word = @{ Done = 'done'; Warn = 'needs a look'; Fail = 'failed'; Run = 'running'; Todo = 'not done' }[$state]
+        [pscustomobject]@{ Name = $step.Name; State = $state; Tip = "$($step.Name): $word" }
+    }
+}
+
+function Get-AUPGuiStage {
+    # One line for the Pipeline column: the first step that is not done, as a problem
+    # ("Scan blocked") or as what comes next ("To package"); "Promoted" when every step is done.
+    # Level: Fail, Warn, Run, Todo or Done. Blank for apps without an update.
+    param([Parameter(Mandatory)]$Row, [Parameter(Mandatory)]$Steps)
+
+    if ($Row.Status -ne 'UpdateAvailable') { return [pscustomobject]@{ Text = ''; Level = '' } }
+    foreach ($step in $Steps) {
+        if ($step.State -eq 'Done') { continue }
+        $text = switch ("$($step.Name)/$($step.State)") {
+            'Scan/Fail'    { 'Scan blocked' }
+            'Scan/Warn'    { 'Scan: review' }
+            'Approve/Warn' { 'Needs approval' }
+            'Test/Fail'    { if ([string]$Row.Test -eq 'Failed') { 'Test failed' } else { 'Lab test failed' } }
+            'Test/Warn'    { 'Test inconclusive' }
+            'Test/Run'     { 'Testing' }
+            default        { ($script:PipelineSteps | Where-Object { $_.Name -eq $step.Name }).Todo }
+        }
+        return [pscustomobject]@{ Text = $text; Level = $step.State }
+    }
+    return [pscustomobject]@{ Text = 'Promoted'; Level = 'Done' }
+}
+
+function ConvertTo-AUPGuiRow {
+    # Adds the grid's display fields to a Get-AUPCatalogStatus row: StatusText, Exploited
+    # (Yes/No/blank when CVEs were not checked), OverdueText, Steps, Stage, StageLevel and
+    # Attention (Yes when a step failed or needs a look). The row itself is returned.
+    param([Parameter(Mandatory, ValueFromPipeline)]$Row)
+    process {
+        $status = [string]$Row.Status
+        $text = if ($script:StatusText.ContainsKey($status)) { $script:StatusText[$status] } else { $status }
+        $steps = @(Get-AUPGuiPipelineSteps -Row $Row)
+        $stage = Get-AUPGuiStage -Row $Row -Steps $steps
+        $exploited = if ($null -eq $Row.KEV) { '' } elseif ($Row.KEV) { 'Yes' } else { 'No' }
+        $fields = [ordered]@{
+            StatusText  = $text
+            Exploited   = $exploited
+            OverdueText = if ($Row.Overdue) { 'Yes' } else { 'No' }
+            Steps       = $steps
+            Stage       = $stage.Text
+            StageLevel  = $stage.Level
+            Attention   = if ($stage.Level -in 'Fail', 'Warn') { 'Yes' } else { 'No' }
+        }
+        foreach ($name in $fields.Keys) { $Row | Add-Member -NotePropertyName $name -NotePropertyValue $fields[$name] -Force }
+        $Row
+    }
+}
+
+# Column sets. Columns are named by their XAML header; Exclude and App are always shown.
+$script:ColumnPresets = [ordered]@{
+    Overview = @('Deployed', 'Latest', 'Status', 'KEV', 'Max CVSS', 'Pipeline', 'Days', 'Overdue')
+    Security = @('Deployed', 'Latest', 'Status', 'CVEs', 'Max CVSS', 'KEV', 'Fixed', 'Days', 'Overdue')
+    Pipeline = @('Latest', 'Status', 'Pipeline', 'Downloaded', 'Scan', 'Installer', 'Approval', 'Packaged', 'Format', 'Published', 'Lab', 'Test', 'Promoted')
+    All      = @('*')
+}
+$script:FixedColumns = @('Exclude', 'App')
+
+function Get-AUPGuiPresetColumns {
+    # The headers a preset shows, out of -All (the grid's column headers, in order)
+    param([Parameter(Mandatory)][string]$Preset, [Parameter(Mandatory)][string[]]$All)
+    if (-not $script:ColumnPresets.Contains($Preset)) { throw "Unknown column preset '$Preset'." }
+    $wanted = $script:ColumnPresets[$Preset]
+    @($All | Where-Object { $_ -in $script:FixedColumns -or $wanted -contains '*' -or $wanted -contains $_ })
+}
+
+# Summary chips: the filter each one sets (property and allowed values)
+$script:Chips = [ordered]@{
+    ChipUpdates = @{ Property = 'StatusText'; Values = @('Update available'); Label = 'Updates available' }
+    ChipKev     = @{ Property = 'Exploited';  Values = @('Yes'); Label = 'Known exploited' }
+    ChipOverdue = @{ Property = 'OverdueText'; Values = @('Yes'); Label = 'Overdue' }
+    ChipAction  = @{ Property = 'Attention';  Values = @('Yes'); Label = 'Needs action' }
+    ChipSource  = @{ Property = 'StatusText'; Values = @('Source broken', 'No source found', 'Unknown version'); Label = 'Source problems' }
+}
+
+function Get-AUPGuiSummary {
+    # Counts for the summary chips, over the rows that are not excluded
+    param([object[]]$Rows)
+    $active = @($Rows | Where-Object { -not $_.Ignored })
+    $counts = [ordered]@{ Apps = $active.Count }
+    foreach ($name in $script:Chips.Keys) {
+        $chip = $script:Chips[$name]
+        $counts[$name] = @($active | Where-Object { $chip.Values -contains [string]$_.($chip.Property) }).Count
+    }
+    [pscustomobject]$counts
+}
+
+function Test-AUPGuiChipActive {
+    # $true when the column filters hold exactly the chip's filter
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][hashtable]$Filters)
+    $chip = $script:Chips[$Name]
+    $filter = $Filters[$chip.Property]
+    if (-not $filter -or $null -eq $filter.Values -or $null -ne $filter.Min -or $null -ne $filter.Max) { return $false }
+    if ($filter.Values.Count -ne $chip.Values.Count) { return $false }
+    foreach ($value in $chip.Values) { if (-not $filter.Values.Contains($value)) { return $false } }
+    return $true
+}
+
+function Set-AUPGuiChipFilter {
+    # Turns a chip's filter on (replacing any filter on the same column) or off
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][bool]$On, [Parameter(Mandatory)][hashtable]$Filters)
+    $chip = $script:Chips[$Name]
+    if ($On) {
+        $set = New-Object 'System.Collections.Generic.HashSet[string]'
+        foreach ($value in $chip.Values) { [void]$set.Add($value) }
+        $Filters[$chip.Property] = @{ Values = $set; Min = $null; Max = $null }
+    }
+    else { [void]$Filters.Remove($chip.Property) }
+}
+
+function Update-AUPGuiSummary {
+    # Fills the chips' counts, marks the active ones, and shows how many rows the filters leave
+    $state = $script:State
+    $c = $state.Controls
+    $summary = Get-AUPGuiSummary -Rows $state.Rows
+    $c.SummaryApps.Text = "$($summary.Apps) app(s)"
+    foreach ($name in $script:Chips.Keys) {
+        $count = $summary.$name
+        $active = Test-AUPGuiChipActive -Name $name -Filters $state.ColumnFilters
+        $c[$name].Content = "$($script:Chips[$name].Label)  $count"
+        $c[$name].IsChecked = $active
+        # A chip with nothing to show is hidden, unless its filter is on (so it can be turned off)
+        $c[$name].Visibility = if ($count -gt 0 -or $active) { 'Visible' } else { 'Collapsed' }
+    }
+    $c.SummaryFiltered.Text = if (Test-AUPGuiFiltered) { "Showing $(@($state.VisibleRows).Count) of $(@(Select-AUPGuiRows -Unfiltered).Count)" } else { '' }
+}
+
+function Invoke-AUPGuiChip {
+    # A chip click: toggles its filter and refreshes the grid
+    param([Parameter(Mandatory)][string]$Name)
+    $state = $script:State
+    $on = -not (Test-AUPGuiChipActive -Name $Name -Filters $state.ColumnFilters)
+    Set-AUPGuiChipFilter -Name $Name -On $on -Filters $state.ColumnFilters
+    Update-AUPGuiGrid -SelectIds @(Get-AUPGuiSelectedIds)
+}
+
+function Get-AUPGuiColumnHeader {
+    # A grid column's name: its XAML header (kept in Tag once the filter button replaces it)
+    param([Parameter(Mandatory)]$Column)
+    if ($Column.Header -is [string]) { return $Column.Header }
+    return [string]$Column.Header.Tag
+}
+
+function Set-AUPGuiColumnPreset {
+    # Shows the columns of a preset (or, for Custom, leaves them) and remembers it for the user
+    param([Parameter(Mandatory)][string]$Preset, [switch]$NoSave)
+    $state = $script:State
+    $c = $state.Controls
+    if ($Preset -ne 'Custom') {
+        $all = @($c.AppGrid.Columns | ForEach-Object { Get-AUPGuiColumnHeader $_ })
+        $shown = Get-AUPGuiPresetColumns -Preset $Preset -All $all
+        foreach ($column in $c.AppGrid.Columns) {
+            $column.Visibility = if ((Get-AUPGuiColumnHeader $column) -in $shown) { 'Visible' } else { 'Collapsed' }
+        }
+        if (-not $NoSave) {
+            try {
+                New-Item -Path 'HKCU:\Software\AppUpdatePipeline' -Force | Out-Null
+                Set-ItemProperty -Path 'HKCU:\Software\AppUpdatePipeline' -Name 'GridPreset' -Value $Preset
+            } catch { }
+        }
+    }
+    $state.Preset = $Preset
+    $state.SettingPreset = $true
+    try { $c.ColumnPreset.SelectedItem = $Preset } finally { $state.SettingPreset = $false }
+    Update-AUPGuiColumnMenu
+}
+
+function Update-AUPGuiColumnMenu {
+    # Ticks the Columns menu items of the visible columns
+    $c = $script:State.Controls
+    foreach ($item in $c.DdColumns.Items) {
+        $column = $item.Tag
+        $item.IsChecked = $column.Visibility -eq 'Visible'
+    }
+}
+
+function Initialize-AUPGuiColumnChooser {
+    # The Columns menu: one tickable item per column (not Exclude and App, which always show)
+    $state = $script:State
+    $c = $state.Controls
+    foreach ($preset in @($script:ColumnPresets.Keys) + 'Custom') { [void]$c.ColumnPreset.Items.Add($preset) }
+    foreach ($column in $c.AppGrid.Columns) {
+        $header = Get-AUPGuiColumnHeader $column
+        if ($header -in $script:FixedColumns) { continue }
+        $item = New-Object Windows.Controls.MenuItem
+        $item.Header = $header
+        $item.IsCheckable = $true
+        $item.StaysOpenOnClick = $true
+        $item.Tag = $column
+        $item.Add_Click({
+            param($sender)
+            Invoke-AUPGuiSafely {
+                $sender.Tag.Visibility = if ($sender.IsChecked) { 'Visible' } else { 'Collapsed' }
+                Set-AUPGuiColumnPreset -Preset 'Custom'
+            }
+        })
+        [void]$c.DdColumns.Items.Add($item)
+    }
+    $c.ColumnPreset.Add_SelectionChanged({
+        $state = $script:State
+        if ($state.SettingPreset -or -not $state.Controls.ColumnPreset.SelectedItem) { return }
+        Invoke-AUPGuiSafely { Set-AUPGuiColumnPreset -Preset ([string]$script:State.Controls.ColumnPreset.SelectedItem) }
+    })
+    foreach ($name in $script:Chips.Keys) {
+        $c[$name].Tag = $name
+        $c[$name].Add_Click({ param($sender) Invoke-AUPGuiSafely { Invoke-AUPGuiChip -Name $sender.Tag } })
+    }
+    $saved = (Get-ItemProperty -Path 'HKCU:\Software\AppUpdatePipeline' -Name GridPreset -ErrorAction SilentlyContinue).GridPreset
+    $preset = if ($saved -and $script:ColumnPresets.Contains([string]$saved)) { [string]$saved } else { 'Overview' }
+    Set-AUPGuiColumnPreset -Preset $preset -NoSave
+}
+
+#endregion
 
 #region Column filters (Excel-style)
 
@@ -679,15 +948,17 @@ function Test-AUPGuiRowFilter {
 }
 
 function Select-AUPGuiRows {
-    # The rows the grid shows: Show ignored, the filter box, then the column filters
-    param([string]$Except)
+    # The rows the grid shows: Show ignored, the filter box, then the column filters.
+    # -Unfiltered: only Show ignored (the rows the filters choose from).
+    param([string]$Except, [switch]$Unfiltered)
     $state = $script:State
     $rows = $state.Rows
     # Ignored apps are hidden unless "Show ignored" is ticked
     if (-not $state.Controls.ChkShowIgnored.IsChecked) { $rows = @($rows | Where-Object { -not $_.Ignored }) }
+    if ($Unfiltered) { return $rows }
     $filter = $state.Controls.FilterBox.Text
     if ($filter) {
-        $rows = @($rows | Where-Object { $_.Id -like "*$filter*" -or $_.AppName -like "*$filter*" -or $_.Status -like "*$filter*" -or $_.Publisher -like "*$filter*" })
+        $rows = @($rows | Where-Object { $_.Id -like "*$filter*" -or $_.AppName -like "*$filter*" -or $_.StatusText -like "*$filter*" -or $_.Publisher -like "*$filter*" -or $_.Stage -like "*$filter*" })
     }
     if ($state.ColumnFilters.Count) {
         $filters = $state.ColumnFilters
@@ -713,6 +984,7 @@ function Initialize-AUPGuiColumnFilters {
         $title = [string]$column.Header
         $panel = New-Object Windows.Controls.StackPanel
         $panel.Orientation = 'Horizontal'
+        $panel.Tag = $title   # the column's name for presets (Get-AUPGuiColumnHeader)
         $label = New-Object Windows.Controls.TextBlock
         $label.Text = $title.ToUpper()
         $label.VerticalAlignment = 'Center'
@@ -865,6 +1137,7 @@ function Update-AUPGuiGrid {
         foreach ($row in $grid.Items) { if ($SelectIds -contains $row.Id) { [void]$grid.SelectedItems.Add($row) } }
     }
     Update-AUPGuiFilterGlyphs
+    Update-AUPGuiSummary
     if ($state.Catalog) { Update-AUPGuiTitle }
     Show-AUPGuiDetail
 }
@@ -1394,6 +1667,8 @@ function Initialize-AUPMainWindow {
         VisibleRows     = @()
         LogHeight       = 220
         LogVisible      = $false
+        Preset          = 'Overview'
+        SettingPreset   = $false
     }
     $state = $script:State
     $c = $state.Controls
@@ -1404,6 +1679,7 @@ function Initialize-AUPMainWindow {
     foreach ($scope in 'All apps', 'Selected apps', 'Visible apps (filtered)') { [void]$c.RunScope.Items.Add($scope) }
     $c.RunScope.SelectedIndex = 0
     Initialize-AUPGuiColumnFilters
+    Initialize-AUPGuiColumnChooser
     $c.FilterOk.Add_Click({ Invoke-AUPGuiSafely { Save-AUPGuiColumnFilter } })
     $c.FilterCancel.Add_Click({ $script:State.Controls.FilterPopup.IsOpen = $false })
     $c.FilterClear.Add_Click({ Invoke-AUPGuiSafely { Clear-AUPGuiFilters -Property $script:State.FilterEdit.Property } })

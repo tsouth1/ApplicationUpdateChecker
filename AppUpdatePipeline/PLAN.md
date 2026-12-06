@@ -598,7 +598,7 @@ Findings from the screenshots of the phase 5 GUI: about 25 equal-weight buttons 
 | Phase | Scope | Status |
 |---|---|---|
 | UI-1. Toolbar and layout | Command bar grouped by workflow (Catalog, Prepare with Check to Package as the main action, Deliver, Tools); Run on, Force and the filter box in their own row; smaller tab headers; collapsible log pane that opens when a stage starts and shows per-app progress | **Built**, awaiting review; see [UI-1 notes](#ui-1-notes) |
-| UI-2. Grid readability | Display name; friendly status badges; KEV badge only when true; one compact pipeline step column replacing Downloaded to Promoted; column presets (Overview, Security, Pipeline, All) and a column chooser; summary strip ("7 updates · 4 KEV · 2 overdue") whose counts apply the matching column filter | Planned |
+| UI-2. Grid readability | Display name; friendly status badges; KEV badge only when true; one compact pipeline step column replacing Downloaded to Promoted; column presets (Overview, Security, Pipeline, All) and a column chooser; summary strip ("7 updates · 4 KEV · 2 overdue") whose counts apply the matching column filter | **Built**, awaiting review; see [UI-2 notes](#ui-2-notes) |
 | UI-3. Detail pane | Sectioned key/value cards (Version, CVEs, Download, Scan, Package, Deployment); CVE list with severity and KEV markers and NVD links; copy buttons for paths; **the selected-app actions (Approve switches, Override scan, Supersede, Promote) move here** | Planned |
 | UI-4. Settings | Section navigation; friendly labels with the raw key as tooltip; unsaved-changes marker and prompt; calmer keys box with the BIOS keys added | Planned |
 | UI-5. Polish and accessibility | Shortcuts (F5, Ctrl+F, Esc cancels a run), AutomationProperties names, state never shown by colour alone, theme toggle fix, 125%/150% DPI check, refreshed `docs/screenshots` and README | Planned |
@@ -620,6 +620,23 @@ Findings from the screenshots of the phase 5 GUI: about 25 equal-weight buttons 
 **Verified:** 520 Pester tests pass in Windows PowerShell 5.1 (7 new). Rendered light and dark, idle and during a run; enablement checked for Admin, Viewer (only Export CSV), during a run, and with two apps selected. A real Scan run through the GUI job showed "Scan: 1 of 7: 7-Zip" to "7 of 7: Git" and cleared at the end.
 
 **Not verified:** clicking through the menus on a desktop session (renders were offscreen); the `docs/screenshots` images still show the old layout (refreshed in UI-5).
+
+Committed as 2e44bfc.
+
+### UI-2 notes
+
+**Built 2026-12-05 (GUI only; `Get-AUPCatalogStatus` and the CLI Status stage are unchanged):**
+- `ConvertTo-AUPGuiRow` adds display fields to each status row: `StatusText` (Update available, Up to date, Unknown version, No source found, Source broken, Not checked), `Exploited` and `OverdueText` (Yes/No), `Steps`, `Stage`, `StageLevel` and `Attention`. Column filters and the filter box use these fields, so their value lists read the same as the cells.
+- **Pipeline column:** seven dots (Download, Scan, Approve, Package, Publish, Test, Promote): filled green when done, hollow when to do, orange or red for a problem, accent while testing; each has a tooltip. The text is the first step not done: a problem (Scan blocked, Scan: review, Needs approval, Test failed, Lab test failed, Test inconclusive, Testing) or the next step (To download ... To promote), else Promoted. A step only counts for the **latest** version (scan and approval of the downloaded latest installer, a test of the published latest version), so old results never look done. Blank for apps without an update.
+- Columns: **App** (display name) first; Id only in All. KEV and Overdue are badges shown only when true. Publisher is capped at 170 px.
+- **View** presets: Overview (Deployed, Latest, Status, Pipeline, Max CVSS, KEV, Days, Overdue), Security (adds CVEs and Fixed, drops Pipeline), Pipeline (Latest, Status, Pipeline and the stage columns), All; Exclude and App always show. Publisher is left out of Overview and Security so they fit a 1440 px window next to the detail pane. The preset is remembered per user in `HKCU:\Software\AppUpdatePipeline\GridPreset` (like the theme); the **Columns** menu ticks single columns, which makes the view Custom for the session without changing the remembered preset. Filters are still not remembered.
+- **Summary chips:** app count, Updates available, Known exploited, Overdue, Needs action (a failed or to-review step), Source problems; counted over apps that are not excluded, hidden at 0 unless on. A chip toggles its filter (replacing another filter on the same column) and lights up while it is on; "Showing 4 of 7" appears whenever filters limit the grid. Filters on columns the view hides still apply; the chips, "Showing x of y" and Clear filters show and remove them.
+
+**Verified:** 526 Pester tests pass in Windows PowerShell 5.1 (6 new). Rendered Overview, Pipeline with the KEV chip on, and Security in dark; chip on/off, preset save and restore across a reopen, and the Columns menu (Custom, saved preset kept) checked live; the test `GridPreset` value was removed afterwards.
+
+**Not verified:** a catalog with blocked scans, failed tests or source problems (the demo data has one Review scan only); clicking on a desktop session.
+
+**Found for UI-3:** with no app selected the recipe box keeps the previous app's values (disabled). Pre-existing; to fix with the detail pane rework.
 
 ## Risks and open items
 
