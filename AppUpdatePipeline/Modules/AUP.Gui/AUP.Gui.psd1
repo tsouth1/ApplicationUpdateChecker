@@ -10,6 +10,8 @@
         'ConvertTo-AUPGuiParameters'
         'Format-AUPGuiConfirm'
         'Test-AUPGuiActionAllowed'
+        'Get-AUPGuiActionControls'
+        'Format-AUPGuiProgress'
         'Start-AUPGuiJob'
         'Receive-AUPGuiJob'
         'Stop-AUPGuiJob'

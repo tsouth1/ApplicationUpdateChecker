@@ -79,3 +79,20 @@ Describe 'Set-AUPLogHandler' {
         $script:received | Should BeExactly 'WARN|hello'
     }
 }
+
+Describe 'Write-AUPProgress' {
+    It 'writes per-app progress records with the fixed Id, and a completion record' {
+        $shell = [powershell]::Create()
+        try {
+            [void]$shell.AddScript("Import-Module '$((Join-Path $moduleRoot 'AUP.Core\AUP.Core.psd1'))'; Write-AUPProgress -Activity Scan -Index 3 -Count 4 -Item 'PuTTY'; Write-AUPProgress -Activity Scan -Completed")
+            [void]$shell.Invoke()
+            $records = @($shell.Streams.Progress | Where-Object { $_.ActivityId -eq (Get-AUPProgressId) })
+            $records.Count | Should Be 2
+            $records[0].Activity | Should BeExactly 'Scan'
+            $records[0].StatusDescription | Should BeExactly '3 of 4: PuTTY'
+            $records[0].PercentComplete | Should Be 50
+            [string]$records[1].RecordType | Should BeExactly 'Completed'
+        }
+        finally { $shell.Dispose() }
+    }
+}

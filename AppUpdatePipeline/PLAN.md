@@ -588,6 +588,39 @@ A cached rerun takes about 0.3 s per app.
 - **Masked variables in CHQ:** not created, to avoid storing a password on a lab collection without your say. Run `-Stage Password -WhatIf`, then without `-WhatIf`.
 - **Setting names in the examples** follow vendor documentation; models differ, so take names and values from a `Get-BiosSettings.ps1` export.
 - **Security notes:** cctk receives the password on its command line, which local administrators and SYSTEM on the device can see while it runs; HP and Lenovo get it through WMI. Task sequence logs never contain it because the variables are masked and the scripts redact.
+
+## UI refinement (branch `ui-refinement`, planned 2026-12-05)
+
+Goal: make the GUI easier to read and use at catalog scale without changing behaviour. View-only: the catalog, settings files and CLI parameters do not change, so rollback is reverting the branch. Constraints: Windows PowerShell 5.1, WPF and the bundled MahApps 2.4.10 only (no new dependencies); role gating, the shared lock and Run on All/Selected/Visible keep working. Each phase ends with Pester tests and rendered screenshots (light and dark) and waits for review.
+
+Findings from the screenshots of the phase 5 GUI: about 25 equal-weight buttons on three rows with app-level and catalog-level actions mixed; 22 grid columns with raw values (`UpdateAvailable`, `True`/`False`) and internal ids; the detail pane is a monospaced text dump; the log pane is always 200 px; Settings shows raw key names with no section navigation; the tab headers are very large.
+
+| Phase | Scope | Status |
+|---|---|---|
+| UI-1. Toolbar and layout | Command bar grouped by workflow (Catalog, Prepare with Check to Package as the main action, Deliver, Tools); Run on, Force and the filter box in their own row; smaller tab headers; collapsible log pane that opens when a stage starts and shows per-app progress | **Built**, awaiting review; see [UI-1 notes](#ui-1-notes) |
+| UI-2. Grid readability | Display name; friendly status badges; KEV badge only when true; one compact pipeline step column replacing Downloaded to Promoted; column presets (Overview, Security, Pipeline, All) and a column chooser; summary strip ("7 updates · 4 KEV · 2 overdue") whose counts apply the matching column filter | Planned |
+| UI-3. Detail pane | Sectioned key/value cards (Version, CVEs, Download, Scan, Package, Deployment); CVE list with severity and KEV markers and NVD links; copy buttons for paths; **the selected-app actions (Approve switches, Override scan, Supersede, Promote) move here** | Planned |
+| UI-4. Settings | Section navigation; friendly labels with the raw key as tooltip; unsaved-changes marker and prompt; calmer keys box with the BIOS keys added | Planned |
+| UI-5. Polish and accessibility | Shortcuts (F5, Ctrl+F, Esc cancels a run), AutomationProperties names, state never shown by colour alone, theme toggle fix, 125%/150% DPI check, refreshed `docs/screenshots` and README | Planned |
+| UI-6. Drivers and BIOS tabs (optional) | GUI tabs for the hubs (see TODO.md) | Not started |
+
+**User decisions (2026-12-05):** start with UI-1 and UI-2; the grid opens on the Overview preset and **remembers the last preset per user** (filters are still not remembered); the selected-app actions move into the detail pane (not kept in the toolbar too).
+
+### UI-1 notes
+
+**Built 2026-12-05:**
+- Command bar: **Catalog** menu (Import CSV, Import from ConfigMgr, Export CSV, Send reminders), **Prepare** (Check, CVE check, Check to Package as the accent button, **Single steps** menu with Download, Scan, Analyze, Package), **Deliver** (Lab test, Publish, Test); Refresh on the right. There is no separate Tools menu: Send reminders was its only item, so it is in the Catalog menu. Deliver stays as three buttons, as menus would hide the stages that change ConfigMgr.
+- Second row: Run on, Force | filter box, Clear filters | Show excluded, Exclude selected.
+- Approve switches, Override scan, Supersede and Promote are at the top of the detail pane, shown only with an app selected. The one-app actions are disabled when several apps are selected.
+- Role and run gating covers the menu items (`Mnu*`, through `$script:ActionControls`); a menu is disabled when none of its items is allowed.
+- Status bar: run text, a progress bar with "Stage: 3 of 7: App", lock, role, Show/Hide log, Clear log (while the log is open), Cancel run. The log is hidden at start, opens when a run starts, and keeps the height it was dragged to.
+- Per-app progress: new `Write-AUPProgress` in AUP.Core (Write-Progress with the fixed Id 7801, so a console shows a bar too) in the Check, Download, Scan, Analyze, Package, Publish, CVE and Lab test loops, ending with `-Completed`. The GUI reads only that Id from the run's progress stream, not e.g. web-request progress.
+- Smaller tab headers (17 pt).
+
+**Verified:** 520 Pester tests pass in Windows PowerShell 5.1 (7 new). Rendered light and dark, idle and during a run; enablement checked for Admin, Viewer (only Export CSV), during a run, and with two apps selected. A real Scan run through the GUI job showed "Scan: 1 of 7: 7-Zip" to "7 of 7: Git" and cleared at the end.
+
+**Not verified:** clicking through the menus on a desktop session (renders were offscreen); the `docs/screenshots` images still show the old layout (refreshed in UI-5).
+
 ## Risks and open items
 
 - **Status latency.** ConfigMgr state messages are slow; test runs are asynchronous and can be resumed (15–60 minutes per cycle).

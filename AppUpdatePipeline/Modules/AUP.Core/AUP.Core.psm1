@@ -5,6 +5,8 @@
 
 # Optional extra log receiver, e.g. the GUI log pane. Called with Time, Level and Message.
 $script:LogHandler = $null
+# Write-Progress Id of the per-app stage progress (Write-AUPProgress)
+$script:AUPProgressId = 7801
 
 function Write-AUPLog {
     param([string]$Message, [string]$Level = 'INFO')
@@ -14,6 +16,28 @@ function Write-AUPLog {
     if ($script:LogHandler) {
         try { & $script:LogHandler $time $Level $Message } catch { }
     }
+}
+
+function Write-AUPProgress {
+    # Per-app progress of a stage, as a Write-Progress record with a fixed -Id: a progress bar in
+    # a console, and the "app 3 of 12" text in the GUI, which reads only records with this Id.
+    # -Completed ends the stage's progress.
+    param(
+        [Parameter(Mandatory)][string]$Activity,
+        [int]$Index,
+        [int]$Count,
+        [string]$Item,
+        [switch]$Completed
+    )
+
+    if ($Completed) { Write-Progress -Id $script:AUPProgressId -Activity $Activity -Completed; return }
+    $percent = if ($Count -gt 0) { [Math]::Min(100, [int](100 * ($Index - 1) / $Count)) } else { 0 }
+    Write-Progress -Id $script:AUPProgressId -Activity $Activity -Status "$Index of $Count`: $Item" -PercentComplete $percent
+}
+
+function Get-AUPProgressId {
+    # The Write-Progress Id Write-AUPProgress uses, for readers of the progress stream
+    return $script:AUPProgressId
 }
 
 function Set-AUPLogHandler {

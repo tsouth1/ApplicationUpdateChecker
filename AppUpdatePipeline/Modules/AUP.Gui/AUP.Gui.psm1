@@ -22,6 +22,7 @@ Import-Module (Join-Path $PSScriptRoot '..\AUP.Catalog\AUP.Catalog.psd1')
 $script:State = $null
 $script:CliPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\Invoke-AppUpdatePipeline.ps1'))
 $script:MaxLogLines = 5000
+$script:ProgressId = Get-AUPProgressId   # Write-Progress Id of the per-app stage progress
 
 # One value in a column filter's list; tells the list when (Select all) changes its tick
 if (-not ('AUPFilterItem' -as [type])) {
@@ -192,6 +193,8 @@ function Start-AUPGuiJob {
         OutputRead  = 0
         ErrorRead   = 0
         WarningRead = 0
+        ProgressRead = 0
+        Progress    = $null   # the latest Write-AUPProgress record
         Completed   = $false
         Failed      = $false
         Stopped     = $false
@@ -221,6 +224,14 @@ function Receive-AUPGuiJob {
     $count = $streams.Warning.Count
     for ($i = $Job.WarningRead; $i -lt $count; $i++) { $lines.Add("WARNING: $($streams.Warning[$i].Message)") }
     $Job.WarningRead = $count
+
+    # Per-app progress: only the stage records of Write-AUPProgress, not e.g. web-request progress
+    $count = $streams.Progress.Count
+    for ($i = $Job.ProgressRead; $i -lt $count; $i++) {
+        $record = $streams.Progress[$i]
+        if ($record.ActivityId -eq $script:ProgressId) { $Job.Progress = $record }
+    }
+    $Job.ProgressRead = $count
 
     $count = $streams.Error.Count
     for ($i = $Job.ErrorRead; $i -lt $count; $i++) { $lines.Add("ERROR: $($streams.Error[$i].Exception.Message)"); $Job.Failed = $true }
@@ -322,6 +333,24 @@ $script:ActionStages = @{
     Analyze = 'Analyze'; Package = 'Package'; Pipeline = 'Package'; LabTest = 'LabTest'; Publish = 'Publish'; Test = 'Test'
     TestSite = 'TestSite'; Connectivity = 'Connectivity'; Approve = 'Approve'; Override = 'Override'; Supersede = 'Supersede'; Promote = 'Promote'
     Remind = 'Remind'
+}
+
+# The window control that runs each action: Btn* buttons, and Mnu* items of the Catalog and
+# Single steps menus (Dd*). Approve to Promote are in the detail pane.
+$script:ActionControls = [ordered]@{
+    MnuImportCsv = 'ImportCsv'; MnuImportSccm = 'ImportSccm'; MnuExport = 'Export'; MnuRemind = 'Remind'
+    BtnCheck = 'Check'; BtnCve = 'Cve'; BtnPipeline = 'Pipeline'
+    MnuDownload = 'Download'; MnuScan = 'Scan'; MnuAnalyze = 'Analyze'; MnuPackage = 'Package'
+    BtnLabTest = 'LabTest'; BtnPublish = 'Publish'; BtnTest = 'Test'
+    BtnTestSite = 'TestSite'; BtnConnectivity = 'Connectivity'
+    BtnApprove = 'Approve'; BtnOverride = 'Override'; BtnSupersede = 'Supersede'; BtnPromote = 'Promote'
+}
+
+function Get-AUPGuiActionControls {
+    # Control name -> action name, for every control that runs an action (a copy)
+    $copy = [ordered]@{}
+    foreach ($key in $script:ActionControls.Keys) { $copy[$key] = $script:ActionControls[$key] }
+    return $copy
 }
 
 function Test-AUPGuiActionAllowed {
@@ -849,8 +878,17 @@ function Show-AUPGuiDetail {
     if (-not $app) {
         $c.DetailTitle.Text = if ($state.Catalog.Apps.Count) { 'Select an app' } else { 'The catalog is empty: import apps from a CSV or from ConfigMgr' }
         $c.DetailText.Text = ''
+        $c.DetailActions.Visibility = 'Collapsed'
         $c.RecipeBox.IsEnabled = $false
         return
+    }
+    $c.DetailActions.Visibility = 'Visible'
+    # One-app actions only with one app selected; all of them only for the right role and no run
+    $role = if ($state.Role) { $state.Role.Role } else { 'Viewer' }
+    foreach ($name in 'BtnApprove', 'BtnOverride', 'BtnSupersede', 'BtnPromote') {
+        $action = $script:ActionControls[$name]
+        $fits = (Get-AUPGuiAction $action).Selection -ne 'One' -or $ids.Count -eq 1
+        $c[$name].IsEnabled = $fits -and -not $state.Job -and (Test-AUPGuiActionAllowed -Name $action -Role $role)
     }
     $c.DetailTitle.Text = if ($ids.Count -gt 1) { "$($app.AppName)  (+$($ids.Count - 1) more selected)" } else { $app.AppName }
     $c.DetailText.Text = Get-AUPAppDetailText -App $app
@@ -1042,7 +1080,7 @@ function Set-AUPGuiBusy {
     $state = $script:State
     $c = $state.Controls
     $role = if ($state.Role) { $state.Role.Role } else { 'Viewer' }
-    foreach ($name in @($c.Keys | Where-Object { $_ -like 'Btn*' -and $_ -notin 'BtnCancel', 'BtnClearLog', 'BtnRefresh', 'BtnClearFilters', 'BtnReloadSettings', 'BtnDataFolder', 'BtnSaveKeys', 'BtnRemoveKeys' })) {
+    foreach ($name in @($c.Keys | Where-Object { ($_ -like 'Btn*' -or $_ -like 'Mnu*') -and $_ -notin 'BtnCancel', 'BtnClearLog', 'BtnRefresh', 'BtnClearFilters', 'BtnReloadSettings', 'BtnDataFolder', 'BtnSaveKeys', 'BtnRemoveKeys' })) {
         $allowed = switch ($name) {
             'BtnSaveSettings' { Test-AUPRoleAllows -Role $role -Stage 'Settings' }
             'BtnSaveRecipe'   { Test-AUPRoleAllows -Role $role -Stage 'Recipe' }
@@ -1050,6 +1088,10 @@ function Set-AUPGuiBusy {
             default           { if ($c[$name].Tag) { Test-AUPGuiActionAllowed -Name $c[$name].Tag -Role $role } else { $true } }
         }
         $c[$name].IsEnabled = $allowed -and -not $Busy
+    }
+    # A menu is usable when any of its items is
+    foreach ($name in @($c.Keys | Where-Object { $_ -like 'Dd*' })) {
+        $c[$name].IsEnabled = @($c[$name].Items | Where-Object { $_ -is [Windows.Controls.MenuItem] -and $_.IsEnabled }).Count -gt 0
     }
     $c.BtnDataFolder.IsEnabled = -not $Busy
     $c.BtnCancel.IsEnabled = $Busy
@@ -1197,6 +1239,56 @@ function Invoke-AUPGuiAction {
         if ($_.Key -eq 'AppFilter') { "-AppFilter <$(@($_.Value).Count) visible apps>" } else { "-$($_.Key) $(@($_.Value) -join ',')" } }) -join ' '))
     $state.Job = Start-AUPGuiJob -ScriptPath $script:CliPath -Parameters $parameters -Label $definition.Label
     Set-AUPGuiBusy -Busy $true -Text "$($definition.Label) running..."
+    Set-AUPGuiLogVisible -Visible $true
+}
+
+function Set-AUPGuiLogVisible {
+    # Shows or hides the log pane below the status bar, keeping the height the user dragged it to
+    param([bool]$Visible)
+    $state = $script:State
+    $c = $state.Controls
+    $rows = $c.RootGrid.RowDefinitions
+    if ($Visible) {
+        $rows[2].Height = [Windows.GridLength]::new(5)
+        $rows[3].Height = [Windows.GridLength]::new($state.LogHeight)
+        $rows[3].MinHeight = 80
+        $c.LogSplitter.Visibility = 'Visible'
+        $c.LogPanel.Visibility = 'Visible'
+    }
+    else {
+        if ($rows[3].ActualHeight -ge 80) { $state.LogHeight = $rows[3].ActualHeight }
+        $rows[3].MinHeight = 0
+        $rows[2].Height = [Windows.GridLength]::new(0)
+        $rows[3].Height = [Windows.GridLength]::new(0)
+        $c.LogSplitter.Visibility = 'Collapsed'
+        $c.LogPanel.Visibility = 'Collapsed'
+    }
+    $state.LogVisible = $Visible
+    $c.BtnClearLog.Visibility = if ($Visible) { 'Visible' } else { 'Collapsed' }
+    $c.LogToggle.Content = if ($Visible) { 'Hide log' } else { 'Show log' }
+}
+
+function Format-AUPGuiProgress {
+    # Status-bar text and percentage for a Write-AUPProgress record, or $null when there is none
+    param($Record)
+    if (-not $Record -or $Record.RecordType -eq 'Completed') { return $null }
+    [pscustomobject]@{ Text = "$($Record.Activity): $($Record.StatusDescription)"; Percent = [Math]::Max(0, $Record.PercentComplete) }
+}
+
+function Update-AUPGuiProgress {
+    # Shows the running stage's per-app progress in the status bar (hidden when there is none)
+    param($Job)
+    $c = $script:State.Controls
+    $progress = if ($Job) { Format-AUPGuiProgress $Job.Progress } else { $null }
+    if ($progress) {
+        $c.RunProgress.Value = $progress.Percent
+        $c.RunProgress.Visibility = 'Visible'
+        $c.ProgressText.Text = $progress.Text
+    }
+    else {
+        $c.RunProgress.Visibility = 'Collapsed'
+        $c.ProgressText.Text = ''
+    }
 }
 
 function Update-AUPGuiJob {
@@ -1210,8 +1302,10 @@ function Update-AUPGuiJob {
     Add-AUPGuiLog (Receive-AUPGuiJob -Job $job)
     if (-not $job.Completed) {
         $state.Controls.StatusText.Text = "$($job.Label) running... $([int]((Get-Date) - $job.Started).TotalSeconds)s"
+        Update-AUPGuiProgress -Job $job
         return
     }
+    Update-AUPGuiProgress -Job $null
     $outcome = if ($job.Stopped) { 'cancelled' } elseif ($job.Failed) { 'finished with errors' } else { 'done' }
     Add-AUPGuiLog "=== $($job.Label) $outcome ($([int]((Get-Date) - $job.Started).TotalSeconds)s)"
     Close-AUPGuiJob $job
@@ -1298,6 +1392,8 @@ function Initialize-AUPMainWindow {
         FilterButtons   = @{}
         FilterEdit      = $null
         VisibleRows     = @()
+        LogHeight       = 220
+        LogVisible      = $false
     }
     $state = $script:State
     $c = $state.Controls
@@ -1315,17 +1411,12 @@ function Initialize-AUPMainWindow {
     $c.FilterAll.Add_Click({ Invoke-AUPGuiSafely { Set-AUPGuiFilterAll -Checked ([bool]$script:State.Controls.FilterAll.IsChecked) } })
     $c.BtnClearFilters.Add_Click({ Invoke-AUPGuiSafely { Clear-AUPGuiFilters } })
 
-    # Stage buttons
-    $buttons = @{
-        BtnImportCsv = 'ImportCsv'; BtnImportSccm = 'ImportSccm'; BtnExport = 'Export'; BtnCheck = 'Check'; BtnCve = 'Cve'; BtnDownload = 'Download'
-        BtnScan = 'Scan'; BtnAnalyze = 'Analyze'; BtnPackage = 'Package'; BtnPipeline = 'Pipeline'; BtnLabTest = 'LabTest'
-        BtnPublish = 'Publish'; BtnTest = 'Test'; BtnTestSite = 'TestSite'; BtnConnectivity = 'Connectivity'; BtnApprove = 'Approve'; BtnOverride = 'Override'
-        BtnSupersede = 'Supersede'; BtnPromote = 'Promote'; BtnRemind = 'Remind'
+    # Stage buttons and menu items: the Tag names the action
+    foreach ($control in $script:ActionControls.Keys) {
+        $c[$control].Tag = $script:ActionControls[$control]
+        $c[$control].Add_Click({ param($sender) Invoke-AUPGuiSafely { Invoke-AUPGuiAction -Name $sender.Tag } })
     }
-    foreach ($button in $buttons.Keys) {
-        $c[$button].Tag = $buttons[$button]
-        $c[$button].Add_Click({ param($sender) Invoke-AUPGuiSafely { Invoke-AUPGuiAction -Name $sender.Tag } })
-    }
+    $c.LogToggle.Add_Click({ Invoke-AUPGuiSafely { Set-AUPGuiLogVisible -Visible (-not $script:State.LogVisible) } })
     $c.BtnRefresh.Add_Click({ Invoke-AUPGuiSafely { Update-AUPGuiCatalog } })
     $c.BtnCancel.Add_Click({ if ($script:State.Job) { Stop-AUPGuiJob $script:State.Job; $script:State.Controls.StatusText.Text = 'Cancelling...' } })
     $c.BtnClearLog.Add_Click({ $script:State.Controls.LogBox.Clear() })

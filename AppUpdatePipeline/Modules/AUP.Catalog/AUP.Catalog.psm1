@@ -1013,6 +1013,7 @@ function Invoke-AUPCatalogCheck {
     $results = @()
     $newVersions = 0
     for ($i = 0; $i -lt $apps.Count; $i++) {
+        Write-AUPProgress -Activity 'Check' -Index ($i + 1) -Count $apps.Count -Item $apps[$i].AppName
         $result = Invoke-AppVersionCheck -Row $rows[$i] -DefaultArchitecture $DefaultArchitecture -SearchMode $SearchMode -Sources $Sources
         if (-not $result) { continue }
         $results += $result
@@ -1025,6 +1026,7 @@ function Invoke-AUPCatalogCheck {
         }
         Save-AUPCatalog $Catalog   # checkpoint: a stopped run keeps the apps it finished
     }
+    Write-AUPProgress -Activity 'Check' -Completed
     Save-AUPCatalog $Catalog
 
     $report = $null
@@ -1106,7 +1108,10 @@ function Invoke-AUPCatalogDownload {
     New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
     Write-AUPLog "Downloading installers for $($apps.Count) application(s) to $OutputDirectory"
 
+    $index = 0
     $results = foreach ($app in $apps) {
+        $index++
+        Write-AUPProgress -Activity 'Download' -Index $index -Count $apps.Count -Item $app.AppName
         $row = [pscustomobject]@{
             Application   = $app.AppName
             LatestVersion = $app.State.LatestVersion
@@ -1121,6 +1126,7 @@ function Invoke-AUPCatalogDownload {
         Save-AUPCatalog $Catalog   # checkpoint
         $result
     }
+    Write-AUPProgress -Activity 'Download' -Completed
     $results = @($results)
     Save-AUPCatalog $Catalog
 
@@ -1189,11 +1195,15 @@ function Invoke-AUPCatalogScan {
         return
     }
     Write-AUPLog "Scanning $($apps.Count) installer(s)"
+    $index = 0
     $rows = foreach ($app in $apps) {
+        $index++
+        Write-AUPProgress -Activity 'Scan' -Index $index -Count $apps.Count -Item $app.AppName
         $scan = Update-AUPAppScanState -App $app -DataPath $Catalog.DataPath
         Save-AUPCatalog $Catalog   # checkpoint
         [pscustomobject]@{ Id = $app.Id; AppName = $app.AppName; Verdict = $scan.Verdict; Signer = $scan.Signature.Signer; Reason = $scan.Reason }
     }
+    Write-AUPProgress -Activity 'Scan' -Completed
     Save-AUPCatalog $Catalog
     $summary = (@($rows) | Group-Object Verdict | ForEach-Object { "$($_.Name): $($_.Count)" }) -join ' | '
     Write-AUPLog "Scan done. $summary"
@@ -1301,7 +1311,10 @@ function Invoke-AUPCatalogAnalyze {
         Write-AUPLog '7-Zip was not found, so self-extracting installers cannot be unpacked. Install 7-Zip or set SevenZipPath in settings.json.' 'WARN'
     }
     Write-AUPLog "Analysing $($apps.Count) installer(s)"
+    $index = 0
     $rows = foreach ($app in $apps) {
+        $index++
+        Write-AUPProgress -Activity 'Analyze' -Index $index -Count $apps.Count -Item $app.AppName
         try {
             $spec = Update-AUPAppAnalysis -App $app -DataPath $Catalog.DataPath -SevenZipPath $SevenZipPath -Architecture $Architecture -Scope $Scope
             Save-AUPCatalog $Catalog   # checkpoint
@@ -1316,6 +1329,7 @@ function Invoke-AUPCatalogAnalyze {
             [pscustomobject]@{ Id = $app.Id; Type = ''; Format = ''; InstallArgs = ''; NeedsConfirmation = $false; Error = $_.Exception.Message }
         }
     }
+    Write-AUPProgress -Activity 'Analyze' -Completed
     Save-AUPCatalog $Catalog
 
     $pending = @($rows | Where-Object { $_.NeedsConfirmation })
@@ -1466,10 +1480,14 @@ function Invoke-AUPCatalogPackage {
     New-Item -ItemType Directory -Force -Path $PackageRoot | Out-Null
     Write-AUPLog "Packaging $($apps.Count) application(s) into $PackageRoot"
 
+    $index = 0
     $rows = @(foreach ($app in $apps) {
+        $index++
+        Write-AUPProgress -Activity 'Package' -Index $index -Count $apps.Count -Item $app.AppName
         Invoke-AUPAppPackage -App $app -DataPath $Catalog.DataPath -PackageRoot $PackageRoot -SevenZipPath $SevenZipPath -Architecture $Architecture -Scope $Scope
         Save-AUPCatalog $Catalog   # checkpoint
     })
+    Write-AUPProgress -Activity 'Package' -Completed
     Save-AUPCatalog $Catalog
 
     if ($ReportDirectory) {
@@ -1575,10 +1593,14 @@ function Invoke-AUPCatalogPublish {
         return
     }
     Write-AUPLog "Publishing $($apps.Count) application(s) to site $($Settings.SiteCode)"
+    $index = 0
     $rows = @(foreach ($app in $apps) {
+        $index++
+        Write-AUPProgress -Activity 'Publish' -Index $index -Count $apps.Count -Item $app.AppName
         Invoke-AUPAppPublish -App $app -Settings $Settings -DataPath $Catalog.DataPath -Architecture $Architecture -Force:$Force
         Save-AUPCatalog $Catalog   # checkpoint
     })
+    Write-AUPProgress -Activity 'Publish' -Completed
     Save-AUPCatalog $Catalog
 
     if ($ReportDirectory) {
@@ -1708,7 +1730,14 @@ function Invoke-AUPCatalogCve {
     $keyNote = if ($env:NVD_API_KEY) { 'with an NVD API key' } else { 'without an NVD API key (about 6 seconds per request; store one with Set-AUPSecret NVD_API_KEY)' }
     Write-AUPLog "Looking up CVEs for $($apps.Count) app(s), $keyNote"
 
-    $rows = @(foreach ($app in $apps) { Update-AUPAppCve -App $app -DataPath $Catalog.DataPath -CacheHours $CacheHours; Save-AUPCatalog $Catalog })
+    $index = 0
+    $rows = @(foreach ($app in $apps) {
+        $index++
+        Write-AUPProgress -Activity 'CVE check' -Index $index -Count $apps.Count -Item $app.AppName
+        Update-AUPAppCve -App $app -DataPath $Catalog.DataPath -CacheHours $CacheHours
+        Save-AUPCatalog $Catalog
+    })
+    Write-AUPProgress -Activity 'CVE check' -Completed
     Save-AUPCatalog $Catalog
     if ($ReportDirectory) {
         New-Item -ItemType Directory -Force -Path $ReportDirectory | Out-Null
@@ -1817,7 +1846,10 @@ function Invoke-AUPCatalogLabTest {
         return
     }
 
+    $index = 0
     $rows = foreach ($app in $apps) {
+        $index++
+        Write-AUPProgress -Activity 'Lab test' -Index $index -Count $apps.Count -Item $app.AppName
         Write-AUPLog "$($app.AppName) $($app.State.PackagedVersion): lab test on $(($vms | ForEach-Object { "$($_.Name) [$($_.Transport)]" }) -join ', ')"
         $codes = @($app.Recipe.SuccessExitCodes | Where-Object { $null -ne $_ } | ForEach-Object { [int]$_ })
         if ($codes) { $codes = @($codes + 3010, 1641 | Select-Object -Unique) }
@@ -1844,6 +1876,7 @@ function Invoke-AUPCatalogLabTest {
             [pscustomobject][ordered]@{ Id = $app.Id; Version = $app.State.PackagedVersion; Vm = $result.Vm; Transport = $result.Transport; Status = $result.Status; Reason = $result.Reason }
         }
     }
+    Write-AUPProgress -Activity 'Lab test' -Completed
     return @($rows)
 }
 

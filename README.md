@@ -39,7 +39,8 @@ Both scripts are thin wrappers over the modules in `AppUpdatePipeline\Modules`. 
 ```
 
 - **Applications tab:** the catalog grid shows deployed, latest, scan, installer, approval, packaged, published, lab, test and promoted, with problems coloured. The detail pane shows everything known about the selected app, and its recipe (format, switches, uninstall, processes to close) can be edited there.
-- **Buttons:** they run the same stages as the CLI in the background, with live output in the log pane, and can be cancelled. Tick "Run stages on selected apps only" to limit a stage to the selection.
+- **Command bar:** grouped by workflow. **Catalog** (menu): import, export and reminders. **Prepare**: Check, CVE check, **Check to Package**, and a **Single steps** menu (Download, Scan, Analyze, Package). **Deliver**: Lab test, Publish, Test. The actions for the selected app (Approve switches, Override scan, Supersede, Promote) are at the top of the detail pane. Every action runs the same stages as the CLI in the background and can be cancelled. **Run on** limits a run to all apps, the selected apps or the apps the filters show.
+- **Status bar and log:** the status bar shows the running stage and its per-app progress ("Download: 3 of 7: PuTTY"). The log opens by itself when a run starts; **Show log** / **Hide log** toggles it.
 - **Confirmation:** Lab test, Publish, Test and Promote ask before changing ConfigMgr or lab machines. Approve shows the switches, uninstall and detection being approved.
 - **Settings tab:** every setting, with help text and validation, plus a **Test ConfigMgr connection** button.
 - **Audit log tab:** the latest 1,000 audit entries.

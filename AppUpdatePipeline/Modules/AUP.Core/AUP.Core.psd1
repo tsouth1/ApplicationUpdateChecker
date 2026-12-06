@@ -8,6 +8,8 @@
     FunctionsToExport = @(
         'Write-AUPLog'
         'Set-AUPLogHandler'
+        'Write-AUPProgress'
+        'Get-AUPProgressId'
         'ConvertTo-ComparableVersion'
         'Compare-AppVersion'
         'Get-GitHubHeaders'

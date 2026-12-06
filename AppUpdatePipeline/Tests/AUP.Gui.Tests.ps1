@@ -207,3 +207,47 @@ Describe 'Run on and column filters' {
         }
     }
 }
+
+Describe 'Command bar and progress (UI-1)' {
+    Import-Module (Join-Path $moduleRoot 'AUP.Core\AUP.Core.psd1')   # Get-AUPProgressId
+    It 'has a window control for every action, and only for known actions' {
+        $controls = Get-AUPGuiActionControls
+        foreach ($action in $controls.Values) { { Get-AUPGuiAction $action } | Should Not Throw }
+        $actions = InModuleScope AUP.Gui { @($script:Actions.Keys) }
+        foreach ($action in $actions) { @($controls.Values) -contains $action | Should Be $true }
+        @($controls.Keys | Where-Object { $_ -notlike 'Btn*' -and $_ -notlike 'Mnu*' }).Count | Should Be 0
+    }
+    It 'puts every action control in the XAML, with the one-app actions in the detail pane' {
+        [xml]$xaml = Get-Content -Raw -Path (Join-Path $moduleRoot 'AUP.Gui\MainWindow.xaml')
+        $names = @($xaml.SelectNodes('//*[@*[local-name()="Name"]]') | ForEach-Object { $_.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml') })
+        foreach ($control in (Get-AUPGuiActionControls).Keys) { $names -contains $control | Should Be $true }
+        $detail = $xaml.SelectSingleNode('//*[@*[local-name()="Name" and .="DetailActions"]]')
+        $inDetail = @($detail.ChildNodes | ForEach-Object { $_.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml') })
+        ($inDetail -join ',') | Should BeExactly 'BtnApprove,BtnOverride,BtnSupersede,BtnPromote'
+    }
+    It 'shows stage progress text and percentage, and nothing once the stage completes' {
+        $record = New-Object System.Management.Automation.ProgressRecord((Get-AUPProgressId), 'Download', '3 of 7: PuTTY')
+        $record.PercentComplete = 28
+        $progress = Format-AUPGuiProgress $record
+        $progress.Text | Should BeExactly 'Download: 3 of 7: PuTTY'
+        $progress.Percent | Should Be 28
+        $record.RecordType = 'Completed'
+        Format-AUPGuiProgress $record | Should BeNullOrEmpty
+        Format-AUPGuiProgress $null | Should BeNullOrEmpty
+    }
+    It 'reads only the stage progress records of a run' {
+        $script = Join-Path $TestDrive 'progress.ps1'
+        Set-Content -Path $script -Encoding ASCII -Value @"
+Import-Module '$((Join-Path $moduleRoot 'AUP.Core\AUP.Core.psd1'))'
+Write-AUPProgress -Activity Check -Index 2 -Count 5 -Item 'Git'
+Write-Progress -Id 1 -Activity 'Web request' -Status 'Reading stream'
+"@
+        $job = Start-AUPGuiJob -ScriptPath $script
+        $deadline = (Get-Date).AddSeconds(60)
+        do { [void](Receive-AUPGuiJob -Job $job); Start-Sleep -Milliseconds 100 } while (-not $job.Completed -and (Get-Date) -lt $deadline)
+        [void](Receive-AUPGuiJob -Job $job)
+        Close-AUPGuiJob $job
+        $job.Progress.Activity | Should BeExactly 'Check'
+        $job.Progress.StatusDescription | Should BeExactly '2 of 5: Git'
+    }
+}
