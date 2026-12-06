@@ -341,3 +341,79 @@ Describe 'Grid rows, presets and summary (UI-2)' {
         }
     }
 }
+
+Describe 'Detail pane (UI-3)' {
+    function New-TestApp {
+        $app = New-AUPAppRecord -Id 'app' -AppName 'App' -Publisher 'Pub'
+        $app.State.LatestVersion = '2.0'; $app.State.LatestSource = 'WinGet'; $app.State.Status = 'UpdateAvailable'
+        $app.Analysis = [pscustomobject]@{
+            File = 'C:\setup.exe'; InstallerType = 'NSIS'; PayloadMode = 'Direct'; ProductCode = ''; ProductName = 'App'; ProductVersion = '2.0'
+            Scope = 'Machine'; InstallArgs = '/S'; UninstallArgs = '/S'; UninstallMethod = 'Arp'; SwitchSource = 'Database'; Packageable = $true
+            Detection = [pscustomobject]@{ Type = 'ArpEntry'; DisplayName = 'App*'; Version = '2.0' }; Notes = ''; ForVersion = '2.0'
+        }
+        $app
+    }
+    It 'lists a single error under its stage, not split into letters' {
+        $app = New-TestApp
+        $app.State.DownloadError = 'HTTP 403'
+        $errors = @(Get-AUPAppDetailSections -App $app)[0]
+        $errors.Title | Should BeExactly 'Last errors'
+        $errors.Rows.Count | Should Be 1
+        $errors.Rows[0].Label | Should BeExactly 'Download'
+        $errors.Rows[0].Value | Should BeExactly 'HTTP 403'
+    }
+    It 'shows a check error as a lookup note when a version was still found' {
+        $app = New-TestApp
+        $app.State.LastError = 'Evergreen: no manifest'
+        $sections = @(Get-AUPAppDetailSections -App $app)
+        @($sections | Where-Object { $_.Title -eq 'Last errors' }).Count | Should Be 0
+        $note = @($sections | Where-Object { $_.Title -eq 'Version' })[0].Rows | Where-Object { $_.Label -eq 'Lookup notes' }
+        $note.Value | Should BeExactly 'Evergreen: no manifest'
+        $note.Level | Should BeExactly 'Warn'
+        $app.State.Status = 'NoSourceFound'
+        @(Get-AUPAppDetailSections -App $app)[0].Title | Should BeExactly 'Last errors'
+    }
+    It 'links CVEs to NVD and marks paths and known-exploited ones' {
+        $app = New-TestApp
+        $app.State.DownloadedFile = 'C:\dl\setup.exe'
+        $app.Vulnerability = [pscustomobject]@{ Cpe = 'cpe:2.3:a:v:p'; CpeSource = ''; Status = 'Checked'; DeployedVersion = '1.0'; DeployedCount = 1; MaxCvss = 9.8; MaxEpss = 0.5
+            LatestVersion = '2.0'; FixedCount = 1; LatestCount = 0; Kev = $true; KevIds = @('CVE-2025-1'); CheckedAt = 'now'; Source = 'NVD'
+            Top = @([pscustomobject]@{ Id = 'CVE-2025-1'; Cvss = 9.8; Severity = 'CRITICAL'; Epss = 0.5; Kev = $true }) }
+        $sections = @(Get-AUPAppDetailSections -App $app)
+        $cve = @($sections | Where-Object { $_.Title -eq 'CVEs' })[0].Rows | Where-Object { $_.Kind -eq 'Cve' }
+        $cve.Url | Should BeExactly 'https://nvd.nist.gov/vuln/detail/CVE-2025-1'
+        $cve.Kev | Should Be $true
+        (@($sections | Where-Object { $_.Title -eq 'Download' })[0].Rows | Where-Object { $_.Label -eq 'File' }).Kind | Should BeExactly 'Path'
+        $text = Get-AUPAppDetailText -App $app
+        $text | Should Match '^App'
+        $text | Should Match 'CVE-2025-1:\s+CVSS 9\.8 CRITICAL, EPSS 0\.5, KEV'
+    }
+    It 'enables and highlights the actions the app is waiting for' {
+        InModuleScope AUP.Gui {
+            $app = New-AUPAppRecord -Id 'app' -AppName 'App' -Publisher 'Pub'
+            $fit = Get-AUPGuiAppActions -App $app
+            $fit.Approve.Enabled | Should Be $false
+            $fit.Approve.Why | Should Match 'Run Analyze first'
+            $fit.Override.Enabled | Should Be $false
+            $fit.Supersede.Enabled | Should Be $false
+            $fit.Promote.Enabled | Should Be $false
+
+            $app.Analysis = [pscustomobject]@{
+                File = 'C:\setup.exe'; InstallerType = 'NSIS'; PayloadMode = 'Direct'; ProductCode = ''; ProductName = 'App'; ProductVersion = '2.0'
+                Scope = 'Machine'; InstallArgs = '/S'; UninstallArgs = '/S'; UninstallMethod = 'Arp'; SwitchSource = 'Database'; Packageable = $true
+                Detection = [pscustomobject]@{ Type = 'ArpEntry'; DisplayName = 'App*'; Version = '2.0' }; Notes = ''; ForVersion = '2.0'
+            }
+            $app.Security.Verdict = 'Blocked'; $app.Security.Sha256 = 'AB'
+            $app.State.PublishedName = 'App 2.0'; $app.State.PublishedVersion = '2.0'; $app.Test.Status = 'Passed'
+            $fit = Get-AUPGuiAppActions -App $app
+            $fit.Approve.Enabled | Should Be $true
+            $fit.Approve.Highlight | Should Be $true
+            $fit.Override.Highlight | Should Be $true
+            $fit.Supersede.Enabled | Should Be $true
+            $fit.Promote.Highlight | Should Be $true
+
+            $app.Security.Verdict = 'Pass'
+            (Get-AUPGuiAppActions -App $app).Override.Enabled | Should Be $false
+        }
+    }
+}

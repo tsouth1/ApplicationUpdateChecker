@@ -434,58 +434,86 @@ function ConvertFrom-AUPSettingsFields {
 
 #region App details
 
-function Get-AUPAppDetailText {
-    # A readable summary of one catalog app for the detail pane
+function Get-AUPAppDetailSections {
+    # The detail pane's content for one catalog app, as sections of rows. Section: Title, Level
+    # ('Fail' for problems), Rows. Row: Label, Value, Kind (Text, Code, Path, Cve) and Level
+    # (Fail, Warn, Done or ''); a Cve row also has Url, Severity and Kev. Empty values are left out.
     param([Parameter(Mandatory)]$App)
 
-    $lines = New-Object System.Collections.Generic.List[string]
-    $add = { param($label, $value) if ($null -ne $value -and "$value" -ne '') { $lines.Add(('{0,-16} {1}' -f "$label`:", $value)) } }
-    $section = { param($title) if ($lines.Count) { $lines.Add('') }; $lines.Add("-- $title") }
+    $sections = New-Object System.Collections.Generic.List[object]
+    $current = @{ Rows = $null }   # the rows of the section being filled
+    $section = {
+        param($title, $level = '')
+        $current.Rows = New-Object System.Collections.Generic.List[object]
+        $sections.Add([pscustomobject]@{ Title = $title; Level = $level; Rows = $current.Rows })
+    }
+    $add = {
+        param($label, $value, $kind = 'Text', $level = '')
+        if ($null -eq $value -or "$value" -eq '') { return }
+        $current.Rows.Add([pscustomobject]@{ Label = $label; Value = [string]$value; Kind = $kind; Level = $level; Url = ''; Severity = ''; Kev = $false })
+    }
 
-    & $section 'App'
-    & $add 'Id' $App.Id
-    & $add 'Publisher' $App.Publisher
-    & $add 'Enabled' $App.Enabled
-    & $add 'ConfigMgr app' $App.ConfigMgr.ApplicationName
-    & $add 'Deployed' $App.ConfigMgr.DeployedVersion
+    # Problems first, so they are seen without scrolling
+    # (Objects, not pairs of strings: one pair alone would be unrolled into its two strings)
+    # A check error while a version was still found (another source answered) is only a note
+    $checkFound = [string]$App.State.Status -in 'UpdateAvailable', 'UpToDate'
+    $problems = @(
+        [pscustomobject]@{ Stage = 'Check'; Error = $(if (-not $checkFound) { $App.State.LastError }) }
+        [pscustomobject]@{ Stage = 'Download'; Error = $App.State.DownloadError }
+        [pscustomobject]@{ Stage = 'Package'; Error = $App.State.PackageError }
+        [pscustomobject]@{ Stage = 'Publish'; Error = $App.State.PublishError }
+    ) | Where-Object { $_.Error }
+    if ($problems) {
+        & $section 'Last errors' 'Fail'
+        foreach ($problem in $problems) { & $add $problem.Stage $problem.Error 'Text' 'Fail' }
+    }
 
     & $section 'Version'
-    & $add 'Status' $App.State.Status
+    $statusLevel = switch ([string]$App.State.Status) { 'SourceBroken' { 'Fail' } 'NoSourceFound' { 'Warn' } 'Unknown' { 'Warn' } 'UpToDate' { 'Done' } default { '' } }
+    $statusText = if ($script:StatusText.ContainsKey([string]$App.State.Status)) { $script:StatusText[[string]$App.State.Status] } else { $App.State.Status }
+    & $add 'Status' $statusText 'Text' $statusLevel
+    & $add 'Deployed' $App.ConfigMgr.DeployedVersion
     & $add 'Latest' $(if ($App.State.LatestVersion) { "$($App.State.LatestVersion) from $($App.State.LatestSource)" })
     if ($App.State.LatestSource -eq 'Web') { & $add 'Web source' "$(Get-AUPWebMode $App.Lookup) mode, found with this app's own Web settings (no published hash: the installer must be signed)" }
     & $add 'First seen' $App.State.LatestFirstSeen
     & $add 'Last checked' $App.State.LastChecked
-    $lookup = @($App.Lookup.PSObject.Properties | Where-Object { $_.Value } | ForEach-Object { "$($_.Name)=$($_.Value)" })
-    & $add 'Lookup' ($lookup -join '; ')
+    if ($checkFound) { & $add 'Lookup notes' $App.State.LastError 'Text' 'Warn' }
 
     $vulnerability = $App.Vulnerability
     if ($vulnerability -and ($vulnerability.Cpe -or $vulnerability.Status)) {
         & $section 'CVEs'
-        & $add 'CPE' $(if ($vulnerability.Cpe) { "$($vulnerability.Cpe)$(if ($vulnerability.CpeSource) { "  ($($vulnerability.CpeSource))" })" })
         if ($vulnerability.Status -eq 'Checked') {
             & $add 'Deployed' "$($vulnerability.DeployedVersion): $($vulnerability.DeployedCount) CVE(s), max CVSS $($vulnerability.MaxCvss), max EPSS $($vulnerability.MaxEpss)"
             & $add 'Update' "$($vulnerability.LatestVersion) fixes $($vulnerability.FixedCount), leaves $($vulnerability.LatestCount)"
-            & $add 'Known exploited' $(if ($vulnerability.Kev) { "YES: $(@($vulnerability.KevIds) -join ', ')" } else { 'no' })
+            & $add 'Known exploited' $(if ($vulnerability.Kev) { "YES: $(@($vulnerability.KevIds) -join ', ')" } else { 'no' }) 'Text' $(if ($vulnerability.Kev) { 'Fail' } else { '' })
             foreach ($cve in @($vulnerability.Top) | Select-Object -First 8) {
-                if ($cve) { & $add "  $($cve.Id)" ("CVSS $($cve.Cvss) $($cve.Severity), EPSS $($cve.Epss)" + $(if ($cve.Kev) { ', KEV' })) }
+                if (-not $cve) { continue }
+                $current.Rows.Add([pscustomobject]@{
+                    Label = ''; Kind = 'Cve'; Level = ''
+                    Value = "$($cve.Id): CVSS $($cve.Cvss) $($cve.Severity), EPSS $($cve.Epss)$(if ($cve.Kev) { ', KEV' })"
+                    Url = "https://nvd.nist.gov/vuln/detail/$($cve.Id)"; Severity = [string]$cve.Severity; Kev = [bool]$cve.Kev
+                    Id = $cve.Id; Detail = "CVSS $($cve.Cvss) $($cve.Severity), EPSS $($cve.Epss)"
+                })
             }
             & $add 'Checked' "$($vulnerability.CheckedAt) ($($vulnerability.Source))"
         }
-        elseif ($vulnerability.Status) { & $add 'Status' "$($vulnerability.Status): $($vulnerability.Error)" }
+        elseif ($vulnerability.Status) { & $add 'Status' "$($vulnerability.Status): $($vulnerability.Error)" 'Text' 'Warn' }
+        & $add 'CPE' $(if ($vulnerability.Cpe) { "$($vulnerability.Cpe)$(if ($vulnerability.CpeSource) { "  ($($vulnerability.CpeSource))" })" }) 'Code'
     }
 
     & $section 'Download'
     & $add 'Version' $App.State.DownloadedVersion
-    & $add 'File' $App.State.DownloadedFile
+    & $add 'File' $App.State.DownloadedFile 'Path'
     & $add 'Method' $(if ($App.State.DownloadMethod) { "$($App.State.DownloadMethod), hash checked: $($App.State.DownloadHashChecked)" })
 
     & $section 'Scan'
-    & $add 'Verdict' $App.Security.Verdict
+    $verdictLevel = switch ([string]$App.Security.Verdict) { 'Blocked' { 'Fail' } 'Review' { 'Warn' } 'Pass' { 'Done' } default { '' } }
+    & $add 'Verdict' $App.Security.Verdict 'Text' $verdictLevel
     & $add 'Reason' $App.Security.Reason
     & $add 'Signer' $App.Security.Signer
     & $add 'Trusted signer' $App.Security.TrustedSigner
-    & $add 'SHA256' $App.Security.Sha256
-    if ($App.Security.Override) { & $add 'Override' "$($App.Security.Override.By) at $($App.Security.Override.At): $($App.Security.Override.Reason)" }
+    & $add 'SHA256' $App.Security.Sha256 'Code'
+    if ($App.Security.Override) { & $add 'Override' "$($App.Security.Override.By) at $($App.Security.Override.At): $($App.Security.Override.Reason)" 'Text' 'Warn' }
 
     if ($App.Analysis) {
         $spec = $null
@@ -493,47 +521,99 @@ function Get-AUPAppDetailText {
         & $section 'Analysis'
         & $add 'Installer' $(if ($App.Analysis.PayloadMode -eq 'Extract') { "$($App.Analysis.InstallerType), runs $($App.Analysis.InnerInstaller) ($($App.Analysis.InnerType))" } else { $App.Analysis.InstallerType })
         & $add 'Product' (("$($App.Analysis.ProductName) $($App.Analysis.ProductVersion)").Trim())
-        & $add 'Product code' $App.Analysis.ProductCode
+        & $add 'Product code' $App.Analysis.ProductCode 'Code'
         & $add 'Scope' $App.Analysis.Scope
         if ($spec) {
             & $add 'Format' $spec.Format
-            & $add 'Install args' $(if ($spec.InstallArgs) { "$($spec.InstallArgs)  ($($App.Analysis.SwitchSource))" } else { '(none)' })
-            & $add 'Uninstall' (("$($spec.UninstallMethod) $($spec.UninstallArgs) $($spec.UninstallCommand)").Trim())
-            & $add 'Detection' ($spec.Detection | ConvertTo-Json -Compress -Depth 4)
-            & $add 'Approved' $(if (-not $spec.NeedsConfirmation) { 'not needed (MSI)' }
-                                 elseif ($App.Approvals.SwitchesConfirmed -and $App.Approvals.SwitchKey -eq $spec.SwitchKey) { "yes, by $($App.Approvals.ConfirmedBy) at $($App.Approvals.ConfirmedAt)" }
-                                 else { 'NO - review the switches, then Approve' })
+            & $add 'Install args' $(if ($spec.InstallArgs) { "$($spec.InstallArgs)  ($($App.Analysis.SwitchSource))" } else { '(none)' }) 'Code'
+            & $add 'Uninstall' (("$($spec.UninstallMethod) $($spec.UninstallArgs) $($spec.UninstallCommand)").Trim()) 'Code'
+            & $add 'Detection' ($spec.Detection | ConvertTo-Json -Compress -Depth 4) 'Code'
+            if (-not $spec.NeedsConfirmation) { & $add 'Approved' 'not needed (MSI)' 'Text' 'Done' }
+            elseif ($App.Approvals.SwitchesConfirmed -and $App.Approvals.SwitchKey -eq $spec.SwitchKey) { & $add 'Approved' "yes, by $($App.Approvals.ConfirmedBy) at $($App.Approvals.ConfirmedAt)" 'Text' 'Done' }
+            else { & $add 'Approved' 'NO - review the switches, then Approve' 'Text' 'Warn' }
         }
         & $add 'Notes' $App.Analysis.Notes
     }
 
     & $section 'Package and publish'
     & $add 'Packaged' $(if ($App.State.PackagedVersion) { "$($App.State.PackagedVersion) ($($App.State.PackageFormat))" })
-    & $add 'Package path' $App.State.PackagePath
+    & $add 'Package path' $App.State.PackagePath 'Path'
     & $add 'Published' $(if ($App.State.PublishedName) { "$($App.State.PublishedName) at $($App.State.LastPublished)" })
-    & $add 'Content' $App.State.PublishedContent
+    & $add 'Content' $App.State.PublishedContent 'Path'
     & $add 'Supersedes' $App.State.SupersededName
 
     & $section 'Testing'
-    & $add 'Lab test' $(if ($App.Test.LabStatus) { "$($App.Test.LabStatus) ($($App.Test.LabForVersion))" })
-    foreach ($result in @($App.Test.LabResults)) { if ($result) { & $add '  VM' "$($result.Vm) [$($result.Transport)] $($result.Status)$(if ($result.Reason) { ': ' + $result.Reason })" } }
-    & $add 'Collection test' $(if ($App.Test.Status) { "$($App.Test.Status) on $($App.Test.Collection) ($($App.Test.ForVersion))" })
+    $resultLevel = { param($status) switch ([string]$status) { 'Passed' { 'Done' } 'Failed' { 'Fail' } 'Inconclusive' { 'Warn' } default { '' } } }
+    & $add 'Lab test' $(if ($App.Test.LabStatus) { "$($App.Test.LabStatus) ($($App.Test.LabForVersion))" }) 'Text' (& $resultLevel $App.Test.LabStatus)
+    foreach ($result in @($App.Test.LabResults)) { if ($result) { & $add '  VM' "$($result.Vm) [$($result.Transport)] $($result.Status)$(if ($result.Reason) { ': ' + $result.Reason })" 'Text' (& $resultLevel $result.Status) } }
+    & $add 'Collection test' $(if ($App.Test.Status) { "$($App.Test.Status) on $($App.Test.Collection) ($($App.Test.ForVersion))" }) 'Text' (& $resultLevel $App.Test.Status)
     foreach ($device in @($App.Test.Devices)) { if ($device) { & $add '  Device' "$($device.Device): install $($device.Install), uninstall $($device.Uninstall)" } }
     & $add 'Reason' $App.Test.Reason
-    & $add 'Promoted' $(if ($App.Test.PromotedVersion) { "$($App.Test.PromotedVersion) to $($App.Test.PromotedTo) at $($App.Test.PromotedAt)" })
+    & $add 'Promoted' $(if ($App.Test.PromotedVersion) { "$($App.Test.PromotedVersion) to $($App.Test.PromotedTo) at $($App.Test.PromotedAt)" }) 'Text' 'Done'
     if ($App.PSObject.Properties['Reminder'] -and $App.Reminder.LastSentAt) {
         & $add 'Last reminder' "$($App.Reminder.LastSentAt) for $($App.Reminder.LastSentVersion): $($App.Reminder.LastReason)"
     }
 
-    $problems = @(
-        @('Check', $App.State.LastError), @('Download', $App.State.DownloadError),
-        @('Package', $App.State.PackageError), @('Publish', $App.State.PublishError)
-    ) | Where-Object { $_[1] }
-    if ($problems) {
-        & $section 'Last errors'
-        foreach ($problem in $problems) { & $add $problem[0] $problem[1] }
+    & $section 'App'
+    & $add 'Id' $App.Id 'Code'
+    & $add 'Publisher' $App.Publisher
+    & $add 'Enabled' $App.Enabled
+    & $add 'ConfigMgr app' $App.ConfigMgr.ApplicationName
+    $lookup = @($App.Lookup.PSObject.Properties | Where-Object { $_.Value } | ForEach-Object { "$($_.Name)=$($_.Value)" })
+    & $add 'Lookup' ($lookup -join '; ')
+
+    # Sections with no rows are left out
+    @($sections | Where-Object { $_.Rows.Count })
+}
+
+function Get-AUPAppDetailText {
+    # The detail pane as plain text (Copy details, and for checks)
+    param([Parameter(Mandatory)]$App)
+
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add("$($App.AppName)")
+    foreach ($section in Get-AUPAppDetailSections -App $App) {
+        $lines.Add('')
+        $lines.Add("-- $($section.Title)")
+        foreach ($row in $section.Rows) {
+            $label = if ($row.Kind -eq 'Cve') { "  $($row.Id)" } else { $row.Label }
+            $value = if ($row.Kind -eq 'Cve') { $row.Detail + $(if ($row.Kev) { ', KEV' }) } else { $row.Value }
+            $lines.Add(('{0,-16} {1}' -f "$label`:", $value))
+        }
     }
     return ($lines -join [Environment]::NewLine)
+}
+
+function Get-AUPGuiAppActions {
+    # Whether each detail-pane action fits the app: Enabled, Highlight (the app is waiting for
+    # it) and Why (shown on the button). Selection count and role are checked by the caller.
+    param([Parameter(Mandatory)]$App)
+
+    $spec = $null
+    if ($App.Analysis) { try { $spec = Resolve-AUPPackageSpec -Analysis $App.Analysis -Recipe $App.Recipe } catch { } }
+    $needsApproval = $spec -and $spec.NeedsConfirmation -and -not ($App.Approvals.SwitchesConfirmed -and $App.Approvals.SwitchKey -eq $spec.SwitchKey)
+    $verdict = [string]$App.Security.Verdict
+    @{
+        Approve   = [pscustomobject]@{
+            Enabled = [bool]($spec -and $spec.NeedsConfirmation); Highlight = [bool]$needsApproval
+            Why = if (-not $App.Analysis) { 'Run Analyze first: there are no switches to approve yet.' } elseif (-not $spec) { 'The analysis cannot be used; see the Analysis section.' }
+                  elseif ($needsApproval) { 'The switches, uninstall and detection of this EXE installer wait for your approval.' }
+                  elseif ($spec.NeedsConfirmation) { 'Already approved; approve again after changing the recipe.' } else { 'An MSI needs no approval.' }
+        }
+        Override  = [pscustomobject]@{
+            Enabled = $verdict -in 'Blocked', 'Review'; Highlight = $verdict -in 'Blocked', 'Review'
+            Why = if (-not $App.Security.Sha256) { 'Run Scan first.' } elseif ($verdict -eq 'Blocked') { 'The scan blocked this installer. Check it, then accept it with a reason.' }
+                  elseif ($verdict -eq 'Review') { 'The scan wants a review of this installer.' } else { 'The scan passed: there is nothing to override.' }
+        }
+        Supersede = [pscustomobject]@{
+            Enabled = [bool]$App.State.PublishedName; Highlight = $false
+            Why = if ($App.State.PublishedName) { 'Make the published version supersede the previous one.' } else { 'Publish the app first.' }
+        }
+        Promote   = [pscustomobject]@{
+            Enabled = [bool]$App.State.PublishedName; Highlight = [string]$App.Test.Status -eq 'Passed' -and $App.Test.PromotedVersion -ne $App.State.PublishedVersion
+            Why = if (-not $App.State.PublishedName) { 'Publish the app first.' } elseif ([string]$App.Test.Status -eq 'Passed') { 'Tested: deploy it to the promote collection.' } else { 'Deploy the selected apps to the promote collection (best after a passed test).' }
+        }
+    }
 }
 
 #endregion
@@ -1142,29 +1222,175 @@ function Update-AUPGuiGrid {
     Show-AUPGuiDetail
 }
 
+# Colours of a detail value's level (the same as the grid's status colours)
+$script:LevelColours = @{ Fail = '#E0484B'; Warn = '#E0782A'; Done = '#3BA33B' }
+
+function New-AUPGuiDetailValue {
+    # One value cell of the detail pane: selectable text, monospaced for Code, with Copy and
+    # Open buttons for a Path, or an NVD link with severity and KEV for a Cve
+    param([Parameter(Mandatory)]$Row)
+
+    if ($Row.Kind -eq 'Cve') {
+        $block = New-Object Windows.Controls.TextBlock
+        $block.TextWrapping = 'Wrap'
+        $block.Margin = '0,1,0,1'
+        $link = New-Object Windows.Documents.Hyperlink
+        $link.Inlines.Add($Row.Id)
+        $link.NavigateUri = [Uri]$Row.Url
+        $link.ToolTip = "Open $($Row.Url)"
+        $link.Add_RequestNavigate({ param($sender, $eventArgs) Invoke-AUPGuiSafely { Start-Process $eventArgs.Uri.AbsoluteUri }; $eventArgs.Handled = $true })
+        $block.Inlines.Add($link)
+        $detail = New-Object Windows.Documents.Run("  $($Row.Detail)")
+        if ($Row.Severity -in 'CRITICAL', 'HIGH') { $detail.Foreground = $script:LevelColours.Fail }
+        elseif ($Row.Severity -eq 'MEDIUM') { $detail.Foreground = $script:LevelColours.Warn }
+        $block.Inlines.Add($detail)
+        if ($Row.Kev) {
+            $kev = New-Object Windows.Documents.Run('  KEV')
+            $kev.FontWeight = 'Bold'
+            $kev.Foreground = $script:LevelColours.Fail
+            $block.Inlines.Add($kev)
+        }
+        return $block
+    }
+
+    # A borderless read-only box, so the value can be selected and copied
+    $box = New-Object Windows.Controls.TextBox
+    $box.Text = $Row.Value
+    $box.IsReadOnly = $true
+    $box.TextWrapping = 'Wrap'
+    $box.BorderThickness = 0
+    $box.Background = 'Transparent'
+    $box.Padding = '0'
+    $box.MinHeight = 0
+    $box.Margin = '0,1,0,1'
+    $box.VerticalAlignment = 'Center'
+    if ($Row.Kind -eq 'Code') { $box.FontFamily = 'Consolas'; $box.FontSize = 11.5 }
+    if ($script:LevelColours.ContainsKey([string]$Row.Level)) {
+        $box.Foreground = $script:LevelColours[$Row.Level]
+        if ($Row.Level -ne 'Done') { $box.FontWeight = 'SemiBold' }
+    }
+    if ($Row.Kind -ne 'Path') { return $box }
+
+    $dock = New-Object Windows.Controls.DockPanel
+    $copy = New-Object Windows.Controls.Button
+    $copy.Content = 'Copy'
+    $copy.Tag = $Row.Value
+    $copy.ToolTip = 'Copy the path'
+    $copy.Add_Click({ param($sender) Invoke-AUPGuiSafely { [Windows.Clipboard]::SetText([string]$sender.Tag) } })
+    $open = New-Object Windows.Controls.Button
+    $open.Content = 'Open'
+    $open.Tag = $Row.Value
+    $open.ToolTip = 'Open the folder in File Explorer'
+    $open.Add_Click({ param($sender) Invoke-AUPGuiSafely { Open-AUPGuiFolder -Path ([string]$sender.Tag) } })
+    foreach ($button in $open, $copy) {
+        $button.Style = $script:State.Window.FindResource('SmallButton')
+        $button.VerticalAlignment = 'Top'
+        [Windows.Controls.DockPanel]::SetDock($button, 'Right')
+        [void]$dock.Children.Add($button)
+    }
+    [void]$dock.Children.Add($box)
+    return $dock
+}
+
+function Open-AUPGuiFolder {
+    # Opens File Explorer at a file (selected) or folder
+    param([Parameter(Mandatory)][string]$Path)
+    if (Test-Path -LiteralPath $Path -PathType Leaf) { Start-Process -FilePath 'explorer.exe' -ArgumentList "/select,`"$Path`"" }
+    elseif (Test-Path -LiteralPath $Path -PathType Container) { Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$Path`"" }
+    else { throw "$Path does not exist (any more)." }
+}
+
+function Update-AUPGuiDetailPanel {
+    # Builds the detail pane's sections: a heading each, then label / value rows
+    param([object[]]$Sections)
+    $panel = $script:State.Controls.DetailPanel
+    $panel.Children.Clear()
+    foreach ($section in $Sections) {
+        $heading = New-Object Windows.Controls.TextBlock
+        $heading.Text = $section.Title
+        $heading.FontSize = 13.5
+        $heading.FontWeight = 'SemiBold'
+        $heading.Margin = '0,12,0,4'
+        if ($section.Level -eq 'Fail') { $heading.Foreground = $script:LevelColours.Fail }
+        $rule = New-Object Windows.Controls.Border
+        $rule.BorderThickness = '0,0,0,1'
+        $rule.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'MahApps.Brushes.Gray8')
+        $rule.Child = $heading
+        [void]$panel.Children.Add($rule)
+
+        $grid = New-Object Windows.Controls.Grid
+        $grid.Margin = '0,2,0,0'
+        $labelColumn = New-Object Windows.Controls.ColumnDefinition
+        $labelColumn.Width = [Windows.GridLength]::new(112)
+        $grid.ColumnDefinitions.Add($labelColumn)
+        $grid.ColumnDefinitions.Add((New-Object Windows.Controls.ColumnDefinition))
+        $index = 0
+        foreach ($row in $section.Rows) {
+            $grid.RowDefinitions.Add((New-Object Windows.Controls.RowDefinition -Property @{ Height = [Windows.GridLength]::Auto }))
+            $label = New-Object Windows.Controls.TextBlock
+            $label.Text = ([string]$row.Label).Trim()
+            $label.Opacity = 0.7
+            $label.Margin = if ($row.Label -like '  *') { '12,1,8,1' } else { '0,1,8,1' }
+            $label.VerticalAlignment = 'Top'
+            $label.TextWrapping = 'Wrap'
+            [Windows.Controls.Grid]::SetRow($label, $index)
+            $value = New-AUPGuiDetailValue -Row $row
+            [Windows.Controls.Grid]::SetRow($value, $index)
+            [Windows.Controls.Grid]::SetColumn($value, 1)
+            # A CVE line uses the whole width
+            if ($row.Kind -eq 'Cve') { [Windows.Controls.Grid]::SetColumn($value, 0); [Windows.Controls.Grid]::SetColumnSpan($value, 2); $value.Margin = '12,1,0,1' }
+            else { [void]$grid.Children.Add($label) }
+            [void]$grid.Children.Add($value)
+            $index++
+        }
+        [void]$panel.Children.Add($grid)
+    }
+}
+
 function Show-AUPGuiDetail {
-    # Fills the detail pane and recipe editor from the first selected app
+    # Fills the detail pane, its actions and the recipe editor from the first selected app
     $state = $script:State
     $c = $state.Controls
     $ids = @(Get-AUPGuiSelectedIds)
     $app = if ($ids.Count) { Get-AUPGuiApp $ids[0] } else { $null }
     if (-not $app) {
         $c.DetailTitle.Text = if ($state.Catalog.Apps.Count) { 'Select an app' } else { 'The catalog is empty: import apps from a CSV or from ConfigMgr' }
-        $c.DetailText.Text = ''
+        $c.DetailSubtitle.Text = ''
         $c.DetailActions.Visibility = 'Collapsed'
+        $c.DetailPanel.Children.Clear()
+        # Hidden, not just disabled, so no other app's recipe is left on screen
+        $c.RecipeBox.Visibility = 'Collapsed'
         $c.RecipeBox.IsEnabled = $false
         return
     }
     $c.DetailActions.Visibility = 'Visible'
-    # One-app actions only with one app selected; all of them only for the right role and no run
+    $c.RecipeBox.Visibility = 'Visible'
+
+    # Actions: fit the app (Get-AUPGuiAppActions), the selection, the role, and no run going on.
+    # The action the app waits for is highlighted.
     $role = if ($state.Role) { $state.Role.Role } else { 'Viewer' }
+    $fit = Get-AUPGuiAppActions -App $app
     foreach ($name in 'BtnApprove', 'BtnOverride', 'BtnSupersede', 'BtnPromote') {
         $action = $script:ActionControls[$name]
-        $fits = (Get-AUPGuiAction $action).Selection -ne 'One' -or $ids.Count -eq 1
-        $c[$name].IsEnabled = $fits -and -not $state.Job -and (Test-AUPGuiActionAllowed -Name $action -Role $role)
+        $fitAction = $fit[$action]
+        $single = (Get-AUPGuiAction $action).Selection -eq 'One'
+        $allowed = Test-AUPGuiActionAllowed -Name $action -Role $role
+        # Promote runs on every selected app, so it is usable when it fits any of them
+        $fits = if ($single) { $ids.Count -eq 1 -and $fitAction.Enabled } else { $fitAction.Enabled -or $ids.Count -gt 1 }
+        $c[$name].IsEnabled = $fits -and $allowed -and -not $state.Job
+        $c[$name].ToolTip = if (-not $allowed) { "Needs the $(Get-AUPStageRole $script:ActionStages[$action]) role." }
+                            elseif ($single -and $ids.Count -ne 1) { 'Works on one app: select only one.' }
+                            else { $fitAction.Why }
+        $style = if ($fitAction.Highlight -and $c[$name].IsEnabled) { 'AccentButton' } else { 'ActionButton' }
+        $c[$name].Style = $state.Window.FindResource($style)
     }
+
     $c.DetailTitle.Text = if ($ids.Count -gt 1) { "$($app.AppName)  (+$($ids.Count - 1) more selected)" } else { $app.AppName }
-    $c.DetailText.Text = Get-AUPAppDetailText -App $app
+    $row = $state.Rows | Where-Object { $_.Id -eq $app.Id } | Select-Object -First 1
+    $versions = if ($app.State.LatestVersion -and $app.State.LatestVersion -ne $app.ConfigMgr.DeployedVersion) { "$($app.ConfigMgr.DeployedVersion) -> $($app.State.LatestVersion)" } else { $app.ConfigMgr.DeployedVersion }
+    $c.DetailSubtitle.Text = (@($app.Publisher, $versions, $(if ($row) { $row.StatusText }), $(if ($row -and $row.Stage) { $row.Stage })) | Where-Object { $_ }) -join "  $([char]0x00B7)  "
+    Update-AUPGuiDetailPanel -Sections @(Get-AUPAppDetailSections -App $app)
+
     $c.RecipeFormat.SelectedItem = if ($app.Recipe.Format) { [string]$app.Recipe.Format } else { 'Auto' }
     $c.RecipeInstallArgs.Text = [string]$app.Recipe.InstallArgs
     $c.RecipeUninstallArgs.Text = [string]$app.Recipe.UninstallArgs
@@ -1173,6 +1399,14 @@ function Show-AUPGuiDetail {
     $c.RecipeCpe.Text = [string]$app.Vulnerability.Cpe
     foreach ($field in $script:WebRecipeFields) { $c."Recipe$field".Text = [string]$app.Lookup.$field }
     $c.RecipeBox.IsEnabled = ($ids.Count -eq 1 -and -not $state.Job -and $state.Role -and (Test-AUPRoleAllows -Role $state.Role.Role -Stage 'Recipe'))
+}
+
+function Copy-AUPGuiDetails {
+    # Copies the selected app's details as text (e.g. for a change request)
+    $ids = @(Get-AUPGuiSelectedIds)
+    if (-not $ids) { throw 'Select an app first.' }
+    [Windows.Clipboard]::SetText((Get-AUPAppDetailText -App (Get-AUPGuiApp $ids[0])))
+    Add-AUPGuiLog "Copied the details of $((Get-AUPGuiApp $ids[0]).AppName) to the clipboard."
 }
 
 function Set-AUPGuiIgnored {
@@ -1692,6 +1926,7 @@ function Initialize-AUPMainWindow {
         $c[$control].Tag = $script:ActionControls[$control]
         $c[$control].Add_Click({ param($sender) Invoke-AUPGuiSafely { Invoke-AUPGuiAction -Name $sender.Tag } })
     }
+    $c.CopyDetails.Add_Click({ Invoke-AUPGuiSafely { Copy-AUPGuiDetails } })
     $c.LogToggle.Add_Click({ Invoke-AUPGuiSafely { Set-AUPGuiLogVisible -Visible (-not $script:State.LogVisible) } })
     $c.BtnRefresh.Add_Click({ Invoke-AUPGuiSafely { Update-AUPGuiCatalog } })
     $c.BtnCancel.Add_Click({ if ($script:State.Job) { Stop-AUPGuiJob $script:State.Job; $script:State.Controls.StatusText.Text = 'Cancelling...' } })

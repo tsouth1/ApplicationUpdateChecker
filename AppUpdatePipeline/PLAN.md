@@ -597,10 +597,10 @@ Findings from the screenshots of the phase 5 GUI: about 25 equal-weight buttons 
 
 | Phase | Scope | Status |
 |---|---|---|
-| UI-1. Toolbar and layout | Command bar grouped by workflow (Catalog, Prepare with Check to Package as the main action, Deliver, Tools); Run on, Force and the filter box in their own row; smaller tab headers; collapsible log pane that opens when a stage starts and shows per-app progress | **Built**, awaiting review; see [UI-1 notes](#ui-1-notes) |
-| UI-2. Grid readability | Display name; friendly status badges; KEV badge only when true; one compact pipeline step column replacing Downloaded to Promoted; column presets (Overview, Security, Pipeline, All) and a column chooser; summary strip ("7 updates · 4 KEV · 2 overdue") whose counts apply the matching column filter | **Built**, awaiting review; see [UI-2 notes](#ui-2-notes) |
-| UI-3. Detail pane | Sectioned key/value cards (Version, CVEs, Download, Scan, Package, Deployment); CVE list with severity and KEV markers and NVD links; copy buttons for paths; **the selected-app actions (Approve switches, Override scan, Supersede, Promote) move here** | Planned |
-| UI-4. Settings | Section navigation; friendly labels with the raw key as tooltip; unsaved-changes marker and prompt; calmer keys box with the BIOS keys added | Planned |
+| UI-1. Toolbar and layout | Command bar grouped by workflow (Catalog, Prepare with Check to Package as the main action, Deliver, Tools); Run on, Force and the filter box in their own row; smaller tab headers; collapsible log pane that opens when a stage starts and shows per-app progress | **Committed** (2e44bfc); see [UI-1 notes](#ui-1-notes) |
+| UI-2. Grid readability | Display name; friendly status badges; KEV badge only when true; one compact pipeline step column replacing Downloaded to Promoted; column presets (Overview, Security, Pipeline, All) and a column chooser; summary strip ("7 updates · 4 KEV · 2 overdue") whose counts apply the matching column filter | **Committed** (7f2ad43); see [UI-2 notes](#ui-2-notes) |
+| UI-3. Detail pane | Sectioned key/value cards (Version, CVEs, Download, Scan, Package, Deployment); CVE list with severity and KEV markers and NVD links; copy buttons for paths; **the selected-app actions (Approve switches, Override scan, Supersede, Promote) move here** | **Committed**; see [UI-3 notes](#ui-3-notes) |
+| UI-4. Settings | Section navigation; friendly labels with the raw key as tooltip; unsaved-changes marker and prompt; calmer keys box with the BIOS keys added | In progress |
 | UI-5. Polish and accessibility | Shortcuts (F5, Ctrl+F, Esc cancels a run), AutomationProperties names, state never shown by colour alone, theme toggle fix, 125%/150% DPI check, refreshed `docs/screenshots` and README | Planned |
 | UI-6. Drivers and BIOS tabs (optional) | GUI tabs for the hubs (see TODO.md) | Not started |
 
@@ -637,6 +637,23 @@ Committed as 2e44bfc.
 **Not verified:** a catalog with blocked scans, failed tests or source problems (the demo data has one Review scan only); clicking on a desktop session.
 
 **Found for UI-3:** with no app selected the recipe box keeps the previous app's values (disabled). Pre-existing; to fix with the detail pane rework.
+
+Committed as 7f2ad43.
+
+### UI-3 notes
+
+**Built 2026-12-05:**
+- `Get-AUPAppDetailSections` builds the pane as sections of rows (Label, Value, Kind Text/Code/Path/Cve, Level Fail/Warn/Done); `Get-AUPAppDetailText` (Copy details) is built from the same sections, so the two never differ.
+- Layout: title with **Copy details**; a subtitle (publisher · deployed -> latest · status · pipeline stage); the action buttons; then sections with a heading and rule and label / value rows. Values are borderless read-only text boxes (selectable), monospaced for ids, hashes, switches, detection and CPE, coloured by level. Paths have **Copy** and **Open** (File Explorer, with the file selected). CVEs: id linked to its NVD page, CVSS / severity / EPSS coloured by severity, **KEV** in bold red.
+- Section order: **Last errors** (red, first), Version, CVEs, Download, Scan, Analysis, Package and publish, Testing, App (id, publisher, ConfigMgr name, lookup ids). A check error while another source still found the version is shown as an orange **Lookup notes** row under Version, not as a last error.
+- Actions (`Get-AUPGuiAppActions`): Approve only when the analysis needs approval (not for MSI), highlighted while unapproved; Override only for a Blocked or Review scan, highlighted; Supersede and Promote only once published, Promote highlighted after a passed test that is not promoted yet. Disabled buttons show why on hover (also "Needs the Admin role." and "select only one").
+- The recipe box is hidden with no app selected (it kept the previous app's values) and its header is no longer upper-case.
+- **Bug fixed:** a single last error was shown as two letters ("C / h"), because a one-element list of pairs was unrolled; the errors are objects now. It was in the old text pane too.
+- The "·" separator is built with `[char]0x00B7`: the module has no BOM, so Windows PowerShell 5.1 would misread a literal non-ASCII character.
+
+**Verified:** 530 Pester tests pass in Windows PowerShell 5.1 (4 new). Rendered the demo catalog and a copy with injected problems (blocked scan, unapproved switches, failed test, broken Web source, download error), light and dark. Action enablement and highlight checked for each; Copy details and a path Copy checked through the clipboard; Operator sees Override disabled with "Needs the Admin role.".
+
+**Not verified:** the Open button and NVD links (they start Explorer and the browser); clicking on a desktop session.
 
 ## Risks and open items
 

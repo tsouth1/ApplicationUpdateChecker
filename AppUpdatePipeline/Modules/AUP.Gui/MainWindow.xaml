@@ -18,6 +18,16 @@
                 <Setter Property="Padding" Value="10,4" />
                 <Setter Property="Controls:ControlsHelper.ContentCharacterCasing" Value="Normal" />
             </Style>
+            <!-- Small inline button, e.g. Copy and Open next to a path -->
+            <Style x:Key="SmallButton" TargetType="Button" BasedOn="{StaticResource MahApps.Styles.Button.Square}">
+                <Setter Property="Margin" Value="4,0,0,0" />
+                <Setter Property="Padding" Value="6,0" />
+                <Setter Property="MinHeight" Value="20" />
+                <Setter Property="FontSize" Value="11" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Focusable" Value="False" />
+                <Setter Property="Controls:ControlsHelper.ContentCharacterCasing" Value="Normal" />
+            </Style>
             <Style x:Key="AccentButton" TargetType="Button" BasedOn="{StaticResource MahApps.Styles.Button.Square.Accent}">
                 <Setter Property="Margin" Value="0,0,6,6" />
                 <Setter Property="Padding" Value="10,4" />
@@ -338,16 +348,21 @@
                         <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" />
                         <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
                             <StackPanel Margin="8,0,0,0">
-                                <TextBlock x:Name="DetailTitle" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Text="Select an app" Margin="0,0,0,6" />
+                                <DockPanel Margin="0,0,0,2">
+                                    <Button x:Name="CopyDetails" DockPanel.Dock="Right" Content="Copy details" Style="{StaticResource SmallButton}" VerticalAlignment="Top" ToolTip="Copy everything shown here as text, e.g. for a change request" />
+                                    <TextBlock x:Name="DetailTitle" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Text="Select an app" />
+                                </DockPanel>
+                                <TextBlock x:Name="DetailSubtitle" TextWrapping="Wrap" Opacity="0.75" Margin="0,0,0,8" />
                                 <!-- Actions on the selected app(s); hidden while nothing is selected -->
-                                <WrapPanel x:Name="DetailActions" Margin="0,0,0,6" Visibility="Collapsed">
-                                    <Button x:Name="BtnApprove" Content="Approve switches..." Style="{StaticResource ActionButton}" ToolTip="Confirm the analysed switches, uninstall and detection of an EXE installer (one app)" />
-                                    <Button x:Name="BtnOverride" Content="Override scan..." Style="{StaticResource ActionButton}" ToolTip="Accept a blocked or unsigned installer after checking it (one app)" />
-                                    <Button x:Name="BtnSupersede" Content="Supersede..." Style="{StaticResource ActionButton}" ToolTip="Make the published version supersede the previous one (one app)" />
-                                    <Button x:Name="BtnPromote" Content="Promote..." Style="{StaticResource ActionButton}" ToolTip="Deploy the selected tested apps to the promote collection" />
+                                <WrapPanel x:Name="DetailActions" Margin="0,0,0,2" Visibility="Collapsed" ToolTipService.ShowOnDisabled="True">
+                                    <Button x:Name="BtnApprove" ToolTipService.ShowOnDisabled="True" Content="Approve switches..." Style="{StaticResource ActionButton}" ToolTip="Confirm the analysed switches, uninstall and detection of an EXE installer (one app)" />
+                                    <Button x:Name="BtnOverride" ToolTipService.ShowOnDisabled="True" Content="Override scan..." Style="{StaticResource ActionButton}" ToolTip="Accept a blocked or unsigned installer after checking it (one app)" />
+                                    <Button x:Name="BtnSupersede" ToolTipService.ShowOnDisabled="True" Content="Supersede..." Style="{StaticResource ActionButton}" ToolTip="Make the published version supersede the previous one (one app)" />
+                                    <Button x:Name="BtnPromote" ToolTipService.ShowOnDisabled="True" Content="Promote..." Style="{StaticResource ActionButton}" ToolTip="Deploy the selected tested apps to the promote collection" />
                                 </WrapPanel>
-                                <TextBox x:Name="DetailText" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas" FontSize="11.5" BorderThickness="0" Background="Transparent" />
-                                <GroupBox x:Name="RecipeBox" Header="Recipe (blank = use the analysis)" Margin="0,8,0,0" IsEnabled="False">
+                                <!-- Sections built by Update-AUPGuiDetailPanel -->
+                                <StackPanel x:Name="DetailPanel" />
+                                <GroupBox x:Name="RecipeBox" Header="Recipe (blank = use the analysis)" Margin="0,16,0,0" IsEnabled="False" Visibility="Collapsed" Controls:ControlsHelper.ContentCharacterCasing="Normal">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="130" />

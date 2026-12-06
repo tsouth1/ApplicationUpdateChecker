@@ -19,6 +19,7 @@
         'Get-AUPSettingsFields'
         'ConvertFrom-AUPSettingsFields'
         'Get-AUPAppDetailText'
+        'Get-AUPAppDetailSections'
         'Import-AUPGuiLibraries'
         'New-AUPMainWindow'
         'Show-AUPMainWindow'
