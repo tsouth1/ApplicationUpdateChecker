@@ -42,7 +42,7 @@ Both scripts are thin wrappers over the modules in `AppUpdatePipeline\Modules`. 
 - **Command bar:** grouped by workflow. **Catalog** (menu): import, export and reminders. **Prepare**: Check, CVE check, **Check to Package**, and a **Single steps** menu (Download, Scan, Analyze, Package). **Deliver**: Lab test, Publish, Test. The actions for the selected app (Approve switches, Override scan, Supersede, Promote) are at the top of the detail pane. Every action runs the same stages as the CLI in the background and can be cancelled. **Run on** limits a run to all apps, the selected apps or the apps the filters show.
 - **Status bar and log:** the status bar shows the running stage and its per-app progress ("Download: 3 of 7: PuTTY"). The log opens by itself when a run starts; **Show log** / **Hide log** toggles it.
 - **Confirmation:** Lab test, Publish, Test and Promote ask before changing ConfigMgr or lab machines. Approve shows the switches, uninstall and detection being approved.
-- **Settings tab:** every setting, with help text and validation, plus a **Test ConfigMgr connection** button.
+- **Settings tab:** one section at a time (General, Folders, ConfigMgr, Testing, Shared mode, Reminders, CVE, Drivers hub, BIOS hub, Your keys), picked from a list on the left. Settings have plain names, with the setting key as a tooltip, help text and validation. Changed settings are marked, with a count next to **Save settings**, and you are asked before unsaved changes are discarded. Save writes only the settings you changed, so a change someone else saved to another setting is kept. **Your keys** holds the GitHub token, NVD API key, SMTP password and the two BIOS passwords, each with its own **Remove**. There are also **Test ConfigMgr connection** and **Test internet access** buttons.
 - **Audit log tab:** the latest 1,000 audit entries.
 - **Theme:** light or dark, remembered per user.
 
@@ -261,7 +261,7 @@ Put the data folder on a file share and point everyone at it with `-DataPath \\s
   - With no groups set, everyone is Admin.
   - Group membership comes from the user's Windows token, so nested groups count.
 - **NTFS is the real enforcement:** a desktop tool cannot stop someone editing a file they can write. `Get-AUPDataFolderAclCommands` prints reviewable `icacls` commands, including a backup and a rollback, that give Admins and Operators Modify, Viewers Read, and make `settings.json` Admin-only.
-- **Keys:** `GITHUB_TOKEN` and `NVD_API_KEY` are stored per user with `Set-AUPSecret`, or under **Your keys** in the window. They are encrypted with DPAPI in the user's profile and are never on the share.
+- **Keys:** `GITHUB_TOKEN`, `NVD_API_KEY`, `SMTP_PASSWORD`, `BIOS_PASSWORD` and `BIOS_NEW_PASSWORD` are stored per user with `Set-AUPSecret`, or under **Your keys** in the window. They are encrypted with DPAPI in the user's profile and are never on the share.
 
 PSADT packages need the PSAppDeployToolkit 4 module, which is installed from PSGallery when missing. Self-extracting installers need 7-Zip. Third-party notices are in [AppUpdatePipeline/THIRD-PARTY-NOTICES.md](AppUpdatePipeline/THIRD-PARTY-NOTICES.md).
 

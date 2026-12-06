@@ -600,8 +600,8 @@ Findings from the screenshots of the phase 5 GUI: about 25 equal-weight buttons 
 | UI-1. Toolbar and layout | Command bar grouped by workflow (Catalog, Prepare with Check to Package as the main action, Deliver, Tools); Run on, Force and the filter box in their own row; smaller tab headers; collapsible log pane that opens when a stage starts and shows per-app progress | **Committed** (2e44bfc); see [UI-1 notes](#ui-1-notes) |
 | UI-2. Grid readability | Display name; friendly status badges; KEV badge only when true; one compact pipeline step column replacing Downloaded to Promoted; column presets (Overview, Security, Pipeline, All) and a column chooser; summary strip ("7 updates · 4 KEV · 2 overdue") whose counts apply the matching column filter | **Committed** (7f2ad43); see [UI-2 notes](#ui-2-notes) |
 | UI-3. Detail pane | Sectioned key/value cards (Version, CVEs, Download, Scan, Package, Deployment); CVE list with severity and KEV markers and NVD links; copy buttons for paths; **the selected-app actions (Approve switches, Override scan, Supersede, Promote) move here** | **Committed**; see [UI-3 notes](#ui-3-notes) |
-| UI-4. Settings | Section navigation; friendly labels with the raw key as tooltip; unsaved-changes marker and prompt; calmer keys box with the BIOS keys added | In progress |
-| UI-5. Polish and accessibility | Shortcuts (F5, Ctrl+F, Esc cancels a run), AutomationProperties names, state never shown by colour alone, theme toggle fix, 125%/150% DPI check, refreshed `docs/screenshots` and README | Planned |
+| UI-4. Settings | Section navigation; friendly labels with the raw key as tooltip; unsaved-changes marker and prompt; calmer keys box with the BIOS keys added | **Committed**; see [UI-4 notes](#ui-4-notes) |
+| UI-5. Polish and accessibility | Shortcuts (F5, Ctrl+F, Esc cancels a run), AutomationProperties names, state never shown by colour alone, theme toggle fix, 125%/150% DPI check, refreshed `docs/screenshots` and README; **added 2026-12-06:** darker static button colours per theme, banded grid rows, filter box tooltip, Settings **Help** section (Instructions with `INSTRUCTIONS.md` rendered inline, FAQ with question submission, About) | Planned; see [UI-5 scope](#ui-5-scope) |
 | UI-6. Drivers and BIOS tabs (optional) | GUI tabs for the hubs (see TODO.md) | Not started |
 
 **User decisions (2026-12-05):** start with UI-1 and UI-2; the grid opens on the Overview preset and **remembers the last preset per user** (filters are still not remembered); the selected-app actions move into the detail pane (not kept in the toolbar too).
@@ -654,6 +654,33 @@ Committed as 7f2ad43.
 **Verified:** 530 Pester tests pass in Windows PowerShell 5.1 (4 new). Rendered the demo catalog and a copy with injected problems (blocked scan, unapproved switches, failed test, broken Web source, download error), light and dark. Action enablement and highlight checked for each; Copy details and a path Copy checked through the clipboard; Operator sees Override disabled with "Needs the Admin role.".
 
 **Not verified:** the Open button and NVD links (they start Explorer and the browser); clicking on a desktop session.
+
+### UI-4 notes
+
+**Built 2026-12-06:**
+- **Sections:** a list on the left (`SettingsNav`) shows one section at a time: the setting groups in `$script:SettingGroups` order, each with a one-line description, then **Your keys** set apart at the end. Reload keeps the section you were on. `LockStaleMinutes` moved into Shared mode (it made Shared mode appear twice).
+- **Labels:** every field has a `Label` ("Overdue after (days)"); the setting key is the tooltip of the label and the input, and validation errors name both ("Overdue after (days) (ReviewEveryDays) must be ..."). Help text sits under the input; inputs are sized by kind (numbers narrow, text 480 px). Inputs carry AutomationProperties Name and HelpText.
+- **Unsaved changes:** `Get-AUPSettingsChanges` compares the form with the settings it was built from, ignoring spacing the save drops (list commas, JSON whitespace), so undoing an edit clears its mark. Changed labels turn accent and bold with a dot; their section shows a count; the tab header shows a dot; an orange badge next to Save settings shows the count, with the changed names as tooltip. **Reload**, **Change data folder** and closing the window ask before discarding.
+- **Save writes only changed settings** onto the settings as they are on disk now, so someone else's change to another setting in shared mode is no longer overwritten with the old form value. The audit entry and log name the changed keys; with nothing changed nothing is written.
+- **Your keys:** rows built from `$script:KeyFields` (GitHub token, NVD API key, SMTP password, BIOS password, New BIOS password) with help, a "Stored" / "Not stored" state and a per-key **Remove**. **Remove all my keys** asks about exactly the keys stored (it used to name two and remove three).
+- **Bug fixed (per-user preferences):** `New-Item -Force` on an existing registry key recreates it empty, so switching the theme forgot the remembered data folder and grid view, picking a grid view (UI-2) forgot the theme and data folder, and changing the data folder forgot both. All three now use `Set-AUPUserPreference` (AUP.Shared), which creates the key only when missing.
+
+**Verified:** 538 Pester tests (8 new); one run had the connectivity test's DNS lookup time out on this machine, and it passed on a re-run. Rendered light and dark on a copy of the demo data: section switching, marks after three edits and after undoing one, the discard prompt text, Save writing only the two changed settings while keeping an SMTP port saved on disk meanwhile, and the keys section with stored keys (stub).
+
+**Not verified:** the discard prompts as dialogs and Save keys / Remove on a desktop session (modal dialogs and your real key store).
+
+### UI-5 scope
+
+Original items: shortcuts (F5 refresh, Ctrl+F filter box, Esc cancels a run after a confirm); AutomationProperties names on the command bar, menus, grids, filter box, chips, detail pane buttons and status bar; state never shown by colour alone (pipeline dots get a distinct glyph per state; badges, active chips and unsaved marks checked); theme toggle fix (the `Toggled` handler is wired before the starting `IsOn` is set, so a one-off `-Dark` saves Dark as the user's theme; set the state first, then wire the handler, with a test); 125% and 150% DPI renders; refreshed `docs/screenshots` and README.
+
+**Added by the user (2026-12-06):**
+- **Button colours:** buttons get a static, contrasting darker fill for the current theme (light and dark), not only a hover colour. The accent button (Check to Package) and highlighted detail pane actions stay distinguishable; disabled buttons stay visibly disabled; text contrast at least 4.5:1.
+- **Banded rows:** the Applications grid **and** the Audit log grid get alternating row colours, like an Excel table style, from theme brushes so they follow light/dark. Selection, hover and the status cell colours must still read clearly on both bands.
+- **Filter box tooltip:** a short hover text saying what the box does (narrows the grid to apps whose visible values contain the text, combined with the column filters, not case-sensitive) and how to use it (type part of a name, publisher, version or status; Clear filters or Esc empties it).
+- **Help section** in Settings, below Your keys in the section list, with three parts in the right pane:
+  - **Instructions:** a button that shows `AppUpdatePipeline\INSTRUCTIONS.md` (new, committed) inline. Rendered by a built-in Markdown-to-FlowDocument converter in AUP.Gui (headings, paragraphs, bold/italic, inline code, code blocks, bullet and numbered lists, tables, links, horizontal rules) using theme brushes; no new DLLs (user decision). Pester tests for the converter. INSTRUCTIONS.md gives short, clear explanations of every tab, section, button, menu, column, chip and setting group.
+  - **FAQ:** a few example questions and answers, and a box to submit a question. Questions are appended to `questions.jsonl` in the data folder (user, time, text, status), with an audit entry; any role can submit; Admins see open questions in the Help pane and can mark them answered (user decision). Uses the shared lock like other data-folder writes.
+  - **About:** app name, author, version and version date, read from one place in the code: **AppUpdatePipeline**, author **TSouth**, version **1.0**, date **2026-12-06** (user decision).
 
 ## Risks and open items
 

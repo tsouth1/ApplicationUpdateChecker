@@ -407,41 +407,34 @@
                 </DockPanel>
             </TabItem>
 
-            <TabItem Header="Settings">
+            <TabItem x:Name="SettingsTab" Header="Settings">
                 <DockPanel Margin="0,8,0,0">
                     <WrapPanel DockPanel.Dock="Top">
-                        <Button x:Name="BtnSaveSettings" Content="Save settings" Style="{StaticResource AccentButton}" />
-                        <Button x:Name="BtnReloadSettings" Content="Reload" Style="{StaticResource ActionButton}" />
+                        <Button x:Name="BtnSaveSettings" Content="Save settings" Style="{StaticResource AccentButton}" ToolTip="Saves the shared settings in the data folder (Admin role)" />
+                        <Button x:Name="BtnReloadSettings" Content="Reload" Style="{StaticResource ActionButton}" ToolTip="Reads the settings again; unsaved changes are discarded" />
+                        <Border x:Name="SettingsDirty" Style="{StaticResource Badge}" Background="#E0782A" Margin="6,0,10,0" VerticalAlignment="Center" Visibility="Collapsed">
+                            <TextBlock x:Name="SettingsDirtyText" Foreground="White" FontWeight="SemiBold" />
+                        </Border>
+                        <Rectangle Style="{StaticResource GroupDivider}" Height="26" Margin="6,0,12,0" />
                         <Button x:Name="BtnTestSite" Content="Test ConfigMgr connection" Style="{StaticResource ActionButton}" ToolTip="Checks the site, content share access, DP group and collections. Changes nothing." />
                         <Button x:Name="BtnConnectivity" Content="Test internet access" Style="{StaticResource ActionButton}" ToolTip="Tests, as your account, every website the tool uses (version sources, CVE data, driver and BIOS catalogs, and the download sites of your apps). Changes nothing." />
                         <Button x:Name="BtnDataFolder" Content="Change data folder..." Style="{StaticResource ActionButton}" ToolTip="Use another data folder, e.g. a shared one on a file share, and remember it for you" />
-                        <TextBlock x:Name="DataPathText" Margin="12,5,0,0" Foreground="{DynamicResource MahApps.Brushes.Gray1}" />
+                        <TextBlock x:Name="DataPathText" Margin="12,5,0,0" VerticalAlignment="Center" Foreground="{DynamicResource MahApps.Brushes.Gray1}" />
                     </WrapPanel>
-                    <GroupBox DockPanel.Dock="Top" Header="Your keys (stored for you only, encrypted with Windows DPAPI in your profile, never on the share)" Margin="0,4,16,4" MaxWidth="1000" HorizontalAlignment="Left">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="220" /><ColumnDefinition Width="380" /><ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <TextBlock Text="SMTP_PASSWORD" Grid.Row="2" VerticalAlignment="Center" />
-                            <PasswordBox x:Name="KeySmtp" Grid.Row="2" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="Only for an SMTP relay that needs a login (SmtpUser)" />
-                            <TextBlock x:Name="KeySmtpState" Grid.Row="2" Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center" Opacity="0.7" />
-                            <TextBlock Text="GITHUB_TOKEN" VerticalAlignment="Center" />
-                            <PasswordBox x:Name="KeyGitHub" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="GitHub token (raises the API limit)" />
-                            <TextBlock x:Name="KeyGitHubState" Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center" Opacity="0.7" />
-                            <TextBlock Text="NVD_API_KEY" Grid.Row="1" VerticalAlignment="Center" />
-                            <PasswordBox x:Name="KeyNvd" Grid.Row="1" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="NVD API key (about ten times faster CVE lookups)" />
-                            <TextBlock x:Name="KeyNvdState" Grid.Row="1" Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center" Opacity="0.7" />
-                            <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Margin="0,6,0,0">
-                                <Button x:Name="BtnSaveKeys" Content="Save keys" Style="{StaticResource AccentButton}" ToolTip="Saves the keys you typed; empty boxes leave stored keys as they are" />
-                                <Button x:Name="BtnRemoveKeys" Content="Remove my keys" Style="{StaticResource ActionButton}" />
+                    <ListBox x:Name="SettingsNav" DockPanel.Dock="Left" Width="200" Margin="0,10,12,0" BorderThickness="0,0,1,0" BorderBrush="{DynamicResource MahApps.Brushes.Gray8}" AutomationProperties.Name="Settings sections" />
+                    <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0">
+                        <StackPanel Margin="0,0,16,8" MaxWidth="900" HorizontalAlignment="Left">
+                            <StackPanel x:Name="KeysSection" Visibility="Collapsed">
+                                <TextBlock Text="Your keys" FontSize="16" FontWeight="SemiBold" Margin="0,4,0,2" />
+                                <TextBlock TextWrapping="Wrap" Opacity="0.7" Margin="0,0,0,8" Text="Stored for you only, encrypted with Windows DPAPI in your profile, never in the shared data folder. Type a key and Save keys; empty boxes leave stored keys as they are." />
+                                <StackPanel x:Name="KeysPanel" />
+                                <StackPanel Orientation="Horizontal" Margin="220,8,0,0">
+                                    <Button x:Name="BtnSaveKeys" Content="Save keys" Style="{StaticResource AccentButton}" ToolTip="Saves the keys you typed; empty boxes leave stored keys as they are" />
+                                    <Button x:Name="BtnRemoveKeys" Content="Remove all my keys" Style="{StaticResource ActionButton}" ToolTip="Removes every key you have stored" />
+                                </StackPanel>
                             </StackPanel>
-                        </Grid>
-                    </GroupBox>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto">
-                        <StackPanel x:Name="SettingsPanel" Margin="0,4,16,0" MaxWidth="1000" HorizontalAlignment="Left" />
+                            <StackPanel x:Name="SettingsPanel" />
+                        </StackPanel>
                     </ScrollViewer>
                 </DockPanel>
             </TabItem>

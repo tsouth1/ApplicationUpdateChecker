@@ -270,58 +270,81 @@ function Close-AUPGuiJob {
 
 # How each setting is shown. Kinds: Text, Number, Bool, Choice, List (comma separated), Json.
 $script:SettingFields = @(
-    @{ Key = 'DefaultArchitecture'; Group = 'General'; Kind = 'Choice'; Choices = @('x64', 'x86', 'arm64'); Help = 'Architecture of installers to look up and download.' }
-    @{ Key = 'SearchMode'; Group = 'General'; Kind = 'Choice'; Choices = @('FirstMatch', 'Highest'); Help = 'FirstMatch stops at the first source that answers; Highest asks every source.' }
-    @{ Key = 'Sources'; Group = 'General'; Kind = 'List'; Help = 'Version sources to use, comma separated (blank: all). Evergreen, Nevergreen, WinGet, MSStore, WinGetRepo, Chocolatey, GitHub, Scoop.' }
-    @{ Key = 'NoIdLookup'; Group = 'General'; Kind = 'Bool'; Help = 'Skip the automatic WinGet, Evergreen and Chocolatey id lookup.' }
-    @{ Key = 'Scope'; Group = 'General'; Kind = 'Choice'; Choices = @('machine', 'user'); Help = 'Installer scope preferred from winget manifests.' }
-    @{ Key = 'SkipHashCheck'; Group = 'General'; Kind = 'Bool'; Help = 'Keep downloads whose SHA256 does not match the manifest (not recommended).' }
-    @{ Key = 'ReviewEveryDays'; Group = 'General'; Kind = 'Number'; Help = 'An update pending this many days is overdue.' }
-    @{ Key = 'RetryCount'; Group = 'General'; Kind = 'Number'; Help = 'Retries after a timeout, a dropped connection, HTTP 429 or a 5xx error (0 turns retries off). Interrupted downloads continue where they stopped.' }
-    @{ Key = 'RetryDelaySeconds'; Group = 'General'; Kind = 'Number'; Help = 'First wait before a retry; each further wait doubles. A server''s Retry-After is honoured.' }
-    @{ Key = 'DownloadRoot'; Group = 'Folders'; Kind = 'Text'; Help = 'Where installers are downloaded.' }
-    @{ Key = 'PackageRoot'; Group = 'Folders'; Kind = 'Text'; Help = 'Where packages are built. Keep it short: PSADT nests files 96 characters deep.' }
-    @{ Key = 'ReportRoot'; Group = 'Folders'; Kind = 'Text'; Help = 'Where reports and logs are written.' }
-    @{ Key = 'SevenZipPath'; Group = 'Folders'; Kind = 'Text'; Help = '7z.exe; blank finds it in Program Files or on PATH.' }
-    @{ Key = 'SiteCode'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Site code, e.g. PS1.' }
-    @{ Key = 'SiteServer'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'SMS Provider server, e.g. cm01.contoso.local.' }
-    @{ Key = 'ContentShare'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'UNC path ConfigMgr reads content from, e.g. \\server\Sources.' }
-    @{ Key = 'ContentLocalPath'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Optional: the same share as a local path, used when running on the share host.' }
-    @{ Key = 'ContentFolderPattern'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Folder below the share. Tokens: {Publisher} {Name} {Version} {Arch} {AppId}.' }
-    @{ Key = 'DistributionPointGroup'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'DP group the content is distributed to.' }
-    @{ Key = 'AppNameTemplate'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Application name. Tokens: {Name} {Arch} {Version} {Publisher}.' }
-    @{ Key = 'SupersedenceMode'; Group = 'ConfigMgr'; Kind = 'Choice'; Choices = @('Manual', 'Automatic'); Help = 'Manual: supersede per app with the Supersede button.' }
-    @{ Key = 'CMApplicationFolder'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Optional console folder under Application for new applications.' }
-    @{ Key = 'EstimatedRuntimeMins'; Group = 'ConfigMgr'; Kind = 'Number'; Help = 'Estimated installation time of new deployment types.' }
-    @{ Key = 'MaximumRuntimeMins'; Group = 'ConfigMgr'; Kind = 'Number'; Help = 'Maximum allowed run time of new deployment types (also the lab test timeout).' }
-    @{ Key = 'TestCollection'; Group = 'Testing'; Kind = 'Text'; Help = 'Collection the Test stage deploys to.' }
-    @{ Key = 'PromoteCollection'; Group = 'Testing'; Kind = 'Text'; Help = 'Collection tested apps are promoted to.' }
-    @{ Key = 'PromotePurpose'; Group = 'Testing'; Kind = 'Choice'; Choices = @('Available', 'Required'); Help = 'Deployment purpose used when promoting.' }
-    @{ Key = 'TestWaitMinutes'; Group = 'Testing'; Kind = 'Number'; Help = 'How long one Test run waits; a test still running continues at the next run.' }
-    @{ Key = 'TestPollSeconds'; Group = 'Testing'; Kind = 'Number'; Help = 'Seconds between status checks during a test.' }
-    @{ Key = 'TestPhaseTimeoutMinutes'; Group = 'Testing'; Kind = 'Number'; Help = 'An install or uninstall phase that takes longer fails the test.' }
-    @{ Key = 'UseClientChannel'; Group = 'Testing'; Kind = 'Bool'; Help = 'Read and nudge test devices over WinRM when they answer (faster results).' }
-    @{ Key = 'LabVms'; Group = 'Testing'; Kind = 'Json'; Help = 'Lab VMs for the Lab test, as JSON: [ { "Name": "VM1", "Transport": "WinRM" }, { "Name": "VM2", "Transport": "SSH", "User": "CORP\\op" } ]' }
-    @{ Key = 'AdminGroups'; Group = 'Shared mode'; Kind = 'List'; Help = 'AD groups whose members are Admins (publish, promote, approve, override, settings), e.g. CORP\AUP-Admins. With no Admin or Operator groups set, everyone is Admin.' }
-    @{ Key = 'OperatorGroups'; Group = 'Shared mode'; Kind = 'List'; Help = 'AD groups whose members are Operators (check, download, package, lab test, test, recipes). Everyone else is a Viewer.' }
-    @{ Key = 'SmtpServer'; Group = 'Reminders (optional)'; Kind = 'Text'; Help = 'SMTP relay for reminder mails. Blank: reminders are skipped and nothing else is affected.' }
-    @{ Key = 'SmtpPort'; Group = 'Reminders (optional)'; Kind = 'Number'; Help = '25 for an internal relay, 587 for submission with TLS.' }
-    @{ Key = 'SmtpUseSsl'; Group = 'Reminders (optional)'; Kind = 'Bool'; Help = 'Use TLS (STARTTLS) to the relay.' }
-    @{ Key = 'SmtpFrom'; Group = 'Reminders (optional)'; Kind = 'Text'; Help = 'Sender address, e.g. appupdates@contoso.com.' }
-    @{ Key = 'SmtpUser'; Group = 'Reminders (optional)'; Kind = 'Text'; Help = 'Only for a relay that needs a login; the password is your SMTP_PASSWORD key above.' }
-    @{ Key = 'ReminderTo'; Group = 'Reminders (optional)'; Kind = 'List'; Help = 'Recipients, comma separated, e.g. a team mailbox.' }
-    @{ Key = 'ReminderIncludeKev'; Group = 'Reminders (optional)'; Kind = 'Bool'; Help = 'List apps with a known exploited CVE in the deployed version at once, not only when overdue.' }
-    @{ Key = 'CveCacheHours'; Group = 'CVE'; Kind = 'Number'; Help = 'How long NVD, EPSS and KEV answers are reused before asking again. Your NVD_API_KEY (Your keys, above) makes lookups about ten times faster.' }
-    @{ Key = 'LockStaleMinutes'; Group = 'Shared mode'; Kind = 'Number'; Help = 'A catalog lock without a heartbeat for this long belongs to a run that died, and is taken over.' }
-    @{ Key = 'DriverOs'; Group = 'Drivers hub'; Kind = 'Choice'; Choices = @('Windows11', 'Windows10'); Help = 'Windows version whose driver packs the drivers hub tracks.' }
-    @{ Key = 'DriverOsRelease'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'Release, e.g. 24H2. Blank: the newest release a vendor has a pack for.' }
-    @{ Key = 'DriverSourceShare'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'UNC folder for extracted driver packs, e.g. \\server\Sources\DriverSources.' }
-    @{ Key = 'DriverPackageShare'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'UNC folder for driver package content (DriverPackage mode).' }
-    @{ Key = 'DriverPackageMode'; Group = 'Drivers hub'; Kind = 'Choice'; Choices = @('DriverPackage', 'Package'); Help = 'DriverPackage imports the drivers into the driver catalog; Package makes a standard package for DISM in a task sequence.' }
-    @{ Key = 'DriverPackageNameTemplate'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'Package name; {Make} {Model} {Os} {OsRelease} {ReleaseId}.' }
-    @{ Key = 'BiosPackageShare'; Group = 'BIOS hub'; Kind = 'Text'; Help = 'UNC folder for BIOS package content, e.g. \\server\Sources\BiosPackages.' }
-    @{ Key = 'BiosPackageNameTemplate'; Group = 'BIOS hub'; Kind = 'Text'; Help = 'Package name; {Vendor} {Name} {Version} {Id}.' }
-    @{ Key = 'BiosPasswordCollection'; Group = 'BIOS hub'; Kind = 'Text'; Help = 'Device collection that gets the masked variables AUPBiosPassword / AUPBiosNewPassword from your BIOS_PASSWORD / BIOS_NEW_PASSWORD keys.' }
+    @{ Key = 'DefaultArchitecture'; Label = 'Architecture'; Group = 'General'; Kind = 'Choice'; Choices = @('x64', 'x86', 'arm64'); Help = 'Architecture of installers to look up and download.' }
+    @{ Key = 'SearchMode'; Label = 'Search mode'; Group = 'General'; Kind = 'Choice'; Choices = @('FirstMatch', 'Highest'); Help = 'FirstMatch stops at the first source that answers; Highest asks every source.' }
+    @{ Key = 'Sources'; Label = 'Version sources'; Group = 'General'; Kind = 'List'; Help = 'Version sources to use, comma separated (blank: all). Evergreen, Nevergreen, WinGet, MSStore, WinGetRepo, Chocolatey, GitHub, Scoop.' }
+    @{ Key = 'NoIdLookup'; Label = 'Skip id lookup'; Group = 'General'; Kind = 'Bool'; Help = 'Skip the automatic WinGet, Evergreen and Chocolatey id lookup.' }
+    @{ Key = 'Scope'; Label = 'Installer scope'; Group = 'General'; Kind = 'Choice'; Choices = @('machine', 'user'); Help = 'Installer scope preferred from winget manifests.' }
+    @{ Key = 'SkipHashCheck'; Label = 'Skip hash check'; Group = 'General'; Kind = 'Bool'; Help = 'Keep downloads whose SHA256 does not match the manifest (not recommended).' }
+    @{ Key = 'ReviewEveryDays'; Label = 'Overdue after (days)'; Group = 'General'; Kind = 'Number'; Help = 'An update pending this many days is overdue.' }
+    @{ Key = 'RetryCount'; Label = 'Retries'; Group = 'General'; Kind = 'Number'; Help = 'Retries after a timeout, a dropped connection, HTTP 429 or a 5xx error (0 turns retries off). Interrupted downloads continue where they stopped.' }
+    @{ Key = 'RetryDelaySeconds'; Label = 'First retry wait (s)'; Group = 'General'; Kind = 'Number'; Help = 'First wait before a retry; each further wait doubles. A server''s Retry-After is honoured.' }
+    @{ Key = 'DownloadRoot'; Label = 'Downloads'; Group = 'Folders'; Kind = 'Text'; Help = 'Where installers are downloaded.' }
+    @{ Key = 'PackageRoot'; Label = 'Packages'; Group = 'Folders'; Kind = 'Text'; Help = 'Where packages are built. Keep it short: PSADT nests files 96 characters deep.' }
+    @{ Key = 'ReportRoot'; Label = 'Reports and logs'; Group = 'Folders'; Kind = 'Text'; Help = 'Where reports and logs are written.' }
+    @{ Key = 'SevenZipPath'; Label = '7-Zip (7z.exe)'; Group = 'Folders'; Kind = 'Text'; Help = '7z.exe; blank finds it in Program Files or on PATH.' }
+    @{ Key = 'SiteCode'; Label = 'Site code'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Site code, e.g. PS1.' }
+    @{ Key = 'SiteServer'; Label = 'SMS Provider'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'SMS Provider server, e.g. cm01.contoso.local.' }
+    @{ Key = 'ContentShare'; Label = 'Content share'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'UNC path ConfigMgr reads content from, e.g. \\server\Sources.' }
+    @{ Key = 'ContentLocalPath'; Label = 'Content share, local path'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Optional: the same share as a local path, used when running on the share host.' }
+    @{ Key = 'ContentFolderPattern'; Label = 'Content folder'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Folder below the share. Tokens: {Publisher} {Name} {Version} {Arch} {AppId}.' }
+    @{ Key = 'DistributionPointGroup'; Label = 'DP group'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'DP group the content is distributed to.' }
+    @{ Key = 'AppNameTemplate'; Label = 'Application name'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Application name. Tokens: {Name} {Arch} {Version} {Publisher}.' }
+    @{ Key = 'SupersedenceMode'; Label = 'Supersedence'; Group = 'ConfigMgr'; Kind = 'Choice'; Choices = @('Manual', 'Automatic'); Help = 'Manual: supersede per app with the Supersede button.' }
+    @{ Key = 'CMApplicationFolder'; Label = 'Console folder'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Optional console folder under Application for new applications.' }
+    @{ Key = 'EstimatedRuntimeMins'; Label = 'Estimated run time (min)'; Group = 'ConfigMgr'; Kind = 'Number'; Help = 'Estimated installation time of new deployment types.' }
+    @{ Key = 'MaximumRuntimeMins'; Label = 'Maximum run time (min)'; Group = 'ConfigMgr'; Kind = 'Number'; Help = 'Maximum allowed run time of new deployment types (also the lab test timeout).' }
+    @{ Key = 'TestCollection'; Label = 'Test collection'; Group = 'Testing'; Kind = 'Text'; Help = 'Collection the Test stage deploys to.' }
+    @{ Key = 'PromoteCollection'; Label = 'Promote collection'; Group = 'Testing'; Kind = 'Text'; Help = 'Collection tested apps are promoted to.' }
+    @{ Key = 'PromotePurpose'; Label = 'Promote purpose'; Group = 'Testing'; Kind = 'Choice'; Choices = @('Available', 'Required'); Help = 'Deployment purpose used when promoting.' }
+    @{ Key = 'TestWaitMinutes'; Label = 'Test wait (min)'; Group = 'Testing'; Kind = 'Number'; Help = 'How long one Test run waits; a test still running continues at the next run.' }
+    @{ Key = 'TestPollSeconds'; Label = 'Status check every (s)'; Group = 'Testing'; Kind = 'Number'; Help = 'Seconds between status checks during a test.' }
+    @{ Key = 'TestPhaseTimeoutMinutes'; Label = 'Phase timeout (min)'; Group = 'Testing'; Kind = 'Number'; Help = 'An install or uninstall phase that takes longer fails the test.' }
+    @{ Key = 'UseClientChannel'; Label = 'Use WinRM to clients'; Group = 'Testing'; Kind = 'Bool'; Help = 'Read and nudge test devices over WinRM when they answer (faster results).' }
+    @{ Key = 'LabVms'; Label = 'Lab VMs'; Group = 'Testing'; Kind = 'Json'; Help = 'Lab VMs for the Lab test, as JSON: [ { "Name": "VM1", "Transport": "WinRM" }, { "Name": "VM2", "Transport": "SSH", "User": "CORP\\op" } ]' }
+    @{ Key = 'AdminGroups'; Label = 'Admin groups'; Group = 'Shared mode'; Kind = 'List'; Help = 'AD groups whose members are Admins (publish, promote, approve, override, settings), e.g. CORP\AUP-Admins. With no Admin or Operator groups set, everyone is Admin.' }
+    @{ Key = 'OperatorGroups'; Label = 'Operator groups'; Group = 'Shared mode'; Kind = 'List'; Help = 'AD groups whose members are Operators (check, download, package, lab test, test, recipes). Everyone else is a Viewer.' }
+    @{ Key = 'LockStaleMinutes'; Label = 'Stale lock after (min)'; Group = 'Shared mode'; Kind = 'Number'; Help = 'A catalog lock without a heartbeat for this long belongs to a run that died, and is taken over.' }
+    @{ Key = 'SmtpServer'; Label = 'SMTP relay'; Group = 'Reminders (optional)'; Kind = 'Text'; Help = 'SMTP relay for reminder mails. Blank: reminders are skipped and nothing else is affected.' }
+    @{ Key = 'SmtpPort'; Label = 'SMTP port'; Group = 'Reminders (optional)'; Kind = 'Number'; Help = '25 for an internal relay, 587 for submission with TLS.' }
+    @{ Key = 'SmtpUseSsl'; Label = 'Use TLS'; Group = 'Reminders (optional)'; Kind = 'Bool'; Help = 'Use TLS (STARTTLS) to the relay.' }
+    @{ Key = 'SmtpFrom'; Label = 'Sender'; Group = 'Reminders (optional)'; Kind = 'Text'; Help = 'Sender address, e.g. appupdates@contoso.com.' }
+    @{ Key = 'SmtpUser'; Label = 'SMTP user'; Group = 'Reminders (optional)'; Kind = 'Text'; Help = 'Only for a relay that needs a login; the password is your SMTP password in Your keys.' }
+    @{ Key = 'ReminderTo'; Label = 'Recipients'; Group = 'Reminders (optional)'; Kind = 'List'; Help = 'Recipients, comma separated, e.g. a team mailbox.' }
+    @{ Key = 'ReminderIncludeKev'; Label = 'Always list KEV apps'; Group = 'Reminders (optional)'; Kind = 'Bool'; Help = 'List apps with a known exploited CVE in the deployed version at once, not only when overdue.' }
+    @{ Key = 'CveCacheHours'; Label = 'Reuse answers for (h)'; Group = 'CVE'; Kind = 'Number'; Help = 'How long NVD, EPSS and KEV answers are reused before asking again. An NVD API key in Your keys makes lookups about ten times faster.' }
+    @{ Key = 'DriverOs'; Label = 'Windows version'; Group = 'Drivers hub'; Kind = 'Choice'; Choices = @('Windows11', 'Windows10'); Help = 'Windows version whose driver packs the drivers hub tracks.' }
+    @{ Key = 'DriverOsRelease'; Label = 'Windows release'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'Release, e.g. 24H2. Blank: the newest release a vendor has a pack for.' }
+    @{ Key = 'DriverSourceShare'; Label = 'Driver source share'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'UNC folder for extracted driver packs, e.g. \\server\Sources\DriverSources.' }
+    @{ Key = 'DriverPackageShare'; Label = 'Driver package share'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'UNC folder for driver package content (DriverPackage mode).' }
+    @{ Key = 'DriverPackageMode'; Label = 'Package mode'; Group = 'Drivers hub'; Kind = 'Choice'; Choices = @('DriverPackage', 'Package'); Help = 'DriverPackage imports the drivers into the driver catalog; Package makes a standard package for DISM in a task sequence.' }
+    @{ Key = 'DriverPackageNameTemplate'; Label = 'Package name'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'Package name; {Make} {Model} {Os} {OsRelease} {ReleaseId}.' }
+    @{ Key = 'BiosPackageShare'; Label = 'BIOS package share'; Group = 'BIOS hub'; Kind = 'Text'; Help = 'UNC folder for BIOS package content, e.g. \\server\Sources\BiosPackages.' }
+    @{ Key = 'BiosPackageNameTemplate'; Label = 'Package name'; Group = 'BIOS hub'; Kind = 'Text'; Help = 'Package name; {Vendor} {Name} {Version} {Id}.' }
+    @{ Key = 'BiosPasswordCollection'; Label = 'Password collection'; Group = 'BIOS hub'; Kind = 'Text'; Help = 'Device collection that gets the masked variables AUPBiosPassword / AUPBiosNewPassword from your BIOS password keys (Your keys).' }
+)
+
+# Settings sections in navigation order, with a one-line description
+$script:SettingGroups = [ordered]@{
+    'General'              = 'How versions are looked up, retried, and when a pending update is overdue.'
+    'Folders'              = 'Where installers, packages and reports are written.'
+    'ConfigMgr'            = 'The site, content share and naming that Publish uses.'
+    'Testing'              = 'The test and promote collections, and the lab VMs.'
+    'Shared mode'          = 'Roles and locking when several people use one data folder.'
+    'Reminders (optional)' = 'Mail the digest of overdue and known-exploited apps through an SMTP relay.'
+    'CVE'                  = 'CVE lookups from NVD, EPSS and the CISA KEV list.'
+    'Drivers hub'          = 'Driver packs the drivers hub tracks and packages.'
+    'BIOS hub'             = 'BIOS updates and the BIOS password variables.'
+    'Other'                = 'Settings this version of the window has no field for, shown as text.'
+}
+
+# Per-user keys (DPAPI, never in the shared settings). Name is the secret name.
+$script:KeyFields = @(
+    @{ Name = 'GITHUB_TOKEN'; Label = 'GitHub token'; Help = 'Raises the GitHub API limit for version checks.' }
+    @{ Name = 'NVD_API_KEY'; Label = 'NVD API key'; Help = 'About ten times faster CVE lookups.' }
+    @{ Name = 'SMTP_PASSWORD'; Label = 'SMTP password'; Help = 'Only for an SMTP relay that needs a login (SMTP user in Reminders).' }
+    @{ Name = 'BIOS_PASSWORD'; Label = 'BIOS password'; Help = 'The current BIOS admin password, sent to the BIOS password collection as a masked variable.' }
+    @{ Name = 'BIOS_NEW_PASSWORD'; Label = 'New BIOS password'; Help = 'Only while changing the BIOS password; remove it once every device has the new one.' }
 )
 
 # Web source fields edited in the recipe box (catalog Lookup fields), shown as Recipe<Field>
@@ -360,8 +383,8 @@ function Test-AUPGuiActionAllowed {
 }
 
 function Get-AUPSettingsFields {
-    # One field per setting: Key, Group, Kind, Choices, Help and Value (text, or bool for Bool).
-    # Settings without a field definition are shown as Text under Other.
+    # One field per setting: Key, Label, Group, Kind, Choices, Help and Value (text, or bool for
+    # Bool). Settings without a field definition are shown as Text under Other, labelled by key.
     param([Parameter(Mandatory)]$Settings)
 
     $known = @{}
@@ -380,6 +403,7 @@ function Get-AUPSettingsFields {
         }
         [pscustomobject][ordered]@{
             Key     = $key
+            Label   = $(if ($definition.Label) { [string]$definition.Label } else { $key })
             Group   = $definition.Group
             Kind    = $definition.Kind
             Choices = @($definition.Choices)
@@ -399,17 +423,18 @@ function ConvertFrom-AUPSettingsFields {
     foreach ($field in Get-AUPSettingsFields -Settings $Settings) {
         if (-not $Values.ContainsKey($field.Key)) { continue }
         $raw = $Values[$field.Key]
+        $name = if ($field.Label -ne $field.Key) { "$($field.Label) ($($field.Key))" } else { $field.Key }
         switch ($field.Kind) {
             'Bool' { $copy.($field.Key) = [bool]$raw }
             'Number' {
                 $number = 0
                 if ([int]::TryParse(([string]$raw).Trim(), [ref]$number) -and $number -ge 0) { $copy.($field.Key) = $number }
-                else { $errors += "$($field.Key) must be a whole number of 0 or more." }
+                else { $errors += "$name must be a whole number of 0 or more." }
             }
             'Choice' {
                 $text = ([string]$raw).Trim()
                 $match = $field.Choices | Where-Object { $_ -eq $text } | Select-Object -First 1
-                if ($match) { $copy.($field.Key) = $match } else { $errors += "$($field.Key) must be one of: $($field.Choices -join ', ')." }
+                if ($match) { $copy.($field.Key) = $match } else { $errors += "$name must be one of: $($field.Choices -join ', ')." }
             }
             'List' { $copy.($field.Key) = @(([string]$raw) -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
             'Json' {
@@ -422,12 +447,62 @@ function ConvertFrom-AUPSettingsFields {
                     foreach ($item in $items) { [void](ConvertTo-AUPLabVm $item) }
                     $copy.($field.Key) = $items
                 }
-                catch { $errors += "$($field.Key) is not valid: $($_.Exception.Message)" }
+                catch { $errors += "$name is not valid: $($_.Exception.Message)" }
             }
             default { $copy.($field.Key) = ([string]$raw).Trim() }
         }
     }
     [pscustomobject]@{ Settings = $copy; Errors = $errors }
+}
+
+function ConvertTo-AUPSettingsCompare {
+    # A form value in a form that ignores spacing the save would drop anyway
+    param([string]$Kind, $Value)
+    switch ($Kind) {
+        'Bool' { return [string][bool]$Value }
+        'List' { return ((([string]$Value) -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join ',') }
+        'Json' { return (([string]$Value) -replace '\s', '') }
+        default { return ([string]$Value).Trim() }
+    }
+}
+
+function Get-AUPSettingsChanges {
+    # The settings fields whose form value (-Values: Key -> text, or bool) differs from -Settings,
+    # as Key, Label and Group. Used for the unsaved-changes marker.
+    param([Parameter(Mandatory)]$Settings, [Parameter(Mandatory)][hashtable]$Values)
+    foreach ($field in Get-AUPSettingsFields -Settings $Settings) {
+        if (-not $Values.ContainsKey($field.Key)) { continue }
+        if ((ConvertTo-AUPSettingsCompare $field.Kind $field.Value) -cne (ConvertTo-AUPSettingsCompare $field.Kind $Values[$field.Key])) {
+            [pscustomobject]@{ Key = $field.Key; Label = $field.Label; Group = $field.Group }
+        }
+    }
+}
+
+function Get-AUPGuiSettingGroups {
+    # The settings sections that have fields, in navigation order, as Name and Description
+    param([Parameter(Mandatory)][object[]]$Fields)
+    $present = @($Fields | ForEach-Object { $_.Group } | Select-Object -Unique)
+    $names = @($script:SettingGroups.Keys | Where-Object { $present -contains $_ }) + @($present | Where-Object { -not $script:SettingGroups.Contains($_) })
+    foreach ($name in $names) {
+        [pscustomobject]@{ Name = $name; Description = $(if ($script:SettingGroups.Contains($name)) { $script:SettingGroups[$name] } else { '' }) }
+    }
+}
+
+function Get-AUPGuiKeyFields {
+    # The per-user keys the window offers, with whether this user has stored each
+    $stored = @{}
+    foreach ($entry in Get-AUPSecretNames) { $stored[$entry.Name] = $entry.Stored }
+    foreach ($key in $script:KeyFields) {
+        [pscustomobject]@{ Name = $key.Name; Label = $key.Label; Help = $key.Help; Stored = [bool]$stored[$key.Name] }
+    }
+}
+
+function Format-AUPGuiNameList {
+    # "A", "A and B", "A, B and C"
+    param([string[]]$Names)
+    $Names = @($Names | Where-Object { $_ })
+    if ($Names.Count -le 1) { return ($Names -join '') }
+    return (($Names[0..($Names.Count - 2)] -join ', ') + ' and ' + $Names[-1])
 }
 
 #endregion
@@ -935,10 +1010,7 @@ function Set-AUPGuiColumnPreset {
             $column.Visibility = if ((Get-AUPGuiColumnHeader $column) -in $shown) { 'Visible' } else { 'Collapsed' }
         }
         if (-not $NoSave) {
-            try {
-                New-Item -Path 'HKCU:\Software\AppUpdatePipeline' -Force | Out-Null
-                Set-ItemProperty -Path 'HKCU:\Software\AppUpdatePipeline' -Name 'GridPreset' -Value $Preset
-            } catch { }
+            try { Set-AUPUserPreference -Name 'GridPreset' -Value $Preset } catch { }
         }
     }
     $state.Preset = $Preset
@@ -1504,56 +1576,206 @@ function Save-AUPGuiRecipeCore {
     Update-AUPGuiCatalog
 }
 
-function Update-AUPGuiSettingsForm {
-    # Builds the settings form from the current settings
-    $state = $script:State
-    $panel = $state.Controls.SettingsPanel
-    $panel.Children.Clear()
-    $state.SettingControls = @{}
-    $state.Controls.DataPathText.Text = "Data folder: $($state.DataPath)"
-    $group = ''
-    foreach ($field in Get-AUPSettingsFields -Settings $state.Settings) {
-        if ($field.Group -ne $group) {
-            $group = $field.Group
-            $header = New-Object Windows.Controls.TextBlock
-            $header.Text = $group
-            $header.FontSize = 16
-            $header.FontWeight = 'SemiBold'
-            $header.Margin = '0,14,0,4'
-            [void]$panel.Children.Add($header)
-        }
-        $row = New-Object Windows.Controls.Grid
-        $row.Margin = '0,3,0,3'
-        foreach ($width in 220, 480) { $column = New-Object Windows.Controls.ColumnDefinition; $column.Width = $width; $row.ColumnDefinitions.Add($column) }
-        $column = New-Object Windows.Controls.ColumnDefinition; $column.Width = '*'; $row.ColumnDefinitions.Add($column)
+$script:Bullet = [string][char]0x25CF
 
-        $label = New-Object Windows.Controls.TextBlock
-        $label.Text = $field.Key
-        $label.VerticalAlignment = 'Center'
-        [void]$row.Children.Add($label)
-
-        $control = switch ($field.Kind) {
-            'Bool' { $box = New-Object Windows.Controls.CheckBox; $box.IsChecked = $field.Value; $box.VerticalAlignment = 'Center'; $box }
-            'Choice' { $box = New-Object Windows.Controls.ComboBox; foreach ($choice in $field.Choices) { [void]$box.Items.Add($choice) }; $box.SelectedItem = $field.Value; $box }
-            'Json' { $box = New-Object Windows.Controls.TextBox; $box.Text = $field.Value; $box.AcceptsReturn = $true; $box.Height = 90; $box.FontFamily = 'Consolas'; $box.VerticalScrollBarVisibility = 'Auto'; $box }
-            default { $box = New-Object Windows.Controls.TextBox; $box.Text = $field.Value; $box }
-        }
-        if ($field.Kind -ne 'Json') { $control.VerticalAlignment = 'Center' }
-        [Windows.Controls.Grid]::SetColumn($control, 1)
-        [void]$row.Children.Add($control)
-
-        $help = New-Object Windows.Controls.TextBlock
-        $help.Text = $field.Help
-        $help.TextWrapping = 'Wrap'
-        $help.Margin = '10,0,0,0'
-        $help.VerticalAlignment = 'Center'
-        $help.Opacity = 0.7
-        [Windows.Controls.Grid]::SetColumn($help, 2)
-        [void]$row.Children.Add($help)
-
-        [void]$panel.Children.Add($row)
-        $state.SettingControls[$field.Key] = @{ Kind = $field.Kind; Control = $control }
+function New-AUPGuiSectionHeader {
+    # The title and one-line description at the top of a settings section
+    param([string]$Title, [string]$Description)
+    $panel = New-Object Windows.Controls.StackPanel
+    $header = New-Object Windows.Controls.TextBlock
+    $header.Text = $Title
+    $header.FontSize = 16
+    $header.FontWeight = 'SemiBold'
+    $header.Margin = '0,4,0,2'
+    [void]$panel.Children.Add($header)
+    if ($Description) {
+        $text = New-Object Windows.Controls.TextBlock
+        $text.Text = $Description
+        $text.TextWrapping = 'Wrap'
+        $text.Opacity = 0.7
+        $text.Margin = '0,0,0,8'
+        [void]$panel.Children.Add($text)
     }
+    return $panel
+}
+
+function New-AUPGuiSettingRow {
+    # One setting: friendly label (raw key as tooltip), the input, and its help below the input.
+    # Registers the input in State.SettingControls and marks unsaved changes as it is edited.
+    param([Parameter(Mandatory)]$Field)
+    $state = $script:State
+
+    $row = New-Object Windows.Controls.Grid
+    $row.Margin = '0,4,0,6'
+    foreach ($width in 220, '*') { $column = New-Object Windows.Controls.ColumnDefinition; $column.Width = $width; $row.ColumnDefinitions.Add($column) }
+
+    $label = New-Object Windows.Controls.TextBlock
+    $label.Text = $Field.Label
+    $label.ToolTip = "Setting: $($Field.Key)"
+    $label.Margin = '0,5,10,0'
+    $label.TextWrapping = 'Wrap'
+    [void]$row.Children.Add($label)
+
+    $control = switch ($Field.Kind) {
+        'Bool' { $box = New-Object Windows.Controls.CheckBox; $box.IsChecked = $Field.Value; $box.Margin = '0,4,0,0'; $box }
+        'Choice' { $box = New-Object Windows.Controls.ComboBox; foreach ($choice in $Field.Choices) { [void]$box.Items.Add($choice) }; $box.SelectedItem = $Field.Value; $box.Width = 220; $box }
+        'Number' { $box = New-Object Windows.Controls.TextBox; $box.Text = $Field.Value; $box.Width = 120; $box }
+        'Json' { $box = New-Object Windows.Controls.TextBox; $box.Text = $Field.Value; $box.AcceptsReturn = $true; $box.Height = 90; $box.Width = 480; $box.FontFamily = 'Consolas'; $box.VerticalScrollBarVisibility = 'Auto'; $box }
+        default { $box = New-Object Windows.Controls.TextBox; $box.Text = $Field.Value; $box.Width = 480; $box }
+    }
+    $control.HorizontalAlignment = 'Left'
+    $control.ToolTip = "Setting: $($Field.Key)"
+    [Windows.Automation.AutomationProperties]::SetName($control, $Field.Label)
+    [Windows.Automation.AutomationProperties]::SetHelpText($control, $Field.Help)
+    switch ($Field.Kind) {
+        'Bool'   { $control.Add_Click({ Invoke-AUPGuiSafely { Update-AUPGuiSettingsDirty } }) }
+        'Choice' { $control.Add_SelectionChanged({ Invoke-AUPGuiSafely { Update-AUPGuiSettingsDirty } }) }
+        default  { $control.Add_TextChanged({ Invoke-AUPGuiSafely { Update-AUPGuiSettingsDirty } }) }
+    }
+
+    $stack = New-Object Windows.Controls.StackPanel
+    [void]$stack.Children.Add($control)
+    if ($Field.Help) {
+        $help = New-Object Windows.Controls.TextBlock
+        $help.Text = $Field.Help
+        $help.TextWrapping = 'Wrap'
+        $help.FontSize = 12
+        $help.Opacity = 0.7
+        $help.Margin = '0,2,0,0'
+        $help.MaxWidth = 620
+        $help.HorizontalAlignment = 'Left'
+        [void]$stack.Children.Add($help)
+    }
+    [Windows.Controls.Grid]::SetColumn($stack, 1)
+    [void]$row.Children.Add($stack)
+
+    $state.SettingControls[$Field.Key] = @{ Kind = $Field.Kind; Control = $control; Label = $label; Text = $Field.Label }
+    return $row
+}
+
+function Add-AUPGuiSettingsNavItem {
+    param([Parameter(Mandatory)][string]$Name, [string]$Margin = '0')
+    $item = New-Object Windows.Controls.ListBoxItem
+    $item.Content = $Name
+    $item.Tag = $Name
+    $item.Margin = $Margin
+    [void]$script:State.Controls.SettingsNav.Items.Add($item)
+}
+
+function Show-AUPGuiSettingsSection {
+    # Shows the section picked in the settings navigation and hides the others
+    $state = $script:State
+    $item = $state.Controls.SettingsNav.SelectedItem
+    if (-not $item) { return }
+    foreach ($name in @($state.SettingSections.Keys)) {
+        $state.SettingSections[$name].Visibility = if ($name -eq [string]$item.Tag) { 'Visible' } else { 'Collapsed' }
+    }
+    $state.Controls.SettingsScroll.ScrollToTop()
+}
+
+function Update-AUPGuiSettingsForm {
+    # Builds the settings sections and their navigation from the current settings. The form is
+    # compared with these settings (the baseline) for the unsaved-changes marker.
+    $state = $script:State
+    $c = $state.Controls
+    $state.BuildingSettings = $true
+    try {
+        $c.SettingsPanel.Children.Clear()
+        $state.SettingControls = @{}
+        $state.SettingSections = [ordered]@{}
+        $state.SettingsBaseline = $state.Settings
+        $c.DataPathText.Text = "Data folder: $($state.DataPath)"
+        $previous = if ($c.SettingsNav.SelectedItem) { [string]$c.SettingsNav.SelectedItem.Tag } else { '' }
+        $c.SettingsNav.Items.Clear()
+
+        $fields = @(Get-AUPSettingsFields -Settings $state.Settings)
+        foreach ($group in Get-AUPGuiSettingGroups -Fields $fields) {
+            $section = New-Object Windows.Controls.StackPanel
+            $section.Visibility = 'Collapsed'
+            [void]$section.Children.Add((New-AUPGuiSectionHeader -Title $group.Name -Description $group.Description))
+            foreach ($field in @($fields | Where-Object { $_.Group -eq $group.Name })) {
+                [void]$section.Children.Add((New-AUPGuiSettingRow -Field $field))
+            }
+            [void]$c.SettingsPanel.Children.Add($section)
+            $state.SettingSections[$group.Name] = $section
+            Add-AUPGuiSettingsNavItem -Name $group.Name
+        }
+        # Your keys are per user and saved on their own, so they come last, set apart
+        $state.SettingSections['Your keys'] = $c.KeysSection
+        Add-AUPGuiSettingsNavItem -Name 'Your keys' -Margin '0,14,0,0'
+
+        $select = @($c.SettingsNav.Items | Where-Object { [string]$_.Tag -eq $previous }) + @($c.SettingsNav.Items) | Select-Object -First 1
+        $c.SettingsNav.SelectedItem = $select
+    }
+    finally { $state.BuildingSettings = $false }
+    Show-AUPGuiSettingsSection
+    Update-AUPGuiSettingsDirty
+}
+
+function Get-AUPGuiSettingsValues {
+    # The settings form's values: Key -> text, or bool for Bool fields
+    $values = @{}
+    foreach ($key in $script:State.SettingControls.Keys) {
+        $entry = $script:State.SettingControls[$key]
+        $values[$key] = switch ($entry.Kind) {
+            'Bool'   { [bool]$entry.Control.IsChecked }
+            'Choice' { [string]$entry.Control.SelectedItem }
+            default  { $entry.Control.Text }
+        }
+    }
+    return $values
+}
+
+function Update-AUPGuiSettingsDirty {
+    # Marks changed settings (label, section, tab header and a count next to Save settings)
+    $state = $script:State
+    if ($state.BuildingSettings -or -not $state.SettingsBaseline) { return }
+    $c = $state.Controls
+    $changes = @(Get-AUPSettingsChanges -Settings $state.SettingsBaseline -Values (Get-AUPGuiSettingsValues))
+    $state.SettingsChanges = $changes
+    $changed = @{}
+    foreach ($change in $changes) { $changed[$change.Key] = $true }
+
+    foreach ($key in $state.SettingControls.Keys) {
+        $entry = $state.SettingControls[$key]
+        if ($changed[$key]) {
+            $entry.Label.Text = "$($entry.Text) $script:Bullet"
+            $entry.Label.FontWeight = 'SemiBold'
+            $entry.Label.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MahApps.Brushes.Accent')
+        }
+        else {
+            $entry.Label.Text = $entry.Text
+            $entry.Label.FontWeight = 'Normal'
+            $entry.Label.ClearValue([Windows.Controls.TextBlock]::ForegroundProperty)
+        }
+    }
+    foreach ($item in $c.SettingsNav.Items) {
+        $count = @($changes | Where-Object { $_.Group -eq [string]$item.Tag }).Count
+        $item.Content = if ($count) { "$($item.Tag)  $script:Bullet $count" } else { [string]$item.Tag }
+        $item.FontWeight = if ($count) { 'SemiBold' } else { 'Normal' }
+    }
+    $c.SettingsDirty.Visibility = if ($changes.Count) { 'Visible' } else { 'Collapsed' }
+    $c.SettingsDirtyText.Text = if ($changes.Count -eq 1) { '1 unsaved change' } else { "$($changes.Count) unsaved changes" }
+    $c.SettingsDirty.ToolTip = if ($changes.Count) { 'Not saved yet: ' + (Format-AUPGuiNameList @($changes | ForEach-Object { $_.Label })) } else { $null }
+    $c.SettingsTab.Header = if ($changes.Count) { "Settings $script:Bullet" } else { 'Settings' }
+}
+
+function Format-AUPGuiUnsavedSettings {
+    # The prompt before unsaved settings changes are discarded, or '' when there are none
+    param([object[]]$Changes, [Parameter(Mandatory)][string]$Doing)
+    $labels = @($Changes | ForEach-Object { $_.Label })
+    if (-not $labels.Count) { return '' }
+    $shown = if ($labels.Count -gt 5) { @($labels[0..3]) + "$($labels.Count - 4) more" } else { $labels }
+    $what = if ($labels.Count -eq 1) { 'a setting' } else { "$($labels.Count) settings" }
+    return "You changed $what on the Settings tab without saving: $(Format-AUPGuiNameList $shown).`n`n$Doing and discard the changes?"
+}
+
+function Confirm-AUPGuiDiscardSettings {
+    # $true when nothing is unsaved, or the user agrees to discard the changes
+    param([Parameter(Mandatory)][string]$Doing)
+    $message = Format-AUPGuiUnsavedSettings -Changes @($script:State.SettingsChanges) -Doing $Doing
+    if (-not $message) { return $true }
+    return [bool](Show-AUPGuiMessage -Title 'Unsaved settings' -Message $message -Ask)
 }
 
 function Save-AUPGuiSettings {
@@ -1562,21 +1784,20 @@ function Save-AUPGuiSettings {
 }
 
 function Save-AUPGuiSettingsCore {
+    # Saves only the settings changed in the form, onto the settings as they are now on disk,
+    # so a change someone else saved meanwhile to another setting is kept
     $state = $script:State
-    $values = @{}
-    foreach ($key in $state.SettingControls.Keys) {
-        $entry = $state.SettingControls[$key]
-        $values[$key] = switch ($entry.Kind) {
-            'Bool'   { [bool]$entry.Control.IsChecked }
-            'Choice' { [string]$entry.Control.SelectedItem }
-            default  { $entry.Control.Text }
-        }
-    }
-    $result = ConvertFrom-AUPSettingsFields -Settings (Get-AUPSettings -DataPath $state.DataPath) -Values $values
+    $values = Get-AUPGuiSettingsValues
+    $changes = @(Get-AUPSettingsChanges -Settings $state.SettingsBaseline -Values $values)
+    if (-not $changes.Count) { Add-AUPGuiLog 'No settings changed; nothing saved.'; return }
+    $changedValues = @{}
+    foreach ($change in $changes) { $changedValues[$change.Key] = $values[$change.Key] }
+    $result = ConvertFrom-AUPSettingsFields -Settings (Get-AUPSettings -DataPath $state.DataPath) -Values $changedValues
     if ($result.Errors) { throw ("Settings not saved:`n" + ($result.Errors -join "`n")) }
     Save-AUPSettings $result.Settings
-    Write-AUPAudit -DataPath $state.DataPath -Action 'Settings' -Detail 'Settings changed in the GUI'
-    Add-AUPGuiLog 'Settings saved.'
+    $keys = ($changes | ForEach-Object { $_.Key }) -join ', '
+    Write-AUPAudit -DataPath $state.DataPath -Action 'Settings' -Detail "Settings changed in the GUI: $keys"
+    Add-AUPGuiLog "Settings saved: $keys."
     Update-AUPGuiCatalog
     Update-AUPGuiSettingsForm
 }
@@ -1630,21 +1851,97 @@ function Get-AUPGuiCatalogStamp {
 }
 
 function Update-AUPGuiKeys {
-    # Shows which per-user keys are stored
-    $c = $script:State.Controls
-    $stored = @{}
-    foreach ($entry in Get-AUPSecretNames) { $stored[$entry.Name] = $entry.Stored }
-    $c.KeyGitHubState.Text = if ($stored['GITHUB_TOKEN']) { 'Stored for you' } else { 'Not stored' }
-    $c.KeyNvdState.Text = if ($stored['NVD_API_KEY']) { 'Stored for you' } else { 'Not stored' }
-    $c.KeySmtpState.Text = if ($stored['SMTP_PASSWORD']) { 'Stored for you' } else { 'Not stored' }
-    $c.KeyGitHub.Clear(); $c.KeyNvd.Clear(); $c.KeySmtp.Clear()
+    # Builds the key rows: friendly name (secret name as tooltip), a password box with help,
+    # whether the key is stored, and a Remove button for a stored key
+    $state = $script:State
+    $panel = $state.Controls.KeysPanel
+    $panel.Children.Clear()
+    $state.KeyControls = [ordered]@{}
+    foreach ($key in Get-AUPGuiKeyFields) {
+        $row = New-Object Windows.Controls.Grid
+        $row.Margin = '0,4,0,6'
+        foreach ($width in 220, 320, '*') { $column = New-Object Windows.Controls.ColumnDefinition; $column.Width = $width; $row.ColumnDefinitions.Add($column) }
+
+        $label = New-Object Windows.Controls.TextBlock
+        $label.Text = $key.Label
+        $label.ToolTip = "Key: $($key.Name)"
+        $label.Margin = '0,5,10,0'
+        [void]$row.Children.Add($label)
+
+        $stack = New-Object Windows.Controls.StackPanel
+        $box = New-Object Windows.Controls.PasswordBox
+        $box.ToolTip = "Key: $($key.Name)"
+        [Windows.Automation.AutomationProperties]::SetName($box, $key.Label)
+        [void]$stack.Children.Add($box)
+        $help = New-Object Windows.Controls.TextBlock
+        $help.Text = $key.Help
+        $help.TextWrapping = 'Wrap'
+        $help.FontSize = 12
+        $help.Opacity = 0.7
+        $help.Margin = '0,2,0,0'
+        [void]$stack.Children.Add($help)
+        [Windows.Controls.Grid]::SetColumn($stack, 1)
+        [void]$row.Children.Add($stack)
+
+        $status = New-Object Windows.Controls.StackPanel
+        $status.Orientation = 'Horizontal'
+        $status.VerticalAlignment = 'Top'
+        $status.Margin = '12,5,0,0'
+        $text = New-Object Windows.Controls.TextBlock
+        if ($key.Stored) {
+            $text.Text = "$([char]0x2713) Stored"
+            $text.Foreground = $script:LevelColours.Done
+        }
+        else {
+            $text.Text = 'Not stored'
+            $text.Opacity = 0.6
+        }
+        [void]$status.Children.Add($text)
+        if ($key.Stored) {
+            $remove = New-Object Windows.Controls.Button
+            $remove.Content = 'Remove'
+            $remove.Style = $state.Window.FindResource('SmallButton')
+            $remove.Margin = '10,0,0,0'
+            $remove.Tag = $key.Name
+            $remove.ToolTip = "Remove your stored $($key.Label)"
+            $remove.Add_Click({ param($sender) Invoke-AUPGuiSafely { Remove-AUPGuiKey -Names @([string]$sender.Tag) } })
+            [void]$status.Children.Add($remove)
+        }
+        [Windows.Controls.Grid]::SetColumn($status, 2)
+        [void]$row.Children.Add($status)
+
+        [void]$panel.Children.Add($row)
+        $state.KeyControls[$key.Name] = $box
+    }
+}
+
+function Format-AUPGuiRemoveKeys {
+    # The prompt to remove the stored keys among -Keys (from Get-AUPGuiKeyFields), or ''
+    param([object[]]$Keys)
+    $stored = @($Keys | Where-Object { $_.Stored } | ForEach-Object { $_.Label })
+    if (-not $stored.Count) { return '' }
+    $noun = if ($stored.Count -eq 1) { 'key' } else { 'keys' }
+    return "Remove your stored $noun ($(Format-AUPGuiNameList $stored))? Runs that need them will work without them, or fail, until you store them again."
+}
+
+function Remove-AUPGuiKey {
+    # Removes the named stored keys (all stored keys without -Names) after asking
+    param([string[]]$Names)
+    $keys = @(Get-AUPGuiKeyFields | Where-Object { -not $Names -or $Names -contains $_.Name })
+    $message = Format-AUPGuiRemoveKeys -Keys $keys
+    if (-not $message) { Add-AUPGuiLog 'You have no stored keys to remove.'; return }
+    if (-not (Show-AUPGuiMessage -Title 'Your keys' -Message $message -Ask)) { return }
+    $removed = @($keys | Where-Object { $_.Stored })
+    foreach ($key in $removed) { Remove-AUPSecret -Name $key.Name }
+    Add-AUPGuiLog "Removed your stored $(Format-AUPGuiNameList @($removed | ForEach-Object { $_.Label }))."
+    Update-AUPGuiKeys
 }
 
 function Save-AUPGuiKeys {
-    $c = $script:State.Controls
     $saved = @()
-    foreach ($pair in @(@('GITHUB_TOKEN', $c.KeyGitHub), @('NVD_API_KEY', $c.KeyNvd), @('SMTP_PASSWORD', $c.KeySmtp))) {
-        if ($pair[1].SecurePassword.Length -gt 0) { Set-AUPSecret -Name $pair[0] -Value $pair[1].SecurePassword; $saved += $pair[0] }
+    foreach ($name in @($script:State.KeyControls.Keys)) {
+        $box = $script:State.KeyControls[$name]
+        if ($box.SecurePassword.Length -gt 0) { Set-AUPSecret -Name $name -Value $box.SecurePassword; $saved += $name }
     }
     Add-AUPGuiLog $(if ($saved) { "Saved your key(s): $($saved -join ', ')." } else { 'No key typed; nothing saved.' })
     Update-AUPGuiKeys
@@ -1653,6 +1950,7 @@ function Save-AUPGuiKeys {
 function Set-AUPGuiDataFolder {
     # Switches to another data folder and remembers it for this user
     $state = $script:State
+    if (-not (Confirm-AUPGuiDiscardSettings -Doing 'Change the data folder')) { return }
     $path = Read-AUPGuiInput -Title 'Data folder' -Message "Data folder to use (a local folder or a UNC path such as \\server\AUP\Data). It is remembered for you.`n`nCurrent: $($state.DataPath)" -Default $state.DataPath
     if (-not $path -or $path -eq $state.DataPath) { return }
     if (-not (Test-Path -LiteralPath $path)) {
@@ -1826,10 +2124,7 @@ function Set-AUPGuiTheme {
     $theme = if ($Dark) { 'Dark.Blue' } else { 'Light.Blue' }
     [void][ControlzEx.Theming.ThemeManager]::Current.ChangeTheme($script:State.Window, $theme)
     # A per-user preference, kept out of the shared settings
-    try {
-        New-Item -Path 'HKCU:\Software\AppUpdatePipeline' -Force | Out-Null
-        Set-ItemProperty -Path 'HKCU:\Software\AppUpdatePipeline' -Name 'Theme' -Value $theme
-    } catch { }
+    try { Set-AUPUserPreference -Name 'Theme' -Value $theme } catch { }
 }
 
 function Save-AUPGuiScreenshot {
@@ -1892,6 +2187,11 @@ function Initialize-AUPMainWindow {
         Rows            = @()
         Job             = $null
         SettingControls = @{}
+        SettingSections = [ordered]@{}
+        SettingsBaseline = $null
+        SettingsChanges = @()
+        BuildingSettings = $false
+        KeyControls     = [ordered]@{}
         Role            = $null
         CatalogStamp    = ''
         Ticks           = 0
@@ -1933,15 +2233,11 @@ function Initialize-AUPMainWindow {
     $c.BtnClearLog.Add_Click({ $script:State.Controls.LogBox.Clear() })
     $c.BtnSaveRecipe.Add_Click({ Invoke-AUPGuiSafely { Save-AUPGuiRecipe } })
     $c.BtnSaveSettings.Add_Click({ Invoke-AUPGuiSafely { Save-AUPGuiSettings } })
-    $c.BtnReloadSettings.Add_Click({ Invoke-AUPGuiSafely { Update-AUPGuiCatalog; Update-AUPGuiSettingsForm } })
+    $c.BtnReloadSettings.Add_Click({ Invoke-AUPGuiSafely { if (Confirm-AUPGuiDiscardSettings -Doing 'Reload the settings') { Update-AUPGuiCatalog; Update-AUPGuiSettingsForm } } })
+    $c.SettingsNav.Add_SelectionChanged({ Invoke-AUPGuiSafely { Show-AUPGuiSettingsSection } })
     $c.BtnDataFolder.Add_Click({ Invoke-AUPGuiSafely { Set-AUPGuiDataFolder } })
     $c.BtnSaveKeys.Add_Click({ Invoke-AUPGuiSafely { Save-AUPGuiKeys } })
-    $c.BtnRemoveKeys.Add_Click({ Invoke-AUPGuiSafely {
-        if (Show-AUPGuiMessage -Title 'Your keys' -Message 'Remove your stored GITHUB_TOKEN and NVD_API_KEY?' -Ask) {
-            Remove-AUPSecret -Name 'GITHUB_TOKEN'; Remove-AUPSecret -Name 'NVD_API_KEY'; Remove-AUPSecret -Name 'SMTP_PASSWORD'
-            Add-AUPGuiLog 'Removed your stored keys.'
-            Update-AUPGuiKeys
-        } } })
+    $c.BtnRemoveKeys.Add_Click({ Invoke-AUPGuiSafely { Remove-AUPGuiKey } })
     $c.AppGrid.Add_SelectionChanged({ Invoke-AUPGuiSafely { Show-AUPGuiDetail } })
     $c.BtnIgnore.Add_Click({ Invoke-AUPGuiSafely { Invoke-AUPGuiIgnoreSelected } })
     $c.ChkShowIgnored.Add_Click({ Invoke-AUPGuiSafely { Update-AUPGuiGrid -SelectIds @(Get-AUPGuiSelectedIds) } })
@@ -1966,6 +2262,7 @@ function Initialize-AUPMainWindow {
             }
             else { $eventArgs.Cancel = $true }
         }
+        if (-not $eventArgs.Cancel -and -not (Confirm-AUPGuiDiscardSettings -Doing 'Close the window')) { $eventArgs.Cancel = $true }
     })
 
     $timer = New-Object Windows.Threading.DispatcherTimer

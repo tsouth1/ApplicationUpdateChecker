@@ -384,7 +384,16 @@ function Import-AUPSecrets {
 
 #endregion
 
-#region Default data folder
+#region Default data folder and per-user preferences
+
+function Set-AUPUserPreference {
+    # Writes one per-user value under HKCU\Software\AppUpdatePipeline (data folder, theme, grid
+    # view). The key is created only when missing: New-Item -Force on an existing registry key
+    # recreates it empty, which would drop the other values.
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][AllowEmptyString()][string]$Value)
+    if (-not (Test-Path -Path $script:RegistryKey)) { New-Item -Path $script:RegistryKey | Out-Null }
+    Set-ItemProperty -Path $script:RegistryKey -Name $Name -Value $Value
+}
 
 function Get-AUPDefaultDataPath {
     # The data folder this user chose (HKCU), or ''
@@ -397,8 +406,7 @@ function Set-AUPDefaultDataPath {
     param([AllowEmptyString()][string]$DataPath)
     if ($DataPath) {
         if (-not (Test-Path -LiteralPath $DataPath)) { throw "Data folder not found: $DataPath" }
-        New-Item -Path $script:RegistryKey -Force | Out-Null
-        Set-ItemProperty -Path $script:RegistryKey -Name 'DataPath' -Value $DataPath
+        Set-AUPUserPreference -Name 'DataPath' -Value $DataPath
     }
     else {
         Remove-ItemProperty -Path $script:RegistryKey -Name 'DataPath' -ErrorAction SilentlyContinue

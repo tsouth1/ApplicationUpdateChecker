@@ -417,3 +417,71 @@ Describe 'Detail pane (UI-3)' {
         }
     }
 }
+
+Describe 'Settings (UI-4)' {
+    $gui = Get-Module AUP.Gui
+    $settings = [pscustomobject][ordered]@{
+        DefaultArchitecture = 'x64'; Sources = @('WinGet', 'GitHub'); NoIdLookup = $false; ReviewEveryDays = 30
+        SupersedenceMode = 'Manual'; LabVms = @([pscustomobject]@{ Name = 'VM1'; Transport = 'WinRM' }); FutureSetting = 'x'; DataPath = 'C:\d'
+    }
+
+    It 'gives every known setting a friendly label, a known section and unique labels per section' {
+        $fields = & $gui { $script:SettingFields }
+        $groups = & $gui { @($script:SettingGroups.Keys) }
+        foreach ($field in $fields) {
+            $field.Label | Should Not BeNullOrEmpty
+            $groups -contains $field.Group | Should Be $true
+        }
+        foreach ($group in ($fields | Group-Object { $_.Group })) {
+            @($group.Group | ForEach-Object { $_.Label } | Select-Object -Unique).Count | Should Be $group.Count
+        }
+    }
+    It 'labels fields, keeps the key for unknown settings and puts sections in navigation order' {
+        $fields = @(Get-AUPSettingsFields -Settings $settings)
+        ($fields | Where-Object Key -eq 'ReviewEveryDays').Label | Should BeExactly 'Overdue after (days)'
+        ($fields | Where-Object Key -eq 'FutureSetting').Label | Should BeExactly 'FutureSetting'
+        $names = & $gui { param($f) @(Get-AUPGuiSettingGroups -Fields $f | ForEach-Object { $_.Name }) } $fields
+        ($names -join ',') | Should BeExactly 'General,ConfigMgr,Testing,Other'
+    }
+    It 'names the label and the key in errors' {
+        $result = ConvertFrom-AUPSettingsFields -Settings $settings -Values @{ ReviewEveryDays = 'soon' }
+        $result.Errors | Should BeExactly 'Overdue after (days) (ReviewEveryDays) must be a whole number of 0 or more.'
+    }
+    It 'counts only real changes, ignoring spacing the save would drop' {
+        $same = @{ DefaultArchitecture = 'x64'; Sources = 'WinGet ,GitHub'; NoIdLookup = $false; ReviewEveryDays = ' 30 '; FutureSetting = 'x '
+                   LabVms = (ConvertTo-Json -InputObject @($settings.LabVms) -Compress) }
+        $changes = & $gui { param($s, $v) @(Get-AUPSettingsChanges -Settings $s -Values $v) } $settings $same
+        $changes.Count | Should Be 0
+        $changes = & $gui { param($s, $v) @(Get-AUPSettingsChanges -Settings $s -Values $v) } $settings @{ NoIdLookup = $true; Sources = 'WinGet'; ReviewEveryDays = '14' }
+        (($changes | ForEach-Object { $_.Key } | Sort-Object) -join ',') | Should BeExactly 'NoIdLookup,ReviewEveryDays,Sources'
+        ($changes | Where-Object Key -eq 'NoIdLookup').Group | Should BeExactly 'General'
+    }
+    It 'prompts with the changed settings before discarding them' {
+        $one = & $gui { Format-AUPGuiUnsavedSettings -Changes @([pscustomobject]@{ Label = 'Retries' }) -Doing 'Reload the settings' }
+        $one | Should Match 'changed a setting .* Retries\.'
+        $one | Should Match 'Reload the settings and discard the changes\?$'
+        $many = & $gui { Format-AUPGuiUnsavedSettings -Changes @('A', 'B', 'C', 'D', 'E', 'F' | ForEach-Object { [pscustomobject]@{ Label = $_ } }) -Doing 'Close' }
+        $many | Should Match '6 settings .*A, B, C, D and 2 more\.'
+        (& $gui { Format-AUPGuiUnsavedSettings -Changes @() -Doing 'Close' }) | Should BeExactly ''
+    }
+    It 'offers every key the tool stores, BIOS passwords included' {
+        $secretNames = @(Get-AUPSecretNames | ForEach-Object { $_.Name })
+        $keyNames = @(& $gui { $script:KeyFields | ForEach-Object { $_.Name } })
+        (($secretNames | Sort-Object) -join ',') | Should BeExactly (($keyNames | Sort-Object) -join ',')
+        $keyNames -contains 'BIOS_NEW_PASSWORD' | Should Be $true
+    }
+    It 'asks to remove exactly the keys that are stored' {
+        Mock -ModuleName AUP.Gui Get-AUPSecretNames {
+            [pscustomobject]@{ Name = 'GITHUB_TOKEN'; Stored = $true }; [pscustomobject]@{ Name = 'NVD_API_KEY'; Stored = $false }
+            [pscustomobject]@{ Name = 'SMTP_PASSWORD'; Stored = $true }; [pscustomobject]@{ Name = 'BIOS_PASSWORD'; Stored = $true }
+            [pscustomobject]@{ Name = 'BIOS_NEW_PASSWORD'; Stored = $false }
+        }
+        $keys = @(& $gui { Get-AUPGuiKeyFields })
+        ($keys | Where-Object Name -eq 'BIOS_PASSWORD').Stored | Should Be $true
+        $message = & $gui { param($k) Format-AUPGuiRemoveKeys -Keys $k } $keys
+        $message | Should Match '^Remove your stored keys \(GitHub token, SMTP password and BIOS password\)\?'
+        $message | Should Not Match 'NVD'
+        (& $gui { param($k) Format-AUPGuiRemoveKeys -Keys $k } @($keys | Where-Object Name -eq 'NVD_API_KEY')) | Should BeExactly ''
+        (& $gui { param($k) Format-AUPGuiRemoveKeys -Keys $k } @($keys | Where-Object Name -eq 'GITHUB_TOKEN')) | Should Match '^Remove your stored key \(GitHub token\)\?'
+    }
+}
