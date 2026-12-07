@@ -601,8 +601,8 @@ Findings from the screenshots of the phase 5 GUI: about 25 equal-weight buttons 
 | UI-2. Grid readability | Display name; friendly status badges; KEV badge only when true; one compact pipeline step column replacing Downloaded to Promoted; column presets (Overview, Security, Pipeline, All) and a column chooser; summary strip ("7 updates · 4 KEV · 2 overdue") whose counts apply the matching column filter | **Committed** (7f2ad43); see [UI-2 notes](#ui-2-notes) |
 | UI-3. Detail pane | Sectioned key/value cards (Version, CVEs, Download, Scan, Package, Deployment); CVE list with severity and KEV markers and NVD links; copy buttons for paths; **the selected-app actions (Approve switches, Override scan, Supersede, Promote) move here** | **Committed**; see [UI-3 notes](#ui-3-notes) |
 | UI-4. Settings | Section navigation; friendly labels with the raw key as tooltip; unsaved-changes marker and prompt; calmer keys box with the BIOS keys added | **Committed**; see [UI-4 notes](#ui-4-notes) |
-| UI-5. Polish and accessibility | Shortcuts (F5, Ctrl+F, Esc cancels a run), AutomationProperties names, state never shown by colour alone, theme toggle fix, 125%/150% DPI check, refreshed `docs/screenshots` and README; **added 2026-12-06:** darker static button colours per theme, banded grid rows, filter box tooltip, Settings **Help** section (Instructions with `INSTRUCTIONS.md` rendered inline, FAQ with question submission, About) | Built, awaiting review (code d12005a; docs refreshed); see UI-5 notes |
-| UI-6. Drivers and BIOS tabs (optional) | GUI tabs for the hubs (see TODO.md) | Built, awaiting review (branch `ui-6-hub-tabs`); see [UI-6 notes](#ui-6-notes) |
+| UI-5. Polish and accessibility | Shortcuts (F5, Ctrl+F, Esc cancels a run), AutomationProperties names, state never shown by colour alone, theme toggle fix, 125%/150% DPI check, refreshed `docs/screenshots` and README; **added 2026-12-06:** darker static button colours per theme, banded grid rows, filter box tooltip, Settings **Help** section (Instructions with `INSTRUCTIONS.md` rendered inline, FAQ with question submission, About) | **Merged** to main (PR #8: d12005a, docs 39441ca); see UI-5 notes |
+| UI-6. Drivers and BIOS tabs (optional) | GUI tabs for the hubs (see TODO.md) | **Merged** to main (PR #9: b1a1a3b); see [UI-6 notes](#ui-6-notes) |
 
 **User decisions (2026-12-05):** start with UI-1 and UI-2; the grid opens on the Overview preset and **remembers the last preset per user** (filters are still not remembered); the selected-app actions move into the detail pane (not kept in the toolbar too).
 
@@ -692,11 +692,11 @@ Code committed as d12005a (2026-12-06) and pushed to origin/ui-refinement.
 
 **Not verified:** desktop check of Esc in the filter box (offscreen windows get no keyboard focus).
 
-**Status:** Built, awaiting review (docs only).
+**Status:** Merged to main with PR #8 (2026-12-07).
 
 ### UI-6 notes
 
-**Built 2026-12-06 on branch `ui-6-hub-tabs` (off `ui-refinement`, so PR #8 stays as it is). GUI only: the hubs, their scripts, stores and roles are unchanged.**
+**Built 2026-12-06 on branch `ui-6-hub-tabs` (off `ui-refinement`, so PR #8 stays as it is). GUI only: the hubs, their scripts, stores and roles are unchanged.** Committed as b1a1a3b and merged to main with PR #9 (2026-12-07).
 - **Tabs:** Applications, **Drivers**, **BIOS**, Settings, Audit log. Each hub tab has a command bar in the same groups as Applications, its own **Run on** (All / Selected; no filters), a summary line, a banded grid and a sectioned detail pane (`Update-AUPGuiDetailPanel -Panel`).
 - **Actions** are entries of `$script:Actions` with `Script` (App, Drivers, Bios), `IdParameter` (`ModelId`, `ProfileId`), `Noun` and `NoForce`; `Invoke-AUPGuiAction` starts `Invoke-AUPDriverHub.ps1` or `Invoke-AUPBiosHub.ps1` in the same background job, with the same lock check, role gating (DriverImport/Check/Download for Operators, DriverPackage for Admins; BiosProfile/Simulate for Operators, BiosPackage/Password for Admins), confirmations and log.
   - Drivers: **Models** menu (Import from ConfigMgr, Add model... asking make, model and an optional system ID apart, because some model names start with the make: *Dell Pro 14 PC14255*), Check, Download (Force), Package... (confirm).
