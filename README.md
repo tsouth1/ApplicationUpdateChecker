@@ -14,7 +14,7 @@ Run `Get-Help .\Get-AppVersions1.ps1 -Full` for parameters and examples.
 
 ## AppUpdatePipeline
 
-Both scripts are thin wrappers over the modules in `AppUpdatePipeline\Modules`. These modules are the base of an end-to-end check, download, package and test tool. See [AppUpdatePipeline/PLAN.md](AppUpdatePipeline/PLAN.md) for the design, and [AppUpdatePipeline/OPERATIONS.md](AppUpdatePipeline/OPERATIONS.md) for running it in production: prerequisites, network access, retries and resuming, logs, recovery and rollback.
+Both scripts are thin wrappers over the modules in `AppUpdatePipeline\Modules`. These modules are the base of an end-to-end check, download, package and test tool. See [AppUpdatePipeline/PLAN.md](AppUpdatePipeline/PLAN.md) for the design, and [AppUpdatePipeline/OPERATIONS.md](AppUpdatePipeline/OPERATIONS.md) for running it in production: prerequisites, network access, retries and resuming, logs, recovery and rollback. [SECURITY.md](SECURITY.md) is for security reviews: network activity, accounts, secrets, third-party components and integrity checks.
 
 | Module | Contents |
 |---|---|
