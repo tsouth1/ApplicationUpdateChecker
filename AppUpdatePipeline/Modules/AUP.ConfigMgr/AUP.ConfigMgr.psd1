@@ -1,6 +1,6 @@
 @{
     RootModule        = 'AUP.ConfigMgr.psm1'
-    ModuleVersion     = '0.2.0'
+    ModuleVersion     = '0.1.1'
     GUID              = '5e81c3f4-2d6a-4b97-8c05-e3a9f17b6d42'
     Author            = 'ApplicationUpdateChecker'
     Description       = 'AppUpdatePipeline Configuration Manager access: inventory, content, application publishing and supersedence.'

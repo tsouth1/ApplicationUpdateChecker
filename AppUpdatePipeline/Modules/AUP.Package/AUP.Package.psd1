@@ -1,6 +1,6 @@
 @{
     RootModule        = 'AUP.Package.psm1'
-    ModuleVersion     = '0.1.0'
+    ModuleVersion     = '0.1.1'
     GUID              = '9e27c5b4-60d1-4f3a-b8e9-2d74a1c63f08'
     Author            = 'ApplicationUpdateChecker'
     Description       = 'AppUpdatePipeline Package stage: plain MSI wrappers, PSADT 4 packages, detection scripts, icons and stage manifests.'

@@ -1,6 +1,6 @@
 @{
     RootModule        = 'AUP.Sources.psm1'
-    ModuleVersion     = '0.1.0'
+    ModuleVersion     = '0.1.1'
     GUID              = '9c2e4a71-5b0d-4f38-a6e2-7d1c3b8f5e24'
     Author            = 'ApplicationUpdateChecker'
     Description       = 'AppUpdatePipeline version sources: Evergreen, Nevergreen, WinGet, MSStore, WinGetRepo, Chocolatey, GitHub, Scoop.'
