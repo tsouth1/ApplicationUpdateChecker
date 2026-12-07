@@ -1069,6 +1069,20 @@ function Update-AUPAppCheckState {
     return $newVersion
 }
 
+function Get-AUPCheckAuditDetail {
+    # The audit text for one app's check result, or '' when the status and error are the same as
+    # before (so a daily check of thousands of unchanged apps does not flood the audit log).
+    param([Parameter(Mandatory)]$App, [string]$PreviousStatus, [string]$PreviousError)
+
+    $state = $App.State
+    if ([string]$state.Status -eq $PreviousStatus -and [string]$state.LastError -eq $PreviousError) { return '' }
+    $detail = "$($state.Status)$(if ($PreviousStatus) { " (was $PreviousStatus)" } else { ' (first check)' })"
+    $detail += ": deployed $(if ($App.ConfigMgr.DeployedVersion) { $App.ConfigMgr.DeployedVersion } else { 'unknown' })"
+    if ($state.LatestVersion) { $detail += ", latest $($state.LatestVersion) from $($state.LatestSource)" }
+    if ($state.LastError) { $detail += "; $($state.LastError)" }
+    return $detail
+}
+
 function Invoke-AUPCatalogCheck {
     # Looks up the latest version of each enabled app (or those matching -AppName), stores the
     # results and the automatic id lookups in the catalog, saves it, and writes the usual
@@ -1113,11 +1127,15 @@ function Invoke-AUPCatalogCheck {
         $results += $result
 
         $previous = $apps[$i].State.LatestVersion
+        $previousStatus = [string]$apps[$i].State.Status
+        $previousError = [string]$apps[$i].State.LastError
         if (Update-AUPAppCheckState -App $apps[$i] -Result $result) {
             $newVersions++
             $detail = if ($previous) { "$previous -> $($result.LatestVersion) from $($result.Source)" } else { "$($result.LatestVersion) from $($result.Source)" }
             Write-AUPAudit -DataPath $Catalog.DataPath -Action 'NewVersion' -AppId $apps[$i].Id -Detail $detail
         }
+        $checkDetail = Get-AUPCheckAuditDetail -App $apps[$i] -PreviousStatus $previousStatus -PreviousError $previousError
+        if ($checkDetail) { Write-AUPAudit -DataPath $Catalog.DataPath -Action 'CheckResult' -AppId $apps[$i].Id -Detail $checkDetail }
         Save-AUPCatalog $Catalog   # checkpoint: a stopped run keeps the apps it finished
     }
     Write-AUPProgress -Activity 'Check' -Completed
@@ -1740,6 +1758,31 @@ function Set-AUPCatalogSupersedence {
 
 #region CVE
 
+function ConvertTo-AUPCveAuditKey {
+    # What a CVE result is compared on for the audit log: same key, no new audit line
+    param($Vulnerability)
+    return (@($Vulnerability.Status, $Vulnerability.Cpe, $Vulnerability.DeployedVersion, $Vulnerability.DeployedCount,
+              $Vulnerability.LatestCount, $Vulnerability.MaxCvss, $Vulnerability.Kev, (@($Vulnerability.KevIds) -join ' '), $Vulnerability.Error) -join '|')
+}
+
+function Get-AUPCveAuditDetail {
+    # The audit text for one app's CVE result
+    param($Vulnerability)
+    $v = $Vulnerability
+    switch ($v.Status) {
+        'Checked' {
+            $text = "$($v.DeployedCount) CVE(s) in $($v.DeployedVersion), max CVSS $($v.MaxCvss), max EPSS $($v.MaxEpss)"
+            $text += $(if ($v.Kev) { "; KNOWN EXPLOITED: $(@($v.KevIds) -join ', ')" } else { '; none known exploited' })
+            if ($v.LatestVersion) { $text += "; $($v.LatestVersion) fixes $($v.FixedCount), leaves $($v.LatestCount)" }
+            $top = @(@($v.Top) | Select-Object -First 5 | ForEach-Object { "$($_.Id) ($($_.Cvss))" }) -join ', '
+            if ($top) { $text += "; top: $top" }
+            return "$text ($($v.Source))"
+        }
+        'NoCpe' { return 'Not checked: no CPE name' }
+        default { return "Lookup failed: $($v.Error)" }
+    }
+}
+
 function Update-AUPAppCve {
     # Looks up the CVEs of one app's deployed and latest version and stores them. An app
     # without a CPE gets one from the seed data when its name matches.
@@ -1758,6 +1801,9 @@ function Update-AUPAppCve {
             Write-AUPAudit -DataPath $DataPath -Action 'Edit' -AppId $App.Id -Detail "Cpe=$($found.Cpe) (seed: $($found.Matched))"
         }
     }
+
+    # The result before this lookup, to write an audit line only when it changes
+    $before = ConvertTo-AUPCveAuditKey $vulnerability
 
     $vulnerability.CheckedAt = Format-AUPTime $Now
     $vulnerability.DeployedVersion = $App.ConfigMgr.DeployedVersion
@@ -1792,6 +1838,9 @@ function Update-AUPAppCve {
             $vulnerability.Error = $_.Exception.Message
             Write-AUPLog "  $($App.AppName): CVE lookup failed: $($_.Exception.Message)" 'WARN'
         }
+    }
+    if ((ConvertTo-AUPCveAuditKey $vulnerability) -ne $before) {
+        Write-AUPAudit -DataPath $DataPath -Action 'CveResult' -AppId $App.Id -Detail (Get-AUPCveAuditDetail $vulnerability)
     }
 
     [pscustomobject][ordered]@{

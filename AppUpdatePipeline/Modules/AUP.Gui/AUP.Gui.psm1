@@ -1284,8 +1284,9 @@ $script:ThemeBrushes = @{
         'AUP.Brushes.ButtonDisabled' = '#ECEFF3'; 'AUP.Brushes.ButtonDisabledText' = '#8D96A1'; 'AUP.Brushes.ButtonDisabledBorder' = '#D3D9E0'
         'AUP.Brushes.Accent' = '#0063B1'; 'AUP.Brushes.AccentHover' = '#004E8C'; 'AUP.Brushes.AccentPressed' = '#003D6E'; 'AUP.Brushes.AccentText' = '#FFFFFF'
         'AUP.Brushes.Row' = '#FFFFFF'; 'AUP.Brushes.RowAlt' = '#EDF2F9'; 'AUP.Brushes.GridHeader' = '#D9E3F0'; 'AUP.Brushes.GridHeaderText' = '#1B1F24'
+        'AUP.Brushes.Selection' = '#D3E5F7'; 'AUP.Brushes.SelectionText' = '#1B1F24'
         'AUP.Brushes.Code' = '#EEF1F5'
-        'AUP.Brushes.Fail' = '#C42B2F'; 'AUP.Brushes.Warn' = '#A14F00'; 'AUP.Brushes.Done' = '#2B7A2E'
+        'AUP.Brushes.Fail' = '#B3262A'; 'AUP.Brushes.Warn' = '#8F4600'; 'AUP.Brushes.Done' = '#246A27'
     }
     Dark = [ordered]@{
         'AUP.Brushes.Button' = '#3A424D'; 'AUP.Brushes.ButtonBorder' = '#596473'; 'AUP.Brushes.ButtonHover' = '#47515E'
@@ -1293,6 +1294,7 @@ $script:ThemeBrushes = @{
         'AUP.Brushes.ButtonDisabled' = '#2D3137'; 'AUP.Brushes.ButtonDisabledText' = '#737C87'; 'AUP.Brushes.ButtonDisabledBorder' = '#3A3F46'
         'AUP.Brushes.Accent' = '#0063B1'; 'AUP.Brushes.AccentHover' = '#1C77C3'; 'AUP.Brushes.AccentPressed' = '#004E8C'; 'AUP.Brushes.AccentText' = '#FFFFFF'
         'AUP.Brushes.Row' = '#252525'; 'AUP.Brushes.RowAlt' = '#2E343C'; 'AUP.Brushes.GridHeader' = '#353D48'; 'AUP.Brushes.GridHeaderText' = '#F2F2F2'
+        'AUP.Brushes.Selection' = '#183550'; 'AUP.Brushes.SelectionText' = '#FFFFFF'
         'AUP.Brushes.Code' = '#30353C'
         'AUP.Brushes.Fail' = '#FF7377'; 'AUP.Brushes.Warn' = '#F5A55A'; 'AUP.Brushes.Done' = '#6FCF73'
     }

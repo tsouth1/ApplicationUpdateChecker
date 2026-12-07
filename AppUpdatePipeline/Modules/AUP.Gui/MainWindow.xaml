@@ -31,10 +31,12 @@
             <SolidColorBrush x:Key="AUP.Brushes.RowAlt" Color="#EDF2F9" />
             <SolidColorBrush x:Key="AUP.Brushes.GridHeader" Color="#D9E3F0" />
             <SolidColorBrush x:Key="AUP.Brushes.GridHeaderText" Color="#1B1F24" />
+            <SolidColorBrush x:Key="AUP.Brushes.Selection" Color="#D3E5F7" />
+            <SolidColorBrush x:Key="AUP.Brushes.SelectionText" Color="#1B1F24" />
             <SolidColorBrush x:Key="AUP.Brushes.Code" Color="#EEF1F5" />
-            <SolidColorBrush x:Key="AUP.Brushes.Fail" Color="#C42B2F" />
-            <SolidColorBrush x:Key="AUP.Brushes.Warn" Color="#A14F00" />
-            <SolidColorBrush x:Key="AUP.Brushes.Done" Color="#2B7A2E" />
+            <SolidColorBrush x:Key="AUP.Brushes.Fail" Color="#B3262A" />
+            <SolidColorBrush x:Key="AUP.Brushes.Warn" Color="#8F4600" />
+            <SolidColorBrush x:Key="AUP.Brushes.Done" Color="#246A27" />
 
             <!-- Flat buttons with a solid fill in both themes, not only on hover -->
             <ControlTemplate x:Key="FlatButtonTemplate" TargetType="Button">
@@ -135,6 +137,21 @@
                 <Style.Triggers>
                     <Trigger Property="ItemsControl.AlternationIndex" Value="1">
                         <Setter Property="Background" Value="{DynamicResource AUP.Brushes.RowAlt}" />
+                    </Trigger>
+                    <!-- After the banding, so a selected banded row is still marked. Our own fill and dark
+                         text, not the MahApps accent: its white text vanished on a pale banded row. -->
+                    <Trigger Property="IsSelected" Value="True">
+                        <Setter Property="Background" Value="{DynamicResource AUP.Brushes.Selection}" />
+                        <Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.SelectionText}" />
+                    </Trigger>
+                </Style.Triggers>
+            </Style>
+            <!-- Selected cells keep the row's text colour (MahApps makes it white) and show the row fill -->
+            <Style x:Key="BandedCell" TargetType="DataGridCell" BasedOn="{StaticResource MahApps.Styles.DataGridCell}">
+                <Style.Triggers>
+                    <Trigger Property="IsSelected" Value="True">
+                        <Setter Property="Background" Value="Transparent" />
+                        <Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.SelectionText}" />
                     </Trigger>
                 </Style.Triggers>
             </Style>
@@ -339,7 +356,7 @@
                             <ColumnDefinition Width="460" MinWidth="280" />
                         </Grid.ColumnDefinitions>
                         <DataGrid x:Name="AppGrid" Grid.Column="0" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Extended"
-                                  CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="None" AutomationProperties.Name="Applications" AlternationCount="2" RowStyle="{StaticResource BandedRow}" ColumnHeaderStyle="{StaticResource BandedHeader}">
+                                  CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="None" AutomationProperties.Name="Applications" AlternationCount="2" RowStyle="{StaticResource BandedRow}" CellStyle="{StaticResource BandedCell}" ColumnHeaderStyle="{StaticResource BandedHeader}">
                             <DataGrid.Columns>
                                 <DataGridTemplateColumn Header="Exclude" SortMemberPath="Ignored">
                                     <DataGridTemplateColumn.CellTemplate>
@@ -559,7 +576,7 @@
                             <ColumnDefinition Width="420" MinWidth="260" />
                         </Grid.ColumnDefinitions>
                         <DataGrid x:Name="DriverGrid" Grid.Column="0" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Extended"
-                                  CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="None" AutomationProperties.Name="Driver models" AlternationCount="2" RowStyle="{StaticResource BandedRow}" ColumnHeaderStyle="{StaticResource BandedHeader}">
+                                  CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="None" AutomationProperties.Name="Driver models" AlternationCount="2" RowStyle="{StaticResource BandedRow}" CellStyle="{StaticResource BandedCell}" ColumnHeaderStyle="{StaticResource BandedHeader}">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Make" Binding="{Binding Make}" />
                                 <DataGridTextColumn Header="Model" Binding="{Binding Model}" FontWeight="SemiBold" />
@@ -624,7 +641,7 @@
                             <ColumnDefinition Width="460" MinWidth="260" />
                         </Grid.ColumnDefinitions>
                         <DataGrid x:Name="BiosGrid" Grid.Column="0" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Extended"
-                                  CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="None" AutomationProperties.Name="BIOS profiles" AlternationCount="2" RowStyle="{StaticResource BandedRow}" ColumnHeaderStyle="{StaticResource BandedHeader}">
+                                  CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="None" AutomationProperties.Name="BIOS profiles" AlternationCount="2" RowStyle="{StaticResource BandedRow}" CellStyle="{StaticResource BandedCell}" ColumnHeaderStyle="{StaticResource BandedHeader}">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Profile" Binding="{Binding Name}" FontWeight="SemiBold" />
                                 <DataGridTextColumn Header="Vendor" Binding="{Binding Vendor}" />
@@ -739,7 +756,7 @@
             </TabItem>
 
             <TabItem Header="Audit log">
-                <DataGrid x:Name="AuditGrid" Margin="0,8,0,0" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="None" AutomationProperties.Name="Audit log" AlternationCount="2" RowStyle="{StaticResource BandedRow}" ColumnHeaderStyle="{StaticResource BandedHeader}">
+                <DataGrid x:Name="AuditGrid" Margin="0,8,0,0" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="None" AutomationProperties.Name="Audit log" AlternationCount="2" RowStyle="{StaticResource BandedRow}" CellStyle="{StaticResource BandedCell}" ColumnHeaderStyle="{StaticResource BandedHeader}">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Time (UTC)" Binding="{Binding Time}" />
                         <DataGridTextColumn Header="User" Binding="{Binding User}" />

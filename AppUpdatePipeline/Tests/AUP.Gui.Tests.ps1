@@ -551,7 +551,7 @@ Describe 'Help, theme and shortcuts (UI-5)' {
         foreach ($theme in 'Light', 'Dark') {
             $p = $palettes[$theme]
             foreach ($pair in @('ButtonText/Button', 'ButtonText/ButtonHover', 'ButtonText/ButtonPressed', 'AccentText/Accent', 'AccentText/AccentHover',
-                                'AccentText/AccentPressed', 'GridHeaderText/GridHeader', 'Fail/Row', 'Fail/RowAlt', 'Warn/Row', 'Warn/RowAlt', 'Done/Row', 'Done/RowAlt')) {
+                                'AccentText/AccentPressed', 'GridHeaderText/GridHeader', 'SelectionText/Selection', 'Fail/Selection', 'Warn/Selection', 'Done/Selection', 'Fail/Row', 'Fail/RowAlt', 'Warn/Row', 'Warn/RowAlt', 'Done/Row', 'Done/RowAlt')) {
                 $fg, $bg = $pair -split '/'
                 $ratio = & $gui { param($a, $b) Get-AUPContrastRatio $a $b } $p["AUP.Brushes.$fg"] $p["AUP.Brushes.$bg"]
                 if ($ratio -lt 4.5) { throw "$theme $pair contrast $ratio" }

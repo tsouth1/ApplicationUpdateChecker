@@ -43,6 +43,9 @@ Describe 'Name matching helpers' {
         Get-SearchName 'Install PuTTY release 0.80 (64-bit)' | Should BeExactly 'PuTTY release'
         Get-SearchName 'WinSCP 6.3.4' | Should BeExactly 'WinSCP'
         Get-SearchName 'Contoso App - Enterprise Edition' | Should BeExactly 'Contoso App'
+        # The whole bracket goes when it names an architecture (ConfigMgr's name for 7-Zip)
+        Get-SearchName '7-Zip 25.00 (x64 edition)' | Should BeExactly '7-Zip'
+        Get-SearchName 'Notepad++ (32-bit x86)' | Should BeExactly 'Notepad++'
     }
     It 'Get-PublisherKey returns the first significant word' {
         Get-PublisherKey 'Microsoft Corporation' | Should BeExactly 'microsoft'
