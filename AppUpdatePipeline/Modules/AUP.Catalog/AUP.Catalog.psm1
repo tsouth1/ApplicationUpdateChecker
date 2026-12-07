@@ -174,6 +174,7 @@ $script:DefaultSettings = [ordered]@{
     PromoteCollection      = ''
     AppNameTemplate        = '{Name} {Arch} {Version}'
     SupersedenceMode       = 'Manual'
+    MsiDeploymentType      = 'WindowsInstaller'   # Plain MSI packages: WindowsInstaller (native msiexec deployment type) or Script (install.cmd)
     CMApplicationFolder    = ''
     EstimatedRuntimeMins   = 15
     MaximumRuntimeMins     = 60

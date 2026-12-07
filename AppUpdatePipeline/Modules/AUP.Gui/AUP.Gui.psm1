@@ -330,6 +330,7 @@ $script:SettingFields = @(
     @{ Key = 'DistributionPointGroup'; Label = 'DP group'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'DP group the content is distributed to.' }
     @{ Key = 'AppNameTemplate'; Label = 'Application name'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Application name. Tokens: {Name} {Arch} {Version} {Publisher}.' }
     @{ Key = 'SupersedenceMode'; Label = 'Supersedence'; Group = 'ConfigMgr'; Kind = 'Choice'; Choices = @('Manual', 'Automatic'); Help = 'Manual: supersede per app with the Supersede button.' }
+    @{ Key = 'MsiDeploymentType'; Label = 'MSI deployment type'; Group = 'ConfigMgr'; Kind = 'Choice'; Choices = @('WindowsInstaller', 'Script'); Help = 'Plain MSI packages: WindowsInstaller publishes a native Windows Installer deployment type (msiexec, with repair and source management); Script publishes install.cmd as before.' }
     @{ Key = 'CMApplicationFolder'; Label = 'Console folder'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Optional console folder under Application for new applications.' }
     @{ Key = 'EstimatedRuntimeMins'; Label = 'Estimated run time (min)'; Group = 'ConfigMgr'; Kind = 'Number'; Help = 'Estimated installation time of new deployment types.' }
     @{ Key = 'MaximumRuntimeMins'; Label = 'Maximum run time (min)'; Group = 'ConfigMgr'; Kind = 'Number'; Help = 'Maximum allowed run time of new deployment types (also the lab test timeout).' }

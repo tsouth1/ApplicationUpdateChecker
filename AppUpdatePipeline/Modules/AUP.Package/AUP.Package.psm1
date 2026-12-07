@@ -208,6 +208,27 @@ function New-AUPPlainWrapper {
     }
 }
 
+function Get-AUPMsiCommands {
+    # The msiexec command lines for a ConfigMgr Windows Installer deployment type, run from the
+    # folder that holds the MSI (the package's Files\, which becomes the content). Only for a
+    # Plain package of an MSI that is not unpacked from a self-extractor and has a product code;
+    # returns $null otherwise. ConfigMgr expands %WINDIR% in the command lines.
+    param([Parameter(Mandatory)]$Spec, [string]$AppName, [string]$Version)
+
+    if ($Spec.Format -ne 'Plain' -or $Spec.Type -ne 'MSI' -or -not $Spec.ProductCode -or ([string]$Spec.InstallerFile).Contains('\') -or ([string]$Spec.InstallerFile).Contains('/')) { return $null }
+    $log = { param($action) '"%WINDIR%\Temp\' + (Get-AUPLogName $AppName $Version $action) + '"' }
+    $install = "msiexec.exe /i `"$($Spec.InstallerFile)`" /qn /norestart"
+    if (@($Spec.TransformNames).Count) { $install += ' TRANSFORMS="' + (@($Spec.TransformNames) -join ';') + '"' }
+    if ($Spec.InstallArgs) { $install += " $($Spec.InstallArgs)" }
+    $install += ' /l*v ' + (& $log 'Install')
+    $uninstall = if ($Spec.UninstallCommand) { [string]$Spec.UninstallCommand }
+                 else { "msiexec.exe /x $($Spec.ProductCode) /qn /norestart$(if ($Spec.UninstallArgs) { " $($Spec.UninstallArgs)" }) /l*v $(& $log 'Uninstall')" }
+    # Repair by product code: Windows Installer finds the source through the source list that
+    # ConfigMgr keeps current (Windows Installer source management)
+    $repair = "msiexec.exe /fomus $($Spec.ProductCode) /qn /norestart /l*v $(& $log 'Repair')"
+    [pscustomobject][ordered]@{ File = "Files\$($Spec.InstallerFile)"; ProductCode = $Spec.ProductCode; Install = $install; Uninstall = $uninstall; Repair = $repair }
+}
+
 function Get-AUPPsadtInstallCode {
     # The PSADT 4 lines that install (or repair) the app
     param([Parameter(Mandatory)]$Spec, [ValidateSet('Install', 'Repair')][string]$Action = 'Install')
@@ -567,6 +588,8 @@ function New-AUPPackage {
             CloseProcesses   = @($Spec.CloseProcesses)
             Transforms       = @($Spec.TransformNames | ForEach-Object { "Files\$_" })
             FormatNote       = [string]$Spec.FormatNote
+            # A Plain MSI is published as a Windows Installer deployment type with these commands
+            Msi              = Get-AUPMsiCommands -Spec $Spec -AppName $AppName -Version $Version
             Detection        = $Spec.Detection
             DetectionScript  = 'Detect-Application.ps1'
             Icon             = if ($hasIcon) { 'icon.png' } else { '' }
