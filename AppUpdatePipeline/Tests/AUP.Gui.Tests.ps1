@@ -561,6 +561,12 @@ Describe 'Help, theme and shortcuts (UI-5)' {
         }
         (& $gui { Get-AUPContrastRatio '#000000' '#FFFFFF' }) | Should Be 21
     }
+    It 'shows PSADT (no-config) for the PSADTNoConfig format and maps it back' {
+        (& $gui { @($script:FormatLabels.Values) -join '|' }) | Should BeExactly 'Auto|Plain|PSADT|PSADT (no-config)'
+        (& $gui { Get-AUPGuiFormatLabel 'PSADTNoConfig' }) | Should BeExactly 'PSADT (no-config)'
+        (& $gui { ConvertFrom-AUPGuiFormatLabel 'PSADT (no-config)' }) | Should BeExactly 'PSADTNoConfig'
+        (& $gui { ConvertFrom-AUPGuiFormatLabel 'Plain' }) | Should BeExactly 'Plain'
+    }
     It 'maps F5, Ctrl+F and Esc and ignores other keys' {
         (& $gui { Get-AUPGuiShortcut -Key F5 }) | Should BeExactly 'Refresh'
         (& $gui { Get-AUPGuiShortcut -Key F -Modifiers Control }) | Should BeExactly 'Find'

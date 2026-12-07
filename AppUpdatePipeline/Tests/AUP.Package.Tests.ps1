@@ -337,3 +337,104 @@ Describe 'New-AUPPackage (PSADT 4)' {
         (Test-AUPPackage -Path $destination) -join ' ' | Should Match 'NameMatching'
     }
 }
+
+Describe 'MSI transforms and PSADT (no-config)' {
+    It 'keeps PSADT (no-config) for a plain MSI and names its transform after the MSI' {
+        $spec = Resolve-AUPPackageSpec -Analysis (New-MsiAnalysis) -Recipe (New-Recipe @{ Format = 'PSADTNoConfig'; Transforms = @('\\server\share\Custom Settings.mst') })
+        $spec.Format | Should BeExactly 'PSADTNoConfig'
+        $spec.FormatNote | Should BeExactly ''
+        @($spec.TransformNames) -join ';' | Should BeExactly 'app.mst'
+        $spec.SwitchKey | Should Match 'app\.mst$'
+    }
+    It 'falls back to PSADT, with the reason, when no-config cannot do what the recipe asks' {
+        $exe = Resolve-AUPPackageSpec -Analysis (New-Analysis @{}) -Recipe (New-Recipe @{ Format = 'PSADTNoConfig' })
+        $exe.Format | Should BeExactly 'PSADT'
+        $exe.FormatNote | Should Match 'not an MSI'
+        $args = Resolve-AUPPackageSpec -Analysis (New-MsiAnalysis) -Recipe (New-Recipe @{ Format = 'PSADTNoConfig'; InstallArgs = 'ADDLOCAL=ALL' })
+        $args.Format | Should BeExactly 'PSADT'
+        $args.FormatNote | Should Match 'install arguments'
+        $two = Resolve-AUPPackageSpec -Analysis (New-MsiAnalysis) -Recipe (New-Recipe @{ Format = 'PSADTNoConfig'; Transforms = @('C:\t\a.mst', 'C:\t\b.mst') })
+        $two.Format | Should BeExactly 'PSADT'
+        $two.FormatNote | Should Match 'more than one transform'
+        @($two.TransformNames) -join ';' | Should BeExactly 'a.mst;b.mst'
+    }
+    It 'refuses transforms for an EXE and files that are not .mst' {
+        $exe = Resolve-AUPPackageSpec -Analysis (New-Analysis @{}) -Recipe (New-Recipe @{ Transforms = @('C:\t\a.mst') })
+        (Test-AUPPackageSpec -Spec $exe -Analysis (New-Analysis @{})) -join ' ' | Should Match 'only to MSI'
+        $msi = Resolve-AUPPackageSpec -Analysis (New-MsiAnalysis) -Recipe (New-Recipe @{ Transforms = @('C:\t\a.txt') })
+        (Test-AUPPackageSpec -Spec $msi -Analysis (New-MsiAnalysis)) -join ' ' | Should Match 'not an \.mst'
+    }
+    It 'applies the transforms in the Plain wrapper and in the PSADT script' {
+        $spec = Resolve-AUPPackageSpec -Analysis (New-MsiAnalysis) -Recipe (New-Recipe @{ Transforms = @('C:\t\a.mst', 'C:\t\b.mst') })
+        (New-AUPPlainWrapper -Spec $spec -AppName 'App' -Version '1').Install | Should Match ([regex]::Escape('/qn /norestart TRANSFORMS="%~dp0Files\a.mst;%~dp0Files\b.mst"'))
+        Get-AUPPsadtInstallCode -Spec $spec | Should Match ([regex]::Escape("-Transforms 'a.mst', 'b.mst'"))
+    }
+    It 'leaves AppName blank and adds no install code in a no-config script' {
+        $template = @"
+`$adtSession = @{
+    AppVendor = ''
+    AppName = ''
+    AppVersion = ''
+    AppArch = ''
+    AppSuccessExitCodes = @(0)
+    AppProcessesToClose = @()
+    AppScriptAuthor = '<author name>'
+}
+function Install-ADTDeployment {
+    if (`$adtSession.UseDefaultMsi) { Start-ADTMsiProcess -Action Install -FilePath `$adtSession.DefaultMsiFile }
+    ## <Perform Pre-Installation tasks here>
+
+    ## <Perform Installation tasks here>
+}
+function Uninstall-ADTDeployment {
+    ## <Perform Uninstallation tasks here>
+}
+function Repair-ADTDeployment {
+    ## <Perform Repair tasks here>
+}
+"@ -replace "`r?`n", "`r`n"
+        $spec = Resolve-AUPPackageSpec -Analysis (New-MsiAnalysis) -Recipe (New-Recipe @{ Format = 'PSADTNoConfig'; CloseProcesses = @('helper'); PreInstall = 'Write-ADTLogEntry -Message ''pre''' })
+        $text = Edit-AUPPsadtScript -Template $template -Spec $spec -AppName 'App' -Publisher 'Vendor' -Version '1.0' -Architecture 'x64'
+        $text | Should Match "(?m)^\s*AppName = ''"
+        $text | Should Match "AppProcessesToClose = @\('helper'\)"
+        $text | Should Match "Message 'pre'"
+        @([regex]::Matches($text, 'Start-ADTMsiProcess')).Count | Should Be 1
+        { Edit-AUPPsadtScript -Template ($template -replace 'UseDefaultMsi', 'Other') -Spec $spec -AppName 'App' } | Should Throw 'Zero-Config'
+    }
+    It 'copies the transforms into Files and checks them in the dry check' {
+        New-Item -ItemType Directory -Force (Join-Path $TestDrive 'tr') | Out-Null
+        $msi = New-TestMsi -Path (Join-Path $TestDrive 'tr\app.msi')
+        $mst = Join-Path $TestDrive 'tr\settings.mst'
+        Set-Content -Path $mst -Value 'transform' -Encoding ASCII
+        $analysis = New-MsiAnalysis -File $msi
+        $spec = Resolve-AUPPackageSpec -Analysis $analysis -Recipe (New-Recipe @{ Transforms = @($mst) })
+        $destination = Join-Path $TestDrive 'tr\pkg'
+        [void](New-AUPPackage -InstallerPath $msi -Analysis $analysis -Spec $spec -Destination $destination -AppName 'App' -Version '1.2.3')
+        Test-Path (Join-Path $destination 'Files\settings.mst') | Should Be $true
+        (Get-Content (Join-Path $destination 'stage-manifest.json') -Raw | ConvertFrom-Json).Transforms | Should BeExactly 'Files\settings.mst'
+        @(Test-AUPPackage -Path $destination).Count | Should Be 0
+        Remove-Item (Join-Path $destination 'Files\settings.mst')
+        (Test-AUPPackage -Path $destination) -join ' ' | Should Match 'Transform missing'
+        $spec.Transforms = @(Join-Path $TestDrive 'tr\none.mst')
+        { New-AUPPackage -InstallerPath $msi -Analysis $analysis -Spec $spec -Destination $destination -AppName 'App' -Version '1.2.3' -Force } | Should Throw 'Transform not found'
+    }
+    if ($hasPsadt) {
+        It 'builds a PSADT (no-config) package that passes the dry check' {
+            New-Item -ItemType Directory -Force (Join-Path $TestDrive 'nc') | Out-Null
+            $msi = New-TestMsi -Path (Join-Path $TestDrive 'nc\app.msi')
+            $mst = Join-Path $TestDrive 'nc\custom.mst'
+            Set-Content -Path $mst -Value 'transform' -Encoding ASCII
+            $analysis = New-MsiAnalysis -File $msi
+            $spec = Resolve-AUPPackageSpec -Analysis $analysis -Recipe (New-Recipe @{ Format = 'PSADTNoConfig'; Transforms = @($mst) })
+            $destination = Join-Path $TestDrive 'nc\App_1.2.3_x64'
+            $package = New-AUPPackage -InstallerPath $msi -Analysis $analysis -Spec $spec -Destination $destination -AppName 'App' -Publisher 'Vendor' -Version '1.2.3'
+            $package.Format | Should BeExactly 'PSADTNoConfig'
+            $package.Commands.Install | Should BeExactly 'Invoke-AppDeployToolkit.exe -DeploymentType Install -DeployMode Silent'
+            Test-Path (Join-Path $destination 'Files\app.mst') | Should Be $true
+            $script = [IO.File]::ReadAllText((Join-Path $destination 'Invoke-AppDeployToolkit.ps1'))
+            $script | Should Match "(?m)^\s*AppName = ''"
+            $script | Should Not Match 'Start-ADTMsiProcess -Action Install -FilePath \(Join-Path'
+            @(Test-AUPPackage -Path $destination).Count | Should Be 0
+        }
+    }
+}

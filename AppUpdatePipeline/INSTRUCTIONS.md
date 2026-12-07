@@ -122,13 +122,21 @@ Below the details. Changes how one app is packaged or found; blank fields use th
 
 | Field | Use |
 |---|---|
-| **Format** | Auto, Plain (the installer only) or PSADT (a PSAppDeployToolkit package). |
+| **Format** | **Auto** (an MSI with nothing to close and no extra steps gets Plain, anything else PSADT), **Plain** (`install.cmd` / `uninstall.cmd` running msiexec or the installer), **PSADT** (a PSAppDeployToolkit package with a generated script) or **PSADT (no-config)** (see below). |
 | **Install / Uninstall arguments**, **Uninstall command** | Override the analysed switches. Changed switches need a new approval. |
 | **Close processes** | Processes the package closes before installing, comma separated. |
+| **Transforms (.mst)** | MSI only. One or more transforms, separated by `;`, applied in order. Give a full path (`\server\share\app.mst`) or a path in the data folder (`Transforms\app.mst`). The Package stage copies them into `Files\`; every format applies them (Plain: `TRANSFORMS=` on the msiexec line, PSADT: `-Transforms`). A transform is often built for one version of the MSI: check it still applies after an update. |
 | **CPE (for CVEs)** | The NVD product name, when the CVE check cannot find the app by name. |
 | **Web source** | For apps no other source finds: a **Web URL** (a download link, a permalink or a page with the version), with an optional **Manual version**, **Version pattern**, **Link pattern** or **URL template**. https only; the installer must be signed. |
 
 **Save recipe** writes the changes (Operator). Run Check, Analyze or Package afterwards as the log suggests.
+
+**PSADT (no-config)** uses PSAppDeployToolkit's Zero-Config MSI mode: `AppName` is left blank in `Invoke-AppDeployToolkit.ps1`, and PSADT installs, uninstalls and repairs the one MSI in `Files\` by itself, taking the name, version and vendor from the MSI. Worth knowing:
+
+- It applies **one** transform, which the Package stage copies in under the MSI's name (`app.msi` gets `app.mst`), the only name PSADT looks for.
+- PSADT also **closes the MSI's own programs** if they are running (for 7-Zip: 7zFM, 7zG, 7z), as well as any in **Close processes**. ConfigMgr runs the package with `-DeployMode Silent`, so they are closed without a prompt.
+- It has no place for install or uninstall arguments, an uninstall command or a second transform. An app with any of those, or that is not an MSI, gets the generated **PSADT** script instead, and the details pane says why (**Format note**).
+- Pre/post steps still run.
 
 ## Drivers tab
 

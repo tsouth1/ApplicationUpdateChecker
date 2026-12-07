@@ -28,12 +28,13 @@ $script:CatalogSchemaVersion = 1
 
 # Per-app packaging overrides. Blank values fall back to the analysis.
 $script:RecipeFields = [ordered]@{
-    Format           = 'Auto'     # Auto (MSI: Plain, else PSADT), Plain or PSADT
+    Format           = 'Auto'     # Auto (MSI: Plain, else PSADT), Plain, PSADT or PSADTNoConfig
     InstallArgs      = ''
     UninstallArgs    = ''
     UninstallCommand = ''
     CloseProcesses   = @()
     SuccessExitCodes = @()
+    Transforms       = @()        # MSI transforms (.mst): full paths, or paths in the data folder
     PreInstall       = ''
     PostInstall      = ''
     PreUninstall     = ''
@@ -42,7 +43,10 @@ $script:RecipeFields = [ordered]@{
 }
 
 # Recipe fields that can be set from CSV columns, in column order
-$script:RecipeCsvFields = @('Format', 'InstallArgs', 'UninstallArgs', 'UninstallCommand', 'CloseProcesses')
+$script:RecipeCsvFields = @('Format', 'InstallArgs', 'UninstallArgs', 'UninstallCommand', 'CloseProcesses', 'Transforms')
+
+# Format names a CSV may use, to the stored value
+$script:FormatNames = @{ auto = 'Auto'; plain = 'Plain'; psadt = 'PSADT'; psadtnoconfig = 'PSADTNoConfig'; 'psadt (no-config)' = 'PSADTNoConfig'; 'no-config' = 'PSADTNoConfig' }
 
 $script:SecurityFields = [ordered]@{
     File             = ''
@@ -867,10 +871,11 @@ function Import-AUPCatalogRows {
             if (-not $text) { continue }
             switch ($field) {
                 'CloseProcesses' { $app.Recipe.CloseProcesses = @(ConvertTo-AUPStringArray $text) }
+                'Transforms' { $app.Recipe.Transforms = @(ConvertTo-AUPStringArray $text) }
                 'Format' {
-                    $canonical = @{ auto = 'Auto'; plain = 'Plain'; psadt = 'PSADT' }[$text.Trim().ToLower()]
+                    $canonical = $script:FormatNames[$text.Trim().ToLower()]
                     if ($canonical) { $app.Recipe.Format = $canonical }
-                    else { Write-AUPLog "$appName`: Format '$text' ignored; use Auto, Plain or PSADT" 'WARN' }
+                    else { Write-AUPLog "$appName`: Format '$text' ignored; use Auto, Plain, PSADT or PSADT (no-config)" 'WARN' }
                 }
                 default { $app.Recipe.$field = $text }
             }
@@ -970,9 +975,9 @@ function Set-AUPAppRecipe {
     param(
         [Parameter(Mandatory)]$Catalog,
         [Parameter(Mandatory)][string]$Id,
-        [ValidateSet('Auto', 'Plain', 'PSADT')][string]$Format,
+        [ValidateSet('Auto', 'Plain', 'PSADT', 'PSADTNoConfig')][string]$Format,
         [string]$InstallArgs, [string]$UninstallArgs, [string]$UninstallCommand,
-        [string[]]$CloseProcesses, [int[]]$SuccessExitCodes,
+        [string[]]$CloseProcesses, [int[]]$SuccessExitCodes, [string[]]$Transforms,
         [string]$PreInstall, [string]$PostInstall, [string]$PreUninstall, [string]$PostUninstall,
         $Detection
     )
@@ -983,7 +988,7 @@ function Set-AUPAppRecipe {
     $changes = @()
     foreach ($name in @($PSBoundParameters.Keys | Where-Object { $_ -notin 'Catalog', 'Id' })) {
         $value = $PSBoundParameters[$name]
-        if ($name -eq 'CloseProcesses') { $value = @(ConvertTo-AUPStringArray $value) }
+        if ($name -in 'CloseProcesses', 'Transforms') { $value = @(ConvertTo-AUPStringArray $value) }
         elseif ($name -eq 'SuccessExitCodes') { $value = @($value) }
         elseif ($name -eq 'Detection' -and $value -is [hashtable]) { $value = [pscustomobject]$value }
         $app.Recipe.$name = $value
@@ -1016,7 +1021,7 @@ function Export-AUPCatalogCsv {
         }
         foreach ($field in $script:LookupFields) { $row[$field] = $app.Lookup.$field }
         foreach ($field in $script:RecipeCsvFields) {
-            $row[$field] = if ($field -eq 'CloseProcesses') { @($app.Recipe.CloseProcesses) -join ';' } else { $app.Recipe.$field }
+            $row[$field] = if ($field -in 'CloseProcesses', 'Transforms') { @($app.Recipe.$field) -join ';' } else { $app.Recipe.$field }
         }
         $row['Cpe'] = $app.Vulnerability.Cpe
         $row['Enabled'] = $app.Enabled
@@ -1522,6 +1527,9 @@ function Invoke-AUPAppPackage {
         [void](Update-AUPAppAnalysis -App $App -DataPath $DataPath -SevenZipPath $SevenZipPath -Architecture $Architecture -Scope $Scope)
     }
     $spec = Resolve-AUPPackageSpec -Analysis $App.Analysis -Recipe $App.Recipe
+    # Transforms given as a path in the data folder (e.g. Transforms\app.mst) are found there
+    $spec.Transforms = @(@($spec.Transforms) | ForEach-Object { if ([IO.Path]::IsPathRooted($_)) { $_ } else { Join-Path $DataPath $_ } })
+    if ($spec.FormatNote) { Write-AUPLog "  $($spec.FormatNote); using PSADT" 'WARN' }
     $row.Format = $spec.Format
     $problems = @(Test-AUPPackageSpec -Spec $spec -Analysis $App.Analysis)
     if ($problems) { return (& $skip ($problems -join ' ')) }
