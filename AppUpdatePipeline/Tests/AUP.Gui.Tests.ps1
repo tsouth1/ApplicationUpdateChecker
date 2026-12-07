@@ -635,6 +635,42 @@ foreach (`$name in 'AUP.Shared', 'AUP.Catalog', 'AUP.Gui') { Import-Module "$mod
         $text | Should Match 'refused=True'
         $text | Should Match "questions=1 header=Submitted questions \(1 open, 0 answered\) box=''"
     }
+    It 'in the window: a dragged divider never hides the grid or pushes the details pane out, and double-click resets' {
+        $data = Join-Path $TestDrive 'splitdata'
+        New-Item -ItemType Directory -Path $data | Out-Null
+        $check = Join-Path $TestDrive 'split-check.ps1'
+        Set-Content -Path $check -Encoding ASCII -Value @"
+foreach (`$name in 'AUP.Shared', 'AUP.Catalog', 'AUP.Gui') { Import-Module "$moduleRoot\`$name\`$name.psd1" -Force }
+& (Get-Module AUP.Gui) {
+    function script:Set-AUPUserPreference { param(`$Name, `$Value) }
+    Initialize-AUPMainWindow -DataPath '$data'
+    `$w = `$script:State.Window; `$w.Width = 1440; `$w.Height = 900
+    Show-AUPGuiOffscreen
+    `$split = `$script:State.Controls.AppSplitter
+    `$cols = `$split.Parent.ColumnDefinitions
+    "splitter=`$(`$split.ActualWidth) cursor=`$(`$split.Cursor)"
+    foreach (`$dx in -3000, 3000) {
+        `$split.RaiseEvent([Windows.Controls.Primitives.DragStartedEventArgs]::new(0, 0))
+        `$split.RaiseEvent([Windows.Controls.Primitives.DragDeltaEventArgs]::new(`$dx, 0))
+        `$split.RaiseEvent([Windows.Controls.Primitives.DragCompletedEventArgs]::new(`$dx, 0, `$false))
+        `$w.UpdateLayout()
+        "drag`$dx grid=`$([int]`$cols[0].ActualWidth) fits=`$(`$cols[0].ActualWidth + `$cols[1].ActualWidth + `$cols[2].ActualWidth -le `$split.Parent.ActualWidth + 1) pane=`$([int]`$cols[2].ActualWidth)"
+    }
+    `$dbl = [Windows.Input.MouseButtonEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, 0, [Windows.Input.MouseButton]::Left)
+    `$dbl.RoutedEvent = [Windows.Controls.Control]::MouseDoubleClickEvent
+    `$split.RaiseEvent(`$dbl)
+    `$w.UpdateLayout()
+    "reset pane=`$([int]`$cols[2].ActualWidth)"
+    `$script:State.Window.Close()
+}
+"@
+        $output = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -STA -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $check 2>&1
+        $text = $output -join "`n"
+        $text | Should Match 'splitter=7 cursor=SizeWE'
+        $text | Should Match 'drag-3000 grid=360 fits=True'
+        $text | Should Match 'drag3000 grid=\d+ fits=True pane=280'
+        $text | Should Match 'reset pane=460'
+    }
 }
 
 Describe 'Drivers and BIOS tabs (UI-6)' {

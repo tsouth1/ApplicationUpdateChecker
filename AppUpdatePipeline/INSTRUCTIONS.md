@@ -106,7 +106,7 @@ A step only counts as done for the **latest** version, so results for an older v
 
 ### Detail pane
 
-The pane on the right shows the selected app. Drag the splitter to make it wider.
+The pane on the right shows the selected app. Drag the divider (the grey bar with three dots between the grid and the pane) to make it wider or narrower. The grid always keeps at least 360 pixels and the pane stays inside the window. **Double-click the divider** to put the grid, the panes on every tab and the log back to their starting sizes. The Drivers and BIOS tabs have the same divider.
 
 - **Copy details** copies everything in the pane as text, for example for a change request.
 - **Action buttons** for the selected app. A button is enabled only when it applies, and the one the app is waiting for is highlighted. Hover a disabled button to see why.
@@ -164,7 +164,7 @@ The BIOS hub keeps BIOS settings profiles for Dell, HP and Lenovo (`bios.json` i
 ## Status bar and log
 
 - The status bar shows what is running, its progress ("Download: 3 of 7: PuTTY"), who else holds the catalog (**In use: ...**) and your account and role.
-- **Show log** / **Hide log** toggles the run log. The log opens by itself when a run starts. **Clear log** empties it.
+- **Show log** / **Hide log** toggles the run log. The log opens by itself when a run starts. **Clear log** empties it. Drag the bar above the log to change its height; double-click it to reset the layout.
 - **Cancel run** (or **Esc**) stops the running stage after asking. Apps already done keep their results.
 - Closing the window during a run asks first, and cancels the run.
 
@@ -224,6 +224,7 @@ Group membership comes from your Windows sign-in, so nested groups count. On a f
 | **Ctrl+F** | Go to the filter box on the Applications tab. |
 | **Esc** | Empty the filter box when you are in it; otherwise cancel the running stage (asks first). |
 | **Tab**, **Shift+Tab** | Move between controls; **Space** or **Enter** presses a button. |
+| **Left**, **Right** (on a divider) | Move the divider between the grid and the details pane; **Up**, **Down** move the bar above the log. |
 
 ## Accessibility
 
