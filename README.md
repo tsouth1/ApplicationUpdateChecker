@@ -165,7 +165,7 @@ The data folder is `AppUpdatePipeline\Data` (git-ignored), or `-DataPath`, or `$
 .\AppUpdatePipeline\Invoke-AppUpdatePipeline.ps1 -Stage Supersede -AppName 7-zip -UninstallPrevious
 ```
 
-Publishing copies the package to `ContentShare` in the folder from `ContentFolderPattern` and checks every file's SHA256. It then creates the application, named by `AppNameTemplate`. The application gets a Script deployment type: System context, hidden, with detection by MSI product code or by the package's `Detect-Application.ps1`. Finally the content is distributed to `DistributionPointGroup`. An existing application with the same name is never changed. Set the site values in `settings.json` in the data folder:
+Publishing copies the package to `ContentShare` in the folder from `ContentFolderPattern` and checks every file's SHA256. It then creates the application, named by `AppNameTemplate`. A Plain MSI package gets a **Windows Installer** deployment type, like importing the MSI in the console: the content is the package's `Files\` folder (the MSI and any transforms), with `msiexec /i ... /qn /norestart` (plus transforms and a verbose log in `%WINDIR%\Temp`), uninstall and repair (`/fomus`) by product code, product code detection, and Windows Installer source management. Every other package (PSADT, or Plain for an EXE) gets a Script deployment type: System context, hidden, with detection by MSI product code or by the package's `Detect-Application.ps1`. Set `MsiDeploymentType` to `Script` to publish Plain MSI packages as a Script deployment type running `install.cmd`, as before; packages already in ConfigMgr are not changed either way. Finally the content is distributed to `DistributionPointGroup`. An existing application with the same name is never changed. Set the site values in `settings.json` in the data folder:
 
 | Setting | Example |
 |---|---|
@@ -177,6 +177,7 @@ Publishing copies the package to `ContentShare` in the folder from `ContentFolde
 | `TestCollection`, `PromoteCollection` | used by the test and promote stages |
 | `AppNameTemplate` | `{Name} {Arch} {Version}` (e.g. `7-Zip x64 26.06`) |
 | `SupersedenceMode` | `Manual` (default) or `Automatic` |
+| `MsiDeploymentType` | `WindowsInstaller` (default): Plain MSI packages become a Windows Installer deployment type. `Script`: they run `install.cmd` in a Script deployment type |
 | `CMApplicationFolder` (optional console folder under Application) | `AppUpdatePipeline` |
 | `EstimatedRuntimeMins`, `MaximumRuntimeMins` | `15`, `60` |
 

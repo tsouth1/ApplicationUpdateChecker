@@ -13,6 +13,7 @@
         'Split-AUPCommandLine'
         'New-AUPPlainWrapper'
         'Get-AUPPsadtInstallCode'
+        'Get-AUPMsiCommands'
         'Get-AUPPsadtUninstallCode'
         'Edit-AUPPsadtScript'
         'New-AUPDetectionScript'

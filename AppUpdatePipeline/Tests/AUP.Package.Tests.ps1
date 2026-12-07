@@ -238,6 +238,8 @@ Describe 'New-AUPPackage and Test-AUPPackage (plain MSI)' {
         $manifest.InstallerFile | Should BeExactly 'Files\app.msi'
         $manifest.Sha256 | Should BeExactly (Get-FileHash $msi -Algorithm SHA256).Hash
         $manifest.Detection.Type | Should BeExactly 'MsiProductCode'
+        $manifest.Msi.File | Should BeExactly 'Files\app.msi'
+        $manifest.Msi.Install | Should Match '^msiexec\.exe /i "app\.msi" /qn /norestart'
     }
     It 'passes the dry check' {
         @(Test-AUPPackage -Path $destination).Count | Should Be 0
@@ -363,6 +365,20 @@ Describe 'MSI transforms and PSADT (no-config)' {
         (Test-AUPPackageSpec -Spec $exe -Analysis (New-Analysis @{})) -join ' ' | Should Match 'only to MSI'
         $msi = Resolve-AUPPackageSpec -Analysis (New-MsiAnalysis) -Recipe (New-Recipe @{ Transforms = @('C:\t\a.txt') })
         (Test-AUPPackageSpec -Spec $msi -Analysis (New-MsiAnalysis)) -join ' ' | Should Match 'not an \.mst'
+    }
+    It 'gives a Plain MSI msiexec commands for a Windows Installer deployment type, and nothing else' {
+        $spec = Resolve-AUPPackageSpec -Analysis (New-MsiAnalysis) -Recipe (New-Recipe @{ Transforms = @('C:\t\a.mst'); InstallArgs = 'ADDLOCAL=ALL' })
+        $msi = Get-AUPMsiCommands -Spec $spec -AppName 'Test App' -Version '1.2.3'
+        $msi.File | Should BeExactly 'Files\app.msi'
+        $msi.Install | Should BeExactly 'msiexec.exe /i "app.msi" /qn /norestart TRANSFORMS="a.mst" ADDLOCAL=ALL /l*v "%WINDIR%\Temp\AUP_Test_App_1.2.3_Install.log"'
+        $msi.Uninstall | Should BeExactly 'msiexec.exe /x {11111111-2222-3333-4444-555555555555} /qn /norestart /l*v "%WINDIR%\Temp\AUP_Test_App_1.2.3_Uninstall.log"'
+        $msi.Repair | Should BeExactly 'msiexec.exe /fomus {11111111-2222-3333-4444-555555555555} /qn /norestart /l*v "%WINDIR%\Temp\AUP_Test_App_1.2.3_Repair.log"'
+        $custom = Resolve-AUPPackageSpec -Analysis (New-MsiAnalysis) -Recipe (New-Recipe @{ UninstallCommand = 'msiexec.exe /x {X} /qn' })
+        (Get-AUPMsiCommands -Spec $custom -AppName 'A' -Version '1').Uninstall | Should BeExactly 'msiexec.exe /x {X} /qn'
+        $psadt = Resolve-AUPPackageSpec -Analysis (New-MsiAnalysis) -Recipe (New-Recipe @{ Format = 'PSADT' })
+        Get-AUPMsiCommands -Spec $psadt -AppName 'A' -Version '1' | Should BeNullOrEmpty
+        $exe = Resolve-AUPPackageSpec -Analysis (New-Analysis @{}) -Recipe (New-Recipe @{ Format = 'Plain'; UninstallCommand = 'x' })
+        Get-AUPMsiCommands -Spec $exe -AppName 'A' -Version '1' | Should BeNullOrEmpty
     }
     It 'applies the transforms in the Plain wrapper and in the PSADT script' {
         $spec = Resolve-AUPPackageSpec -Analysis (New-MsiAnalysis) -Recipe (New-Recipe @{ Transforms = @('C:\t\a.mst', 'C:\t\b.mst') })
