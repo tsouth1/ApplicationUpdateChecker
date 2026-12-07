@@ -1,6 +1,6 @@
 @{
     RootModule        = 'AUP.Catalog.psm1'
-    ModuleVersion     = '0.1.0'
+    ModuleVersion     = '0.2.0'
     GUID              = 'e2a6f8c3-71b4-4d09-b5e7-4c8d2f1a9b63'
     Author            = 'ApplicationUpdateChecker'
     Description       = 'AppUpdatePipeline application catalog: storage, settings, audit log, and the catalog-driven check, download, scan, analyze and package stages.'
@@ -8,6 +8,14 @@
     FunctionsToExport = @(
         # Paths, settings, audit
         'Get-AUPDataPath'
+        # Ignore list (ignore.json)
+        'Get-AUPIgnoreKey'
+        'Get-AUPIgnoreList'
+        'Save-AUPIgnoreList'
+        'Test-AUPAppIgnored'
+        'Set-AUPAppIgnored'
+        'Set-AUPCatalogScope'
+        'Test-AUPAppInScope'
         'Write-AUPJsonFile'
         'Get-AUPTextHash'
         'Format-AUPTime'
@@ -15,6 +23,10 @@
         'Save-AUPSettings'
         'Write-AUPAudit'
         'Get-AUPAuditLog'
+        # Help questions (questions.jsonl)
+        'Add-AUPQuestion'
+        'Get-AUPQuestions'
+        'Set-AUPQuestionAnswered'
         # Records and catalog
         'New-AUPAppRecord'
         'ConvertTo-AUPAppRecord'

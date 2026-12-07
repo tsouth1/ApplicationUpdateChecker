@@ -6,6 +6,10 @@
       PSADT   a PSAppDeployToolkit 4 folder from New-ADTTemplate, with a generated
               Invoke-AppDeployToolkit.ps1 (the default for EXE installers and for apps with
               processes to close or pre/post steps)
+      PSADTNoConfig  shown as "PSADT (no-config)": a PSADT 4 folder whose AppName is left
+              blank, so PSADT's Zero-Config MSI mode installs, uninstalls and repairs the one
+              MSI in Files\ (MSI only; other apps fall back to PSADT, with the reason)
+    MSI transforms (recipe Transforms) are copied into Files\ and applied by every format.
     Every package also gets Files\ (the installer, or the unpacked self-extractor),
     Detect-Application.ps1, stage-manifest.json and, when one can be extracted, icon.png.
 
@@ -56,13 +60,38 @@ function Resolve-AUPPackageSpec {
     foreach ($name in 'PreInstall', 'PostInstall', 'PreUninstall', 'PostUninstall') { $steps[$name] = [string](& $get $name) }
     $hasSteps = [bool]($steps.Values | Where-Object { $_ })
 
+    # MSI transforms (.mst): file paths, copied into Files\ by New-AUPPackage
+    $transforms = @(ConvertTo-AUPStringArray (& $get 'Transforms'))
+
     $format = [string](& $get 'Format')
     if (-not $format -or $format -eq 'Auto') {
         $format = if ($type -eq 'MSI' -and -not $closeProcesses -and -not $hasSteps) { 'Plain' } else { 'PSADT' }
     }
+    # PSADT (no-config) leaves AppName blank so PSADT installs the one MSI in Files\ by itself.
+    # That has no place for extra MSI arguments, a custom uninstall or more than one
+    # transform; those apps get the generated PSADT script instead, with the reason.
+    $formatNote = ''
+    if ($format -eq 'PSADTNoConfig') {
+        $reasons = @()
+        if ($type -ne 'MSI') { $reasons += "the installer is $type, not an MSI" }
+        if ($Analysis.PayloadMode -eq 'Extract') { $reasons += 'the MSI comes out of a self-extractor' }
+        if ($installArgs) { $reasons += 'the recipe has install arguments' }
+        if ($uninstallArgs) { $reasons += 'the recipe has uninstall arguments' }
+        if ($uninstallCommand) { $reasons += 'the recipe has an uninstall command' }
+        if ($transforms.Count -gt 1) { $reasons += 'more than one transform (no-config applies one)' }
+        if ($reasons) {
+            $format = 'PSADT'
+            $formatNote = "PSADT (no-config) not used: $($reasons -join '; ')"
+        }
+    }
+    # The transform names in Files\. No-config only finds a transform named like the MSI.
+    $transformNames = @(if ($format -eq 'PSADTNoConfig' -and $transforms) {
+        [IO.Path]::GetFileNameWithoutExtension($installerFile) + '.mst'
+    } else { $transforms | ForEach-Object { [IO.Path]::GetFileName($_) } })
 
     $spec = [ordered]@{
         Format           = $format
+        FormatNote       = $formatNote
         Type             = $type
         InstallerFile    = $installerFile
         InstallArgs      = [string]$installArgs
@@ -78,10 +107,13 @@ function Resolve-AUPPackageSpec {
         PostInstall      = $steps.PostInstall
         PreUninstall     = $steps.PreUninstall
         PostUninstall    = $steps.PostUninstall
+        Transforms       = $transforms
+        TransformNames   = $transformNames
         NeedsConfirmation = $type -ne 'MSI'
         SwitchKey        = ''
     }
-    $spec.SwitchKey = "$type|$($spec.InstallArgs)|$($spec.UninstallMethod)|$($spec.UninstallArgs)|$uninstallCommand|" + ($detection | ConvertTo-Json -Compress -Depth 4)
+    $spec.SwitchKey = "$type|$($spec.InstallArgs)|$($spec.UninstallMethod)|$($spec.UninstallArgs)|$uninstallCommand|" + ($detection | ConvertTo-Json -Compress -Depth 4) +
+        $(if ($transformNames) { '|' + ($transformNames -join ';') } else { '' })
     return [pscustomobject]$spec
 }
 
@@ -90,7 +122,7 @@ function Test-AUPPackageSpec {
     param([Parameter(Mandatory)]$Spec, [Parameter(Mandatory)]$Analysis)
 
     $problems = @()
-    if (-not $Analysis.Packageable -and $Spec.Format -ne 'PSADT') { $problems += "$($Analysis.InstallerType) installers are not packaged automatically. $($Analysis.Notes)" }
+    if (-not $Analysis.Packageable -and $Spec.Format -notlike 'PSADT*') { $problems += "$($Analysis.InstallerType) installers are not packaged automatically. $($Analysis.Notes)" }
     elseif (-not $Analysis.Packageable) { $problems += "$($Analysis.InstallerType) installers are not packaged automatically." }
     if (-not $Spec.InstallerFile) { $problems += 'No installer file to run.' }
     if ($Spec.Type -ne 'MSI' -and -not $Spec.InstallArgs) { $problems += 'No silent install switches: set InstallArgs in the recipe.' }
@@ -100,6 +132,14 @@ function Test-AUPPackageSpec {
     if (-not $Spec.Detection -or -not $Spec.Detection.Type) { $problems += 'No detection rule.' }
     if ($Spec.Format -eq 'PSADT' -and $Spec.UninstallMethod -eq 'Arp' -and -not (Get-AUPArpUninstallName $Spec)) {
         $problems += 'Uninstall from Add/Remove Programs needs an ArpEntry detection whose DisplayName names the app, or an UninstallCommand in the recipe.'
+    }
+    if (@($Spec.Transforms).Count) {
+        if ($Spec.Type -ne 'MSI') { $problems += "Transforms apply only to MSI installers; this installer is $($Spec.Type)." }
+        foreach ($transform in @($Spec.Transforms)) {
+            if ([IO.Path]::GetExtension($transform) -ne '.mst') { $problems += "Transform '$transform' is not an .mst file." }
+        }
+        $names = @($Spec.TransformNames)
+        if (@($names | Select-Object -Unique).Count -ne $names.Count) { $problems += 'Two transforms have the same file name.' }
     }
     return $problems
 }
@@ -148,6 +188,10 @@ function New-AUPPlainWrapper {
 
     if ($Spec.Type -eq 'MSI') {
         $extra = if ($Spec.InstallArgs) { ' ' + (ConvertTo-AUPCmdText $Spec.InstallArgs) } else { '' }
+        # Transforms by full path, so they apply whatever the working directory is
+        if (@($Spec.TransformNames).Count) {
+            $extra = ' TRANSFORMS="' + ((@($Spec.TransformNames) | ForEach-Object { '%~dp0Files\' + (ConvertTo-AUPCmdText $_) }) -join ';') + '"' + $extra
+        }
         $install = "msiexec.exe /i `"%~dp0Files\$file`" /qn /norestart$extra /l*v `"$installLog`""
         $uninstallExtra = if ($Spec.UninstallArgs) { ' ' + (ConvertTo-AUPCmdText $Spec.UninstallArgs) } else { '' }
         $uninstall = if ($Spec.UninstallCommand) { ConvertTo-AUPCmdText $Spec.UninstallCommand }
@@ -164,6 +208,27 @@ function New-AUPPlainWrapper {
     }
 }
 
+function Get-AUPMsiCommands {
+    # The msiexec command lines for a ConfigMgr Windows Installer deployment type, run from the
+    # folder that holds the MSI (the package's Files\, which becomes the content). Only for a
+    # Plain package of an MSI that is not unpacked from a self-extractor and has a product code;
+    # returns $null otherwise. ConfigMgr expands %WINDIR% in the command lines.
+    param([Parameter(Mandatory)]$Spec, [string]$AppName, [string]$Version)
+
+    if ($Spec.Format -ne 'Plain' -or $Spec.Type -ne 'MSI' -or -not $Spec.ProductCode -or ([string]$Spec.InstallerFile).Contains('\') -or ([string]$Spec.InstallerFile).Contains('/')) { return $null }
+    $log = { param($action) '"%WINDIR%\Temp\' + (Get-AUPLogName $AppName $Version $action) + '"' }
+    $install = "msiexec.exe /i `"$($Spec.InstallerFile)`" /qn /norestart"
+    if (@($Spec.TransformNames).Count) { $install += ' TRANSFORMS="' + (@($Spec.TransformNames) -join ';') + '"' }
+    if ($Spec.InstallArgs) { $install += " $($Spec.InstallArgs)" }
+    $install += ' /l*v ' + (& $log 'Install')
+    $uninstall = if ($Spec.UninstallCommand) { [string]$Spec.UninstallCommand }
+                 else { "msiexec.exe /x $($Spec.ProductCode) /qn /norestart$(if ($Spec.UninstallArgs) { " $($Spec.UninstallArgs)" }) /l*v $(& $log 'Uninstall')" }
+    # Repair by product code: Windows Installer finds the source through the source list that
+    # ConfigMgr keeps current (Windows Installer source management)
+    $repair = "msiexec.exe /fomus $($Spec.ProductCode) /qn /norestart /l*v $(& $log 'Repair')"
+    [pscustomobject][ordered]@{ File = "Files\$($Spec.InstallerFile)"; ProductCode = $Spec.ProductCode; Install = $install; Uninstall = $uninstall; Repair = $repair }
+}
+
 function Get-AUPPsadtInstallCode {
     # The PSADT 4 lines that install (or repair) the app
     param([Parameter(Mandatory)]$Spec, [ValidateSet('Install', 'Repair')][string]$Action = 'Install')
@@ -172,6 +237,8 @@ function Get-AUPPsadtInstallCode {
     $codes = if ($Spec.SuccessExitCodes) { ' -SuccessExitCodes ' + ($Spec.SuccessExitCodes -join ', ') } else { '' }
     if ($Spec.Type -eq 'MSI') {
         $extra = if ($Spec.InstallArgs) { " -AdditionalArgumentList $(ConvertTo-AUPPsString $Spec.InstallArgs)" } else { '' }
+        # PSADT looks for the transforms next to the MSI, in Files\
+        if (@($Spec.TransformNames).Count) { $extra = " -Transforms $((@($Spec.TransformNames) | ForEach-Object { ConvertTo-AUPPsString $_ }) -join ', ')" + $extra }
         return "    Start-ADTMsiProcess -Action $Action -FilePath $file$extra$codes"
     }
     return "    Start-ADTProcess -FilePath $file -ArgumentList $(ConvertTo-AUPPsString $Spec.InstallArgs)$codes"
@@ -251,22 +318,31 @@ function Edit-AUPPsadtScript {
     )
 
     $text = $Template
-    $text = Set-AUPTemplateValue $text 'AppVendor' (ConvertTo-AUPPsString $Publisher)
-    $text = Set-AUPTemplateValue $text 'AppName' (ConvertTo-AUPPsString $AppName)
-    $text = Set-AUPTemplateValue $text 'AppVersion' (ConvertTo-AUPPsString $Version)
-    $text = Set-AUPTemplateValue $text 'AppArch' (ConvertTo-AUPPsString $Architecture)
+    # No-config: AppName (and the other App values) stay blank, so PSADT takes them from the MSI
+    # in Files\ and runs its own install, uninstall and repair of it, with a transform named like
+    # the MSI. It also closes the MSI's programs if they run, as well as any listed here.
+    $noConfig = $Spec.Format -eq 'PSADTNoConfig'
+    if (-not $noConfig) {
+        $text = Set-AUPTemplateValue $text 'AppVendor' (ConvertTo-AUPPsString $Publisher)
+        $text = Set-AUPTemplateValue $text 'AppName' (ConvertTo-AUPPsString $AppName)
+        $text = Set-AUPTemplateValue $text 'AppVersion' (ConvertTo-AUPPsString $Version)
+        $text = Set-AUPTemplateValue $text 'AppArch' (ConvertTo-AUPPsString $Architecture)
+    }
+    elseif ($text -notmatch "(?m)^\s*AppName = ''" -or $text -notmatch 'UseDefaultMsi') {
+        throw 'The PSADT template has no Zero-Config MSI section; check the PSAppDeployToolkit version.'
+    }
     $text = Set-AUPTemplateValue $text 'AppScriptAuthor' (ConvertTo-AUPPsString $Author)
     $processes = if ($Spec.CloseProcesses) { '@(' + ((@($Spec.CloseProcesses) | ForEach-Object { ConvertTo-AUPPsString $_ }) -join ', ') + ')' } else { '@()' }
     $text = Set-AUPTemplateValue $text 'AppProcessesToClose' $processes
     if ($Spec.SuccessExitCodes) { $text = Set-AUPTemplateValue $text 'AppSuccessExitCodes' ('@(' + (@($Spec.SuccessExitCodes) -join ', ') + ')') }
 
     if ($Spec.PreInstall)    { $text = Add-AUPTemplateCode $text '## <Perform Pre-Installation tasks here>' $Spec.PreInstall }
-    $text = Add-AUPTemplateCode $text '## <Perform Installation tasks here>' (Get-AUPPsadtInstallCode -Spec $Spec -Action Install)
+    if (-not $noConfig) { $text = Add-AUPTemplateCode $text '## <Perform Installation tasks here>' (Get-AUPPsadtInstallCode -Spec $Spec -Action Install) }
     if ($Spec.PostInstall)   { $text = Add-AUPTemplateCode $text '## <Perform Post-Installation tasks here>' $Spec.PostInstall }
     if ($Spec.PreUninstall)  { $text = Add-AUPTemplateCode $text '## <Perform Pre-Uninstallation tasks here>' $Spec.PreUninstall }
-    $text = Add-AUPTemplateCode $text '## <Perform Uninstallation tasks here>' (Get-AUPPsadtUninstallCode -Spec $Spec)
+    if (-not $noConfig) { $text = Add-AUPTemplateCode $text '## <Perform Uninstallation tasks here>' (Get-AUPPsadtUninstallCode -Spec $Spec) }
     if ($Spec.PostUninstall) { $text = Add-AUPTemplateCode $text '## <Perform Post-Uninstallation tasks here>' $Spec.PostUninstall }
-    $text = Add-AUPTemplateCode $text '## <Perform Repair tasks here>' (Get-AUPPsadtInstallCode -Spec $Spec -Action Repair)
+    if (-not $noConfig) { $text = Add-AUPTemplateCode $text '## <Perform Repair tasks here>' (Get-AUPPsadtInstallCode -Spec $Spec -Action Repair) }
 
     # The template ends an install with a sample prompt; unattended installs should not show it
     $text = [regex]::Replace($text, '(?ms)^[ \t]*## Display a message at the end of the install\.\r?\n.*?Show-ADTInstallationPrompt[^\n]*\n[ \t]*\}\r?\n', '')
@@ -388,7 +464,7 @@ function Get-AUPPackageCommands {
     # The install and uninstall command lines ConfigMgr runs for a package format
     param([Parameter(Mandatory)][string]$Format)
 
-    if ($Format -eq 'PSADT') {
+    if ($Format -like 'PSADT*') {
         return [pscustomobject]@{
             Install   = 'Invoke-AppDeployToolkit.exe -DeploymentType Install -DeployMode Silent'
             Uninstall = 'Invoke-AppDeployToolkit.exe -DeploymentType Uninstall -DeployMode Silent'
@@ -424,7 +500,7 @@ function New-AUPPackage {
 
     # Windows PowerShell 5.1 cannot create paths over 260 characters, and the PSADT toolkit
     # nests files up to 96 characters below the package folder
-    $deepest = if ($Spec.Format -eq 'PSADT') { 100 } else { 10 + ([string]$Spec.InstallerFile).Length }
+    $deepest = if ($Spec.Format -like 'PSADT*') { 100 } else { 10 + ([string]$Spec.InstallerFile).Length }
     $fullDestination = [IO.Path]::GetFullPath($Destination)
     if ($fullDestination.Length + $deepest -gt 259) {
         throw "The package folder path is too long for Windows ($($fullDestination.Length) characters, plus up to $deepest inside it; the limit is 259). Set a shorter PackageRoot in settings.json."
@@ -438,7 +514,7 @@ function New-AUPPackage {
     New-Item -ItemType Directory -Force -Path $parent | Out-Null
 
     try {
-        if ($Spec.Format -eq 'PSADT') {
+        if ($Spec.Format -like 'PSADT*') {
             if (-not (Install-RequiredModule -Name 'PSAppDeployToolkit')) { throw 'The PSAppDeployToolkit module is needed for PSADT packages and could not be loaded.' }
             New-ADTTemplate -Destination $parent -Name (Split-Path -Leaf $Destination) -Version 4 | Out-Null
             $scriptPath = Join-Path $Destination 'Invoke-AppDeployToolkit.ps1'
@@ -468,6 +544,12 @@ function New-AUPPackage {
         }
         if (-not (Test-Path -LiteralPath (Join-Path $files $Spec.InstallerFile) -PathType Leaf)) {
             throw "The installer $($Spec.InstallerFile) is not in $files"
+        }
+        # Transforms go next to the MSI, under the names the install commands use
+        $transforms = @($Spec.Transforms)
+        for ($i = 0; $i -lt $transforms.Count; $i++) {
+            if (-not (Test-Path -LiteralPath $transforms[$i] -PathType Leaf)) { throw "Transform not found: $($transforms[$i])" }
+            Copy-Item -LiteralPath $transforms[$i] -Destination (Join-Path $files @($Spec.TransformNames)[$i])
         }
 
         $detectionScript = New-AUPDetectionScript -Detection $Spec.Detection -AppName $AppName -Version $Version
@@ -504,6 +586,10 @@ function New-AUPPackage {
             UninstallMethod  = $Spec.UninstallMethod
             UninstallArgs    = $Spec.UninstallArgs
             CloseProcesses   = @($Spec.CloseProcesses)
+            Transforms       = @($Spec.TransformNames | ForEach-Object { "Files\$_" })
+            FormatNote       = [string]$Spec.FormatNote
+            # A Plain MSI is published as a Windows Installer deployment type with these commands
+            Msi              = Get-AUPMsiCommands -Spec $Spec -AppName $AppName -Version $Version
             Detection        = $Spec.Detection
             DetectionScript  = 'Detect-Application.ps1'
             Icon             = if ($hasIcon) { 'icon.png' } else { '' }
@@ -585,17 +671,28 @@ function Test-AUPPackage {
         $problems.Add('Installer SHA256 differs from the manifest')
     }
     if (-not (Test-Path -LiteralPath (Join-Path $Path 'Detect-Application.ps1'))) { $problems.Add('Detect-Application.ps1 is missing') }
+    foreach ($transform in @($manifest.Transforms | Where-Object { $_ })) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Path $transform) -PathType Leaf)) { $problems.Add("Transform missing: $transform") }
+    }
 
-    if ($manifest.Format -eq 'PSADT') {
+    if ($manifest.Format -like 'PSADT*') {
         foreach ($required in 'Invoke-AppDeployToolkit.ps1', 'Invoke-AppDeployToolkit.exe', 'PSAppDeployToolkit\PSAppDeployToolkit.psd1') {
             if (-not (Test-Path -LiteralPath (Join-Path $Path $required))) { $problems.Add("$required is missing") }
         }
         $script = Join-Path $Path 'Invoke-AppDeployToolkit.ps1'
         if (Test-Path -LiteralPath $script) {
             $text = [IO.File]::ReadAllText($script)
-            if ($text -match "(?m)^\s*AppName = ''") { $problems.Add('AppName is not set in Invoke-AppDeployToolkit.ps1') }
-            if ($text -notmatch 'Start-ADT(Msi)?Process') { $problems.Add('Invoke-AppDeployToolkit.ps1 has no install command') }
-            if ($text -notmatch '(Uninstall-ADTApplication|Start-ADTMsiProcess -Action Uninstall|Start-ADTProcess)') { $problems.Add('Invoke-AppDeployToolkit.ps1 has no uninstall command') }
+            if ($manifest.Format -eq 'PSADTNoConfig') {
+                # PSADT installs the MSI itself: AppName stays blank and Files\ holds exactly one MSI
+                if ($text -notmatch "(?m)^\s*AppName = ''") { $problems.Add('AppName is set in Invoke-AppDeployToolkit.ps1, which turns PSADT no-config off') }
+                $msis = @(Get-ChildItem -LiteralPath (Join-Path $Path 'Files') -Filter '*.msi' -File -ErrorAction SilentlyContinue)
+                if ($msis.Count -ne 1) { $problems.Add("PSADT no-config needs exactly one MSI in Files\ (found $($msis.Count))") }
+            }
+            else {
+                if ($text -match "(?m)^\s*AppName = ''") { $problems.Add('AppName is not set in Invoke-AppDeployToolkit.ps1') }
+                if ($text -notmatch 'Start-ADT(Msi)?Process') { $problems.Add('Invoke-AppDeployToolkit.ps1 has no install command') }
+                if ($text -notmatch '(Uninstall-ADTApplication|Start-ADTMsiProcess -Action Uninstall|Start-ADTProcess)') { $problems.Add('Invoke-AppDeployToolkit.ps1 has no uninstall command') }
+            }
             if (-not $SkipToolkitCheck -and (Test-Path -LiteralPath (Join-Path $Path 'PSAppDeployToolkit\PSAppDeployToolkit.psd1'))) {
                 foreach ($problem in Test-AUPPsadtCommands -Path $Path) { $problems.Add($problem) }
             }

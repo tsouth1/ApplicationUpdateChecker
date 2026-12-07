@@ -34,7 +34,7 @@ Items to revisit later. Design decisions and finished work are recorded in [PLAN
 - [ ] **"Web" version source** (permalink, page scrape or manual URL) for apps no source database knows. Details are [below](#web-version-source-for-apps-no-source-database-knows).
 - [ ] **Phase 9: Intune** (deferred by the user). Certificate-based Graph sign-in, IntuneWinAppUtil packaging and Win32 app publishing, disabled by default. It needs outbound access to Graph and `*.blob.core.windows.net`. Exit criterion: built and tested against a test tenant.
 - [ ] **Drivers hub page-scraping fallback** for models missing from the signed vendor catalogs. It was not needed for any model tried.
-- [ ] **GUI tabs for the drivers and BIOS hubs.** They are command-line only now; only their settings are in the window.
+- [x] **GUI tabs for the drivers and BIOS hubs.** Built in UI-6 (Drivers and BIOS tabs).
 - [ ] **BIOS keys in the GUI keys box.** `BIOS_PASSWORD` and `BIOS_NEW_PASSWORD` can only be stored with `Set-AUPSecret` today.
 - [ ] **Optional signing of generated scripts** (detection and PSADT) with a code-signing certificate from the user's store, for environments that use *All Signed* (see [Before production](#before-production)).
 

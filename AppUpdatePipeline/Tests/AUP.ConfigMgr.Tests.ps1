@@ -108,3 +108,40 @@ Describe 'Get-AUPDeploymentTypeParameters' {
         { Get-AUPDeploymentTypeParameters -Manifest $psadt -ApplicationName 'A' -ContentLocation '\\s\c\' } | Should Throw 'Detect-Application.ps1'
     }
 }
+
+Describe 'Windows Installer deployment type' {
+    $msi = [pscustomobject]@{
+        Format = 'Plain'; SourceFile = 'app.msi'; Sha256 = 'AB'; Scope = 'Machine'
+        InstallCommand = 'install.cmd'; UninstallCommand = 'uninstall.cmd'; RepairCommand = ''
+        Detection = [pscustomobject]@{ Type = 'MsiProductCode'; ProductCode = '{A}'; Version = '1.0' }
+        Msi = [pscustomobject]@{ File = 'Files\app.msi'; ProductCode = '{A}'; Install = 'msiexec.exe /i "app.msi" /qn'; Uninstall = 'msiexec.exe /x {A} /qn'; Repair = 'msiexec.exe /fomus {A} /qn' }
+    }
+    It 'is used for a Plain MSI package unless MsiDeploymentType is Script' {
+        Test-AUPMsiDeploymentType -Manifest $msi -Settings ([pscustomobject]@{ MsiDeploymentType = 'WindowsInstaller' }) | Should Be $true
+        Test-AUPMsiDeploymentType -Manifest $msi -Settings $null | Should Be $true
+        Test-AUPMsiDeploymentType -Manifest $msi -Settings ([pscustomobject]@{ MsiDeploymentType = 'Script' }) | Should Be $false
+        $noMsi = $msi.PSObject.Copy(); $noMsi.Msi = $null
+        Test-AUPMsiDeploymentType -Manifest $noMsi -Settings $null | Should Be $false
+        $arp = $msi.PSObject.Copy(); $arp.Detection = [pscustomobject]@{ Type = 'ArpEntry'; DisplayName = 'App*' }
+        Test-AUPMsiDeploymentType -Manifest $arp -Settings $null | Should Be $false
+    }
+    It 'points at the MSI in Files and carries the msiexec commands, repair and source management' {
+        $p = Get-AUPMsiDeploymentTypeParameters -Manifest $msi -ApplicationName 'App x64 1.0' -ContentLocation '\\s\c\Files\'
+        $p.ContentLocation | Should BeExactly '\\s\c\Files\app.msi'
+        $p.DeploymentTypeName | Should BeExactly 'App x64 1.0 - Windows Installer'
+        $p.InstallCommand | Should BeExactly 'msiexec.exe /i "app.msi" /qn'
+        $p.UninstallCommand | Should BeExactly 'msiexec.exe /x {A} /qn'
+        $p.RepairCommand | Should BeExactly 'msiexec.exe /fomus {A} /qn'
+        $p.SourceUpdateProductCode | Should BeExactly '{A}'
+        $p.InstallationBehaviorType | Should BeExactly 'InstallForSystem'
+        $p.UserInteractionMode | Should BeExactly 'Hidden'
+        $p.Force | Should Be $true
+        # Every key is a real Add-CMMsiDeploymentType parameter, when the console module is here
+        $cmModule = if ($env:SMS_ADMIN_UI_PATH) { Join-Path (Split-Path $env:SMS_ADMIN_UI_PATH -Parent) 'ConfigurationManager.psd1' } else { '' }
+        if ($cmModule -and (Test-Path $cmModule)) {
+            Import-Module $cmModule -ErrorAction Stop
+            $known = (Get-Command Add-CMMsiDeploymentType).Parameters.Keys
+            foreach ($key in $p.Keys) { $known -contains $key | Should Be $true }
+        }
+    }
+}

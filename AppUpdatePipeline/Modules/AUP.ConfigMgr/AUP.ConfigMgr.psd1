@@ -16,6 +16,8 @@
         'Compare-AUPFolderHashes'
         'Copy-AUPPackageContent'
         'Get-AUPDeploymentTypeParameters'
+        'Test-AUPMsiDeploymentType'
+        'Get-AUPMsiDeploymentTypeParameters'
         'Get-AUPCMApplication'
         'Publish-AUPCMApplication'
         'Set-AUPCMSupersedence'

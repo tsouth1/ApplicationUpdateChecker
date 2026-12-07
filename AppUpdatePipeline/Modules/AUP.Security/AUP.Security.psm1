@@ -5,7 +5,9 @@
     one trusted for the app. The verdict is:
       Pass      valid signature from the trusted signer (or the first signer seen), or an
                 operator override recorded for this exact file (SHA256)
-      Review    the installer is not signed; packaging continues, the app is flagged
+      Review    the installer is not signed; packaging continues, the app is flagged.
+                With -RequireSignature (installers from the Web source, which has no
+                published hash) an unsigned installer is Blocked instead.
       Blocked   the signer changed, or the signature is invalid (hash mismatch, untrusted
                 chain, unreadable); packaging stops until an operator overrides it
     VirusTotal is not used (plan review item R7).
@@ -66,7 +68,8 @@ function Get-AUPScanVerdict {
         [Parameter(Mandatory)]$Signature,
         [string]$Sha256,
         [string]$TrustedSigner,
-        $Override
+        $Override,
+        [switch]$RequireSignature
     )
 
     if ($Override -and $Override.Sha256 -and $Sha256 -and $Override.Sha256 -eq $Sha256) {
@@ -84,6 +87,7 @@ function Get-AUPScanVerdict {
             return [pscustomobject]@{ Verdict = 'Blocked'; Reason = "Signer changed from '$TrustedSigner' to '$($Signature.Signer)'" }
         }
         'NotSigned' {
+            if ($RequireSignature) { return [pscustomobject]@{ Verdict = 'Blocked'; Reason = 'Installer is not signed, and installers from the Web source must be signed' } }
             return [pscustomobject]@{ Verdict = 'Review'; Reason = 'Installer is not signed' }
         }
         default {
@@ -95,13 +99,13 @@ function Get-AUPScanVerdict {
 
 function Invoke-AUPFileScan {
     # Scans one file: SHA256, signature and verdict
-    param([Parameter(Mandatory)][string]$Path, [string]$TrustedSigner, $Override)
+    param([Parameter(Mandatory)][string]$Path, [string]$TrustedSigner, $Override, [switch]$RequireSignature)
 
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "File not found: $Path" }
 
     $sha256 = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
     $signature = Get-AUPFileSignature -Path $Path
-    $verdict = Get-AUPScanVerdict -Signature $signature -Sha256 $sha256 -TrustedSigner $TrustedSigner -Override $Override
+    $verdict = Get-AUPScanVerdict -Signature $signature -Sha256 $sha256 -TrustedSigner $TrustedSigner -Override $Override -RequireSignature:$RequireSignature
 
     [pscustomobject][ordered]@{
         File      = $Path

@@ -28,12 +28,13 @@ $script:CatalogSchemaVersion = 1
 
 # Per-app packaging overrides. Blank values fall back to the analysis.
 $script:RecipeFields = [ordered]@{
-    Format           = 'Auto'     # Auto (MSI: Plain, else PSADT), Plain or PSADT
+    Format           = 'Auto'     # Auto (MSI: Plain, else PSADT), Plain, PSADT or PSADTNoConfig
     InstallArgs      = ''
     UninstallArgs    = ''
     UninstallCommand = ''
     CloseProcesses   = @()
     SuccessExitCodes = @()
+    Transforms       = @()        # MSI transforms (.mst): full paths, or paths in the data folder
     PreInstall       = ''
     PostInstall      = ''
     PreUninstall     = ''
@@ -42,7 +43,10 @@ $script:RecipeFields = [ordered]@{
 }
 
 # Recipe fields that can be set from CSV columns, in column order
-$script:RecipeCsvFields = @('Format', 'InstallArgs', 'UninstallArgs', 'UninstallCommand', 'CloseProcesses')
+$script:RecipeCsvFields = @('Format', 'InstallArgs', 'UninstallArgs', 'UninstallCommand', 'CloseProcesses', 'Transforms')
+
+# Format names a CSV may use, to the stored value
+$script:FormatNames = @{ auto = 'Auto'; plain = 'Plain'; psadt = 'PSADT'; psadtnoconfig = 'PSADTNoConfig'; 'psadt (no-config)' = 'PSADTNoConfig'; 'no-config' = 'PSADTNoConfig' }
 
 $script:SecurityFields = [ordered]@{
     File             = ''
@@ -111,7 +115,9 @@ $script:ApprovalFields = [ordered]@{
 
 # Per-app fields that select and identify the version source, in input CSV column order
 $script:LookupFields = @('Source', 'SourceId', 'Architecture', 'Type', 'Channel',
-    'WinGetId', 'IdMatch', 'EvergreenName', 'EvergreenMatch', 'ChocolateyId', 'ChocolateyMatch')
+    'WinGetId', 'IdMatch', 'EvergreenName', 'EvergreenMatch', 'ChocolateyId', 'ChocolateyMatch',
+    # The Web source (a vendor's own site), see Get-LatestFromWeb
+    'WebUrl', 'WebVersion', 'WebVersionPattern', 'WebLinkPattern', 'WebUrlTemplate')
 
 # Fields the automatic id lookup fills in, copied back to the catalog after a check
 $script:IdLookupFields = @('WinGetId', 'IdMatch', 'EvergreenName', 'EvergreenMatch', 'ChocolateyId', 'ChocolateyMatch')
@@ -168,6 +174,7 @@ $script:DefaultSettings = [ordered]@{
     PromoteCollection      = ''
     AppNameTemplate        = '{Name} {Arch} {Version}'
     SupersedenceMode       = 'Manual'
+    MsiDeploymentType      = 'WindowsInstaller'   # Plain MSI packages: WindowsInstaller (native msiexec deployment type) or Script (install.cmd)
     CMApplicationFolder    = ''
     EstimatedRuntimeMins   = 15
     MaximumRuntimeMins     = 60
@@ -368,6 +375,100 @@ function Get-AUPAuditLog {
 
 #endregion
 
+#region Questions (Help > FAQ)
+
+# questions.jsonl in the data folder holds one JSON line per event: a question (Type Question)
+# or an Admin's answer to one (Type Answer, same Id). Lines are only ever appended, so no lock is
+# needed (a run can hold the lock for an hour) and a share can let Viewers add questions with
+# append-only rights (Get-AUPDataFolderAclCommands) without letting them change earlier lines.
+$script:QuestionMaxLength = 2000
+
+function Add-AUPQuestionLine {
+    # Appends one line, asking only for the right to append data
+    param([Parameter(Mandatory)][string]$DataPath, [Parameter(Mandatory)]$Entry)
+    $dataPath = Get-AUPDataPath $DataPath
+    if (-not (Test-Path -LiteralPath $dataPath)) { throw "Data folder not found: $dataPath" }
+    $path = Join-Path $dataPath 'questions.jsonl'
+    $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes(($Entry | ConvertTo-Json -Compress) + [Environment]::NewLine)
+    try {
+        $stream = New-Object IO.FileStream($path, [IO.FileMode]::Append, [Security.AccessControl.FileSystemRights]::AppendData, [IO.FileShare]::ReadWrite, 4096, [IO.FileOptions]::None)
+    }
+    catch [UnauthorizedAccessException] {
+        throw "Your account cannot add to $path. Ask an Admin to give your role append rights on it (see Get-AUPDataFolderAclCommands)."
+    }
+    try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+}
+
+function Add-AUPQuestion {
+    # Stores a question for an Admin to review; returns it. The text is trimmed and limited.
+    param([string]$DataPath, [Parameter(Mandatory)][AllowEmptyString()][string]$Text)
+    $clean = $Text.Trim()
+    if (-not $clean) { throw 'Type a question first.' }
+    if ($clean.Length -gt $script:QuestionMaxLength) { throw "A question can be at most $script:QuestionMaxLength characters ($($clean.Length) typed)." }
+    $entry = [ordered]@{
+        Type = 'Question'
+        Id   = [guid]::NewGuid().ToString('N').Substring(0, 12)
+        Time = Format-AUPTime (Get-AUPUtcNow)
+        User = "$env:USERDOMAIN\$env:USERNAME"
+        Text = $clean
+    }
+    Add-AUPQuestionLine -DataPath $DataPath -Entry $entry
+    # The question file already records who asked; the audit line is a convenience, and a Viewer
+    # may not be allowed to write audit.jsonl on a share
+    try { Write-AUPAudit -DataPath $DataPath -Action 'Question' -Detail "Question $($entry.Id) submitted" } catch { }
+    [pscustomobject]$entry
+}
+
+function Set-AUPQuestionAnswered {
+    # Marks a question answered, with an optional answer that the asker can read in the GUI
+    param([string]$DataPath, [Parameter(Mandatory)][string]$Id, [string]$Answer = '')
+    $question = Get-AUPQuestions -DataPath $DataPath | Where-Object { $_.Id -eq $Id } | Select-Object -First 1
+    if (-not $question) { throw "Question $Id not found." }
+    $clean = $Answer.Trim()
+    if ($clean.Length -gt $script:QuestionMaxLength) { throw "An answer can be at most $script:QuestionMaxLength characters." }
+    $entry = [ordered]@{
+        Type = 'Answer'
+        Id   = $Id
+        Time = Format-AUPTime (Get-AUPUtcNow)
+        User = "$env:USERDOMAIN\$env:USERNAME"
+        Text = $clean
+    }
+    Add-AUPQuestionLine -DataPath $DataPath -Entry $entry
+    try { Write-AUPAudit -DataPath $DataPath -Action 'QuestionAnswered' -Detail "Question $Id marked answered" } catch { }
+}
+
+function Get-AUPQuestions {
+    # The questions, oldest first, each with Status Open or Answered and the latest answer.
+    # Lines that are not valid JSON are skipped.
+    param([string]$DataPath, [switch]$Open)
+    $path = Join-Path (Get-AUPDataPath $DataPath) 'questions.jsonl'
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    $questions = [ordered]@{}
+    foreach ($line in [IO.File]::ReadAllLines($path, [Text.Encoding]::UTF8)) {
+        if (-not $line.Trim()) { continue }
+        try { $entry = $line | ConvertFrom-Json } catch { continue }
+        if (-not $entry.Id) { continue }
+        if ($entry.Type -eq 'Question' -and -not $questions.Contains([string]$entry.Id)) {
+            $questions[[string]$entry.Id] = [pscustomobject][ordered]@{
+                Id = [string]$entry.Id; Time = [string]$entry.Time; User = [string]$entry.User; Text = [string]$entry.Text
+                Status = 'Open'; Answer = ''; AnsweredBy = ''; AnsweredTime = ''
+            }
+        }
+        elseif ($entry.Type -eq 'Answer' -and $questions.Contains([string]$entry.Id)) {
+            $question = $questions[[string]$entry.Id]
+            $question.Status = 'Answered'
+            $question.Answer = [string]$entry.Text
+            $question.AnsweredBy = [string]$entry.User
+            $question.AnsweredTime = [string]$entry.Time
+        }
+    }
+    foreach ($question in $questions.Values) {
+        if (-not $Open -or $question.Status -eq 'Open') { $question }
+    }
+}
+
+#endregion
+
 #region Records
 
 function New-AUPAppRecord {
@@ -434,13 +535,15 @@ function ConvertTo-AUPAppRecord {
 
 function New-AUPAppId {
     # Short id from the name, e.g. "Notepad++ (64-bit)" becomes notepad-64-bit, made unique
-    param([string]$AppName, [string[]]$ExistingIds)
+    # -IdSet (a HashSet the caller keeps up to date) is the fast form for bulk imports
+    param([string]$AppName, [string[]]$ExistingIds, [Collections.Generic.HashSet[string]]$IdSet)
 
     $slug = ($AppName.ToLower() -replace '[^a-z0-9]+', '-').Trim('-')
     if (-not $slug) { $slug = 'app' }
+    $taken = if ($IdSet) { { param($candidate) $IdSet.Contains($candidate) } } else { { param($candidate) $ExistingIds -contains $candidate } }
     $id = $slug
     $n = 2
-    while ($ExistingIds -contains $id) { $id = "$slug-$n"; $n++ }
+    while (& $taken $id) { $id = "$slug-$n"; $n++ }
     return $id
 }
 
@@ -474,8 +577,130 @@ function Get-AUPCatalog {
     }
 
     # LoadedHash lets Save-AUPCatalog notice a catalog someone else saved in the meantime
-    [pscustomobject]@{ DataPath = $dataPath; Path = $path; Apps = $apps; LoadedHash = (Get-AUPTextHash $text) }
+    # IgnoredKeys: the ignore list (ignore.json), kept apart from the catalog so it survives a
+    # deleted or rebuilt catalog
+    $ignored = (Get-AUPIgnoreList -DataPath $dataPath).Keys
+    [pscustomobject]@{ DataPath = $dataPath; Path = $path; Apps = $apps; LoadedHash = (Get-AUPTextHash $text); IgnoredKeys = $ignored }
 }
+
+#endregion
+
+#region Ignore list
+
+function Get-AUPIgnoreKey {
+    # The key an app is ignored by: its name without versions, architecture and installer
+    # wording, letters and digits only. "Contoso Timesheet 3.2 (x64)" and "Contoso Timesheet 3.3"
+    # share the key, so an ignored app stays ignored when the next version is imported.
+    param([string]$AppName)
+    $key = ConvertTo-MatchKey (Get-SearchName $AppName)
+    if (-not $key) { $key = ConvertTo-MatchKey $AppName }
+    return $key
+}
+
+function Get-AUPIgnoreList {
+    # Loads ignore.json from the data folder: Entries (Key, Name, Added, By, Reason) and Keys
+    # (a case-insensitive set). Returns an empty list when the file does not exist.
+    param([string]$DataPath)
+
+    $dataPath = Get-AUPDataPath $DataPath
+    $path = Join-Path $dataPath 'ignore.json'
+    $entries = New-Object System.Collections.Generic.List[object]
+    $keys = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $text = ''
+    if (Test-Path -LiteralPath $path) {
+        try {
+            $text = [IO.File]::ReadAllText($path)
+            $saved = $text | ConvertFrom-Json
+        }
+        catch { throw "ignore.json is not valid JSON ($path): $($_.Exception.Message). The previous version is in ignore.json.bak." }
+        foreach ($item in @($saved.Apps)) {
+            if (-not $item -or -not $item.Key) { continue }
+            if ($keys.Add([string]$item.Key)) {
+                $entries.Add([pscustomobject][ordered]@{ Key = [string]$item.Key; Name = [string]$item.Name; Added = [string]$item.Added; By = [string]$item.By; Reason = [string]$item.Reason })
+            }
+        }
+    }
+    [pscustomobject]@{ DataPath = $dataPath; Path = $path; Entries = $entries; Keys = $keys; LoadedHash = (Get-AUPTextHash $text) }
+}
+
+function Save-AUPIgnoreList {
+    # Saves ignore.json with the same protections as the catalog: refused under another user's
+    # lock or when the file changed since it was loaded; the previous file is kept as .bak
+    param([Parameter(Mandatory)]$List)
+
+    Assert-AUPCanWrite -DataPath $List.DataPath
+    $onDisk = if (Test-Path -LiteralPath $List.Path) { Get-AUPTextHash ([IO.File]::ReadAllText($List.Path)) } else { '' }
+    if ($onDisk -ne $List.LoadedHash) { throw "ignore.json was changed by someone else since it was loaded ($($List.Path)); nothing was saved. Reload and repeat the change." }
+    $document = [ordered]@{
+        SchemaVersion = 1
+        Saved         = Format-AUPTime (Get-AUPUtcNow)
+        Apps          = [object[]]@($List.Entries | Sort-Object Key)
+    }
+    $json = $document | ConvertTo-Json -Depth 5
+    Write-AUPJsonFile -Path $List.Path -Json $json -Backup
+    $List.LoadedHash = Get-AUPTextHash $json
+}
+
+function Test-AUPAppIgnored {
+    # $true when the app's name is on the catalog's ignore list
+    param([Parameter(Mandatory)]$Catalog, [Parameter(Mandatory)]$App)
+    if (-not $Catalog.PSObject.Properties['IgnoredKeys'] -or -not $Catalog.IgnoredKeys) { return $false }
+    return $Catalog.IgnoredKeys.Contains((Get-AUPIgnoreKey $App.AppName))
+}
+
+function Set-AUPCatalogScope {
+    # Limits this run to the apps matching -AppFilter (ids or names, wildcards allowed), e.g.
+    # the apps visible in the window's filtered grid. Unlike -AppName it only narrows the run:
+    # stages still skip apps that are up to date. Nothing is saved.
+    param([Parameter(Mandatory)]$Catalog, [Parameter(Mandatory)][string[]]$AppFilter)
+    $ids = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($app in Get-AUPCatalogApp -Catalog $Catalog -Name $AppFilter) { [void]$ids.Add($app.Id) }
+    if ($Catalog.PSObject.Properties['ScopeIds']) { $Catalog.ScopeIds = $ids }
+    else { $Catalog | Add-Member -NotePropertyName ScopeIds -NotePropertyValue $ids }
+    return $ids.Count
+}
+
+function Test-AUPAppInScope {
+    # $false for ignored apps and for apps outside the run's scope (Set-AUPCatalogScope)
+    param([Parameter(Mandatory)]$Catalog, [Parameter(Mandatory)]$App)
+    if (Test-AUPAppIgnored -Catalog $Catalog -App $App) { return $false }
+    if ($Catalog.PSObject.Properties['ScopeIds'] -and $null -ne $Catalog.ScopeIds) { return $Catalog.ScopeIds.Contains([string]$App.Id) }
+    return $true
+}
+
+function Set-AUPAppIgnored {
+    # Adds the apps with ids -Id to the ignore list (or removes them with -Ignored $false).
+    # Ignored apps stay in the catalog with their history but are hidden, skipped by every
+    # stage, and not added again by imports. Returns the number of apps whose state changed.
+    param([Parameter(Mandatory)]$Catalog, [Parameter(Mandatory)][string[]]$Id, [bool]$Ignored = $true, [string]$Reason = '')
+
+    $list = Get-AUPIgnoreList -DataPath $Catalog.DataPath
+    $changed = 0
+    foreach ($appId in $Id) {
+        $app = $Catalog.Apps | Where-Object { $_.Id -eq $appId } | Select-Object -First 1
+        if (-not $app) { throw "App '$appId' is not in the catalog." }
+        $key = Get-AUPIgnoreKey $app.AppName
+        if ($Ignored) {
+            if (-not $list.Keys.Add($key)) { continue }
+            $list.Entries.Add([pscustomobject][ordered]@{ Key = $key; Name = $app.AppName; Added = Format-AUPTime (Get-AUPUtcNow); By = "$env:USERDOMAIN\$env:USERNAME"; Reason = $Reason })
+        }
+        else {
+            if (-not $list.Keys.Remove($key)) { continue }
+            foreach ($entry in @($list.Entries | Where-Object { $_.Key -eq $key })) { [void]$list.Entries.Remove($entry) }
+        }
+        $changed++
+        $detail = if ($Ignored) { "Ignored (key $key)$(if ($Reason) { ": $Reason" })" } else { "No longer ignored (key $key)" }
+        Write-AUPAudit -DataPath $Catalog.DataPath -Action $(if ($Ignored) { 'Ignore' } else { 'Unignore' }) -AppId $app.Id -Detail $detail
+    }
+    if ($changed) { Save-AUPIgnoreList $list }
+    if ($Catalog.PSObject.Properties['IgnoredKeys']) { $Catalog.IgnoredKeys = $list.Keys }
+    else { $Catalog | Add-Member -NotePropertyName IgnoredKeys -NotePropertyValue $list.Keys }
+    return $changed
+}
+
+#endregion
+
+#region Catalog save
 
 function Get-AUPTextHash {
     param([string]$Text)
@@ -519,11 +744,12 @@ function Save-AUPCatalog {
 
 function Get-AUPCatalogApp {
     # Returns apps whose Id or AppName matches any -Name pattern (wildcards allowed).
-    # Without -Name returns every app. -EnabledOnly leaves out disabled apps.
+    # Without -Name returns every app. -EnabledOnly leaves out disabled and ignored apps, and
+    # apps outside the run's scope (Set-AUPCatalogScope).
     param([Parameter(Mandatory)]$Catalog, [string[]]$Name, [switch]$EnabledOnly)
 
     foreach ($app in $Catalog.Apps) {
-        if ($EnabledOnly -and -not $app.Enabled) { continue }
+        if ($EnabledOnly -and (-not $app.Enabled -or -not (Test-AUPAppInScope -Catalog $Catalog -App $app))) { continue }
         if ($Name) {
             $hit = $false
             foreach ($pattern in $Name) {
@@ -569,7 +795,23 @@ function Import-AUPCatalogRows {
     # Returns Added, Updated and Unchanged counts. Call Save-AUPCatalog afterwards.
     param([Parameter(Mandatory)]$Catalog, $Rows, [ValidateSet('Csv', 'ConfigMgr')][string]$Origin = 'Csv', [string]$Label = '')
 
-    $added = 0; $updated = 0; $unchanged = 0
+    $added = 0; $updated = 0; $unchanged = 0; $ignored = 0; $excludeChanges = 0
+    $ignoreList = Get-AUPIgnoreList -DataPath $Catalog.DataPath
+
+    # Indexes of the catalog, so each row is matched without scanning every app (a full import
+    # of thousands of apps was quadratic). Same rules as Find-AUPCatalogMatch: by Id, then
+    # ConfigMgr application name, then AppName; the first app wins. Keys are case-insensitive.
+    $byId = @{}; $byConfigMgr = @{}; $byName = @{}
+    $ids = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $addToIndex = {
+        param($record)
+        [void]$ids.Add([string]$record.Id)
+        if ($record.Id -and -not $byId.ContainsKey($record.Id)) { $byId[$record.Id] = $record }
+        $cmName = [string]$record.ConfigMgr.ApplicationName
+        if ($cmName -and -not $byConfigMgr.ContainsKey($cmName)) { $byConfigMgr[$cmName] = $record }
+        if ($record.AppName -and -not $byName.ContainsKey($record.AppName)) { $byName[$record.AppName] = $record }
+    }
+    foreach ($existing in $Catalog.Apps) { & $addToIndex $existing }
 
     foreach ($row in @($Rows)) {
         $value = { param($name) if ($row.PSObject.Properties[$name]) { [string]$row.$name } else { '' } }
@@ -581,16 +823,41 @@ function Import-AUPCatalogRows {
         if ($isReport) { $appName = & $value 'Application' }
         if (-not $appName) { continue }
 
-        $app = Find-AUPCatalogMatch -Catalog $Catalog -Id (& $value 'Id') -AppName $appName
+        $rowId = & $value 'Id'
+        $app = if ($rowId -and $byId.ContainsKey($rowId)) { $byId[$rowId] }
+               elseif ($byConfigMgr.ContainsKey($appName)) { $byConfigMgr[$appName] }
+               elseif ($byName.ContainsKey($appName)) { $byName[$appName] }
+               else { $null }
         $isNew = -not $app
+        # Exclude column (as Export writes it): TRUE puts the app on the ignore list, FALSE takes
+        # it off; blank leaves it as it is
+        $exclude = & $value 'Exclude'
+        if ($exclude -match '^(?i)(true|false|yes|no|1|0)$') {
+            $key = Get-AUPIgnoreKey $appName
+            if ($exclude -match '^(?i)(true|yes|1)$') {
+                if ($ignoreList.Keys.Add($key)) {
+                    $ignoreList.Entries.Add([pscustomobject][ordered]@{ Key = $key; Name = $appName; Added = Format-AUPTime (Get-AUPUtcNow); By = "$env:USERDOMAIN\$env:USERNAME"; Reason = "Exclude column of $Origin import $Label".Trim() })
+                    $excludeChanges++
+                    Write-AUPAudit -DataPath $Catalog.DataPath -Action 'Ignore' -AppId $(if ($app) { $app.Id } else { '' }) -Detail "Excluded by the Exclude column of $Origin import $Label (key $key)".Trim()
+                }
+            }
+            elseif ($ignoreList.Keys.Remove($key)) {
+                foreach ($entry in @($ignoreList.Entries | Where-Object { $_.Key -eq $key })) { [void]$ignoreList.Entries.Remove($entry) }
+                $excludeChanges++
+                Write-AUPAudit -DataPath $Catalog.DataPath -Action 'Unignore' -AppId $(if ($app) { $app.Id } else { '' }) -Detail "Included again by the Exclude column of $Origin import $Label (key $key)".Trim()
+            }
+        }
+        # Apps on the ignore list are not added; one already in the catalog is still updated (and stays hidden)
+        if ($isNew -and $ignoreList.Keys.Contains((Get-AUPIgnoreKey $appName))) { $ignored++; continue }
         if ($isNew) {
-            $id = New-AUPAppId -AppName $appName -ExistingIds @($Catalog.Apps | ForEach-Object { $_.Id })
+            $id = New-AUPAppId -AppName $appName -IdSet $ids
             $app = New-AUPAppRecord -Id $id -AppName $appName
             $Catalog.Apps.Add($app)
         }
         $before = $app | ConvertTo-Json -Depth 5 -Compress
 
         if ($Origin -eq 'ConfigMgr') { $app.ConfigMgr.ApplicationName = $appName }
+        & $addToIndex $app
         $publisher = & $value 'Publisher'
         if ($publisher) { $app.Publisher = $publisher }
         $installed = & $value 'InstalledVersion'
@@ -605,10 +872,11 @@ function Import-AUPCatalogRows {
             if (-not $text) { continue }
             switch ($field) {
                 'CloseProcesses' { $app.Recipe.CloseProcesses = @(ConvertTo-AUPStringArray $text) }
+                'Transforms' { $app.Recipe.Transforms = @(ConvertTo-AUPStringArray $text) }
                 'Format' {
-                    $canonical = @{ auto = 'Auto'; plain = 'Plain'; psadt = 'PSADT' }[$text.Trim().ToLower()]
+                    $canonical = $script:FormatNames[$text.Trim().ToLower()]
                     if ($canonical) { $app.Recipe.Format = $canonical }
-                    else { Write-AUPLog "$appName`: Format '$text' ignored; use Auto, Plain or PSADT" 'WARN' }
+                    else { Write-AUPLog "$appName`: Format '$text' ignored; use Auto, Plain, PSADT or PSADT (no-config)" 'WARN' }
                 }
                 default { $app.Recipe.$field = $text }
             }
@@ -618,6 +886,8 @@ function Import-AUPCatalogRows {
             if ($cpe -notmatch '^cpe:2\.3:[aho]:') { Write-AUPLog "$appName`: Cpe '$cpe' ignored; use a CPE 2.3 name such as cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*" 'WARN' }
             elseif ($app.Vulnerability.Cpe -ne $cpe) { $app.Vulnerability.Cpe = $cpe; $app.Vulnerability.CpeSource = 'Csv' }
         }
+        $webProblems = @(Test-AUPWebSettings $app.Lookup)
+        if ($webProblems) { Write-AUPLog "$appName`: Web source settings will fail until fixed: $($webProblems -join ' ')" 'WARN' }
         $enabled = & $value 'Enabled'
         if ($enabled -match '^(?i)(true|false|yes|no|1|0)$') { $app.Enabled = $enabled -match '^(?i)(true|yes|1)$' }
 
@@ -631,8 +901,13 @@ function Import-AUPCatalogRows {
         else { $unchanged++ }
     }
 
-    $summary = [pscustomobject]@{ Added = $added; Updated = $updated; Unchanged = $unchanged }
-    Write-AUPAudit -DataPath $Catalog.DataPath -Action 'Import' -Detail ("$Origin $Label".Trim() + ": $added added, $updated updated, $unchanged unchanged")
+    if ($excludeChanges) {
+        Save-AUPIgnoreList $ignoreList
+        if ($Catalog.PSObject.Properties['IgnoredKeys']) { $Catalog.IgnoredKeys = $ignoreList.Keys }
+        else { $Catalog | Add-Member -NotePropertyName IgnoredKeys -NotePropertyValue $ignoreList.Keys }
+    }
+    $summary = [pscustomobject]@{ Added = $added; Updated = $updated; Unchanged = $unchanged; Ignored = $ignored; ExcludeChanges = $excludeChanges }
+    Write-AUPAudit -DataPath $Catalog.DataPath -Action 'Import' -Detail ("$Origin $Label".Trim() + ": $added added, $updated updated, $unchanged unchanged$(if ($ignored) { ", $ignored ignored" })")
     return $summary
 }
 
@@ -643,10 +918,11 @@ function Set-AUPCatalogApp {
         [Parameter(Mandatory)]$Catalog,
         [Parameter(Mandatory)][string]$Id,
         [string]$AppName, [string]$Publisher, [bool]$Enabled,
-        [ValidateSet('', 'Evergreen', 'Nevergreen', 'WinGet', 'MSStore', 'WinGetRepo', 'Chocolatey', 'GitHub', 'Scoop')]
+        [ValidateSet('', 'Evergreen', 'Nevergreen', 'WinGet', 'MSStore', 'WinGetRepo', 'Chocolatey', 'GitHub', 'Scoop', 'Web')]
         [string]$Source,
         [string]$SourceId, [string]$Architecture, [string]$Type, [string]$Channel,
         [string]$WinGetId, [string]$EvergreenName, [string]$ChocolateyId,
+        [string]$WebUrl, [string]$WebVersion, [string]$WebVersionPattern, [string]$WebLinkPattern, [string]$WebUrlTemplate,
         [string]$DeployedVersion, [Nullable[int]]$ReviewEveryDays,
         [string]$Cpe
     )
@@ -658,7 +934,15 @@ function Set-AUPCatalogApp {
     foreach ($name in 'AppName', 'Publisher', 'Enabled', 'ReviewEveryDays') {
         if ($PSBoundParameters.ContainsKey($name)) { $app.$name = $PSBoundParameters[$name]; $changes += "$name=$($PSBoundParameters[$name])" }
     }
-    foreach ($name in 'Source', 'SourceId', 'Architecture', 'Type', 'Channel', 'WinGetId', 'EvergreenName', 'ChocolateyId') {
+    # Web settings are checked together, as they would be after the change
+    $webNames = @('WebUrl', 'WebVersion', 'WebVersionPattern', 'WebLinkPattern', 'WebUrlTemplate')
+    if (@($webNames | Where-Object { $PSBoundParameters.ContainsKey($_) }).Count) {
+        $proposed = $app.Lookup.PSObject.Copy()
+        foreach ($name in $webNames) { if ($PSBoundParameters.ContainsKey($name)) { $proposed.$name = $PSBoundParameters[$name] } }
+        $problems = @(Test-AUPWebSettings $proposed)
+        if ($problems) { throw "Web source for $($app.AppName): $($problems -join ' ')" }
+    }
+    foreach ($name in @('Source', 'SourceId', 'Architecture', 'Type', 'Channel', 'WinGetId', 'EvergreenName', 'ChocolateyId') + $webNames) {
         if ($PSBoundParameters.ContainsKey($name)) {
             $app.Lookup.$name = $PSBoundParameters[$name]
             $changes += "$name=$($PSBoundParameters[$name])"
@@ -692,9 +976,9 @@ function Set-AUPAppRecipe {
     param(
         [Parameter(Mandatory)]$Catalog,
         [Parameter(Mandatory)][string]$Id,
-        [ValidateSet('Auto', 'Plain', 'PSADT')][string]$Format,
+        [ValidateSet('Auto', 'Plain', 'PSADT', 'PSADTNoConfig')][string]$Format,
         [string]$InstallArgs, [string]$UninstallArgs, [string]$UninstallCommand,
-        [string[]]$CloseProcesses, [int[]]$SuccessExitCodes,
+        [string[]]$CloseProcesses, [int[]]$SuccessExitCodes, [string[]]$Transforms,
         [string]$PreInstall, [string]$PostInstall, [string]$PreUninstall, [string]$PostUninstall,
         $Detection
     )
@@ -705,7 +989,7 @@ function Set-AUPAppRecipe {
     $changes = @()
     foreach ($name in @($PSBoundParameters.Keys | Where-Object { $_ -notin 'Catalog', 'Id' })) {
         $value = $PSBoundParameters[$name]
-        if ($name -eq 'CloseProcesses') { $value = @(ConvertTo-AUPStringArray $value) }
+        if ($name -in 'CloseProcesses', 'Transforms') { $value = @(ConvertTo-AUPStringArray $value) }
         elseif ($name -eq 'SuccessExitCodes') { $value = @($value) }
         elseif ($name -eq 'Detection' -and $value -is [hashtable]) { $value = [pscustomobject]$value }
         $app.Recipe.$name = $value
@@ -738,10 +1022,12 @@ function Export-AUPCatalogCsv {
         }
         foreach ($field in $script:LookupFields) { $row[$field] = $app.Lookup.$field }
         foreach ($field in $script:RecipeCsvFields) {
-            $row[$field] = if ($field -eq 'CloseProcesses') { @($app.Recipe.CloseProcesses) -join ';' } else { $app.Recipe.$field }
+            $row[$field] = if ($field -in 'CloseProcesses', 'Transforms') { @($app.Recipe.$field) -join ';' } else { $app.Recipe.$field }
         }
         $row['Cpe'] = $app.Vulnerability.Cpe
         $row['Enabled'] = $app.Enabled
+        # TRUE for excluded apps; type TRUE (or FALSE) here and import the file to change it
+        $row['Exclude'] = if (Test-AUPAppIgnored -Catalog $Catalog -App $app) { 'TRUE' } else { '' }
         [pscustomobject]$row
     }
     @($rows) | Export-Csv -Path $Path -NoTypeInformation
@@ -789,6 +1075,20 @@ function Update-AUPAppCheckState {
     return $newVersion
 }
 
+function Get-AUPCheckAuditDetail {
+    # The audit text for one app's check result, or '' when the status and error are the same as
+    # before (so a daily check of thousands of unchanged apps does not flood the audit log).
+    param([Parameter(Mandatory)]$App, [string]$PreviousStatus, [string]$PreviousError)
+
+    $state = $App.State
+    if ([string]$state.Status -eq $PreviousStatus -and [string]$state.LastError -eq $PreviousError) { return '' }
+    $detail = "$($state.Status)$(if ($PreviousStatus) { " (was $PreviousStatus)" } else { ' (first check)' })"
+    $detail += ": deployed $(if ($App.ConfigMgr.DeployedVersion) { $App.ConfigMgr.DeployedVersion } else { 'unknown' })"
+    if ($state.LatestVersion) { $detail += ", latest $($state.LatestVersion) from $($state.LatestSource)" }
+    if ($state.LastError) { $detail += "; $($state.LastError)" }
+    return $detail
+}
+
 function Invoke-AUPCatalogCheck {
     # Looks up the latest version of each enabled app (or those matching -AppName), stores the
     # results and the automatic id lookups in the catalog, saves it, and writes the usual
@@ -827,18 +1127,24 @@ function Invoke-AUPCatalogCheck {
     $results = @()
     $newVersions = 0
     for ($i = 0; $i -lt $apps.Count; $i++) {
+        Write-AUPProgress -Activity 'Check' -Index ($i + 1) -Count $apps.Count -Item $apps[$i].AppName
         $result = Invoke-AppVersionCheck -Row $rows[$i] -DefaultArchitecture $DefaultArchitecture -SearchMode $SearchMode -Sources $Sources
         if (-not $result) { continue }
         $results += $result
 
         $previous = $apps[$i].State.LatestVersion
+        $previousStatus = [string]$apps[$i].State.Status
+        $previousError = [string]$apps[$i].State.LastError
         if (Update-AUPAppCheckState -App $apps[$i] -Result $result) {
             $newVersions++
             $detail = if ($previous) { "$previous -> $($result.LatestVersion) from $($result.Source)" } else { "$($result.LatestVersion) from $($result.Source)" }
             Write-AUPAudit -DataPath $Catalog.DataPath -Action 'NewVersion' -AppId $apps[$i].Id -Detail $detail
         }
+        $checkDetail = Get-AUPCheckAuditDetail -App $apps[$i] -PreviousStatus $previousStatus -PreviousError $previousError
+        if ($checkDetail) { Write-AUPAudit -DataPath $Catalog.DataPath -Action 'CheckResult' -AppId $apps[$i].Id -Detail $checkDetail }
         Save-AUPCatalog $Catalog   # checkpoint: a stopped run keeps the apps it finished
     }
+    Write-AUPProgress -Activity 'Check' -Completed
     Save-AUPCatalog $Catalog
 
     $report = $null
@@ -920,7 +1226,10 @@ function Invoke-AUPCatalogDownload {
     New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
     Write-AUPLog "Downloading installers for $($apps.Count) application(s) to $OutputDirectory"
 
+    $index = 0
     $results = foreach ($app in $apps) {
+        $index++
+        Write-AUPProgress -Activity 'Download' -Index $index -Count $apps.Count -Item $app.AppName
         $row = [pscustomobject]@{
             Application   = $app.AppName
             LatestVersion = $app.State.LatestVersion
@@ -935,6 +1244,7 @@ function Invoke-AUPCatalogDownload {
         Save-AUPCatalog $Catalog   # checkpoint
         $result
     }
+    Write-AUPProgress -Activity 'Download' -Completed
     $results = @($results)
     Save-AUPCatalog $Catalog
 
@@ -969,7 +1279,9 @@ function Update-AUPAppScanState {
     param([Parameter(Mandatory)]$App, [Parameter(Mandatory)][string]$DataPath)
 
     $security = $App.Security
-    $scan = Invoke-AUPFileScan -Path $App.State.DownloadedFile -TrustedSigner $security.TrustedSigner -Override $security.Override
+    # The Web source has no published hash, so its installers must at least be signed
+    $scan = Invoke-AUPFileScan -Path $App.State.DownloadedFile -TrustedSigner $security.TrustedSigner -Override $security.Override `
+        -RequireSignature:($App.State.LatestSource -eq 'Web')
 
     $security.File = $scan.File
     $security.Sha256 = $scan.Sha256
@@ -1001,11 +1313,15 @@ function Invoke-AUPCatalogScan {
         return
     }
     Write-AUPLog "Scanning $($apps.Count) installer(s)"
+    $index = 0
     $rows = foreach ($app in $apps) {
+        $index++
+        Write-AUPProgress -Activity 'Scan' -Index $index -Count $apps.Count -Item $app.AppName
         $scan = Update-AUPAppScanState -App $app -DataPath $Catalog.DataPath
         Save-AUPCatalog $Catalog   # checkpoint
         [pscustomobject]@{ Id = $app.Id; AppName = $app.AppName; Verdict = $scan.Verdict; Signer = $scan.Signature.Signer; Reason = $scan.Reason }
     }
+    Write-AUPProgress -Activity 'Scan' -Completed
     Save-AUPCatalog $Catalog
     $summary = (@($rows) | Group-Object Verdict | ForEach-Object { "$($_.Name): $($_.Count)" }) -join ' | '
     Write-AUPLog "Scan done. $summary"
@@ -1113,7 +1429,10 @@ function Invoke-AUPCatalogAnalyze {
         Write-AUPLog '7-Zip was not found, so self-extracting installers cannot be unpacked. Install 7-Zip or set SevenZipPath in settings.json.' 'WARN'
     }
     Write-AUPLog "Analysing $($apps.Count) installer(s)"
+    $index = 0
     $rows = foreach ($app in $apps) {
+        $index++
+        Write-AUPProgress -Activity 'Analyze' -Index $index -Count $apps.Count -Item $app.AppName
         try {
             $spec = Update-AUPAppAnalysis -App $app -DataPath $Catalog.DataPath -SevenZipPath $SevenZipPath -Architecture $Architecture -Scope $Scope
             Save-AUPCatalog $Catalog   # checkpoint
@@ -1128,6 +1447,7 @@ function Invoke-AUPCatalogAnalyze {
             [pscustomobject]@{ Id = $app.Id; Type = ''; Format = ''; InstallArgs = ''; NeedsConfirmation = $false; Error = $_.Exception.Message }
         }
     }
+    Write-AUPProgress -Activity 'Analyze' -Completed
     Save-AUPCatalog $Catalog
 
     $pending = @($rows | Where-Object { $_.NeedsConfirmation })
@@ -1208,6 +1528,9 @@ function Invoke-AUPAppPackage {
         [void](Update-AUPAppAnalysis -App $App -DataPath $DataPath -SevenZipPath $SevenZipPath -Architecture $Architecture -Scope $Scope)
     }
     $spec = Resolve-AUPPackageSpec -Analysis $App.Analysis -Recipe $App.Recipe
+    # Transforms given as a path in the data folder (e.g. Transforms\app.mst) are found there
+    $spec.Transforms = @(@($spec.Transforms) | ForEach-Object { if ([IO.Path]::IsPathRooted($_)) { $_ } else { Join-Path $DataPath $_ } })
+    if ($spec.FormatNote) { Write-AUPLog "  $($spec.FormatNote); using PSADT" 'WARN' }
     $row.Format = $spec.Format
     $problems = @(Test-AUPPackageSpec -Spec $spec -Analysis $App.Analysis)
     if ($problems) { return (& $skip ($problems -join ' ')) }
@@ -1278,10 +1601,14 @@ function Invoke-AUPCatalogPackage {
     New-Item -ItemType Directory -Force -Path $PackageRoot | Out-Null
     Write-AUPLog "Packaging $($apps.Count) application(s) into $PackageRoot"
 
+    $index = 0
     $rows = @(foreach ($app in $apps) {
+        $index++
+        Write-AUPProgress -Activity 'Package' -Index $index -Count $apps.Count -Item $app.AppName
         Invoke-AUPAppPackage -App $app -DataPath $Catalog.DataPath -PackageRoot $PackageRoot -SevenZipPath $SevenZipPath -Architecture $Architecture -Scope $Scope
         Save-AUPCatalog $Catalog   # checkpoint
     })
+    Write-AUPProgress -Activity 'Package' -Completed
     Save-AUPCatalog $Catalog
 
     if ($ReportDirectory) {
@@ -1387,10 +1714,14 @@ function Invoke-AUPCatalogPublish {
         return
     }
     Write-AUPLog "Publishing $($apps.Count) application(s) to site $($Settings.SiteCode)"
+    $index = 0
     $rows = @(foreach ($app in $apps) {
+        $index++
+        Write-AUPProgress -Activity 'Publish' -Index $index -Count $apps.Count -Item $app.AppName
         Invoke-AUPAppPublish -App $app -Settings $Settings -DataPath $Catalog.DataPath -Architecture $Architecture -Force:$Force
         Save-AUPCatalog $Catalog   # checkpoint
     })
+    Write-AUPProgress -Activity 'Publish' -Completed
     Save-AUPCatalog $Catalog
 
     if ($ReportDirectory) {
@@ -1436,6 +1767,31 @@ function Set-AUPCatalogSupersedence {
 
 #region CVE
 
+function ConvertTo-AUPCveAuditKey {
+    # What a CVE result is compared on for the audit log: same key, no new audit line
+    param($Vulnerability)
+    return (@($Vulnerability.Status, $Vulnerability.Cpe, $Vulnerability.DeployedVersion, $Vulnerability.DeployedCount,
+              $Vulnerability.LatestCount, $Vulnerability.MaxCvss, $Vulnerability.Kev, (@($Vulnerability.KevIds) -join ' '), $Vulnerability.Error) -join '|')
+}
+
+function Get-AUPCveAuditDetail {
+    # The audit text for one app's CVE result
+    param($Vulnerability)
+    $v = $Vulnerability
+    switch ($v.Status) {
+        'Checked' {
+            $text = "$($v.DeployedCount) CVE(s) in $($v.DeployedVersion), max CVSS $($v.MaxCvss), max EPSS $($v.MaxEpss)"
+            $text += $(if ($v.Kev) { "; KNOWN EXPLOITED: $(@($v.KevIds) -join ', ')" } else { '; none known exploited' })
+            if ($v.LatestVersion) { $text += "; $($v.LatestVersion) fixes $($v.FixedCount), leaves $($v.LatestCount)" }
+            $top = @(@($v.Top) | Select-Object -First 5 | ForEach-Object { "$($_.Id) ($($_.Cvss))" }) -join ', '
+            if ($top) { $text += "; top: $top" }
+            return "$text ($($v.Source))"
+        }
+        'NoCpe' { return 'Not checked: no CPE name' }
+        default { return "Lookup failed: $($v.Error)" }
+    }
+}
+
 function Update-AUPAppCve {
     # Looks up the CVEs of one app's deployed and latest version and stores them. An app
     # without a CPE gets one from the seed data when its name matches.
@@ -1454,6 +1810,9 @@ function Update-AUPAppCve {
             Write-AUPAudit -DataPath $DataPath -Action 'Edit' -AppId $App.Id -Detail "Cpe=$($found.Cpe) (seed: $($found.Matched))"
         }
     }
+
+    # The result before this lookup, to write an audit line only when it changes
+    $before = ConvertTo-AUPCveAuditKey $vulnerability
 
     $vulnerability.CheckedAt = Format-AUPTime $Now
     $vulnerability.DeployedVersion = $App.ConfigMgr.DeployedVersion
@@ -1489,6 +1848,9 @@ function Update-AUPAppCve {
             Write-AUPLog "  $($App.AppName): CVE lookup failed: $($_.Exception.Message)" 'WARN'
         }
     }
+    if ((ConvertTo-AUPCveAuditKey $vulnerability) -ne $before) {
+        Write-AUPAudit -DataPath $DataPath -Action 'CveResult' -AppId $App.Id -Detail (Get-AUPCveAuditDetail $vulnerability)
+    }
 
     [pscustomobject][ordered]@{
         Id       = $App.Id
@@ -1520,7 +1882,14 @@ function Invoke-AUPCatalogCve {
     $keyNote = if ($env:NVD_API_KEY) { 'with an NVD API key' } else { 'without an NVD API key (about 6 seconds per request; store one with Set-AUPSecret NVD_API_KEY)' }
     Write-AUPLog "Looking up CVEs for $($apps.Count) app(s), $keyNote"
 
-    $rows = @(foreach ($app in $apps) { Update-AUPAppCve -App $app -DataPath $Catalog.DataPath -CacheHours $CacheHours; Save-AUPCatalog $Catalog })
+    $index = 0
+    $rows = @(foreach ($app in $apps) {
+        $index++
+        Write-AUPProgress -Activity 'CVE check' -Index $index -Count $apps.Count -Item $app.AppName
+        Update-AUPAppCve -App $app -DataPath $Catalog.DataPath -CacheHours $CacheHours
+        Save-AUPCatalog $Catalog
+    })
+    Write-AUPProgress -Activity 'CVE check' -Completed
     Save-AUPCatalog $Catalog
     if ($ReportDirectory) {
         New-Item -ItemType Directory -Force -Path $ReportDirectory | Out-Null
@@ -1551,7 +1920,7 @@ function Invoke-AUPCatalogRemind {
     $now = (Get-AUPUtcNow).ToUniversalTime()
     $rows = foreach ($status in Get-AUPCatalogStatus -Catalog $Catalog -AppName $AppName -ReviewEveryDays $Settings.ReviewEveryDays) {
         $app = $Catalog.Apps | Where-Object { $_.Id -eq $status.Id } | Select-Object -First 1
-        if (-not $app.Enabled) { continue }
+        if (-not $app.Enabled -or -not (Test-AUPAppInScope -Catalog $Catalog -App $app)) { continue }
         $days = if ($null -ne $app.ReviewEveryDays) { [int]$app.ReviewEveryDays } else { [int]$Settings.ReviewEveryDays }
         $reason = Get-AUPReminderReason -Status $status -Reminder $app.Reminder -LatestVersion $app.State.LatestVersion `
             -Kev ([bool]$app.Vulnerability.Kev) -Days $days -IncludeKev:([bool]$Settings.ReminderIncludeKev) -Now $now
@@ -1629,7 +1998,10 @@ function Invoke-AUPCatalogLabTest {
         return
     }
 
+    $index = 0
     $rows = foreach ($app in $apps) {
+        $index++
+        Write-AUPProgress -Activity 'Lab test' -Index $index -Count $apps.Count -Item $app.AppName
         Write-AUPLog "$($app.AppName) $($app.State.PackagedVersion): lab test on $(($vms | ForEach-Object { "$($_.Name) [$($_.Transport)]" }) -join ', ')"
         $codes = @($app.Recipe.SuccessExitCodes | Where-Object { $null -ne $_ } | ForEach-Object { [int]$_ })
         if ($codes) { $codes = @($codes + 3010, 1641 | Select-Object -Unique) }
@@ -1656,6 +2028,7 @@ function Invoke-AUPCatalogLabTest {
             [pscustomobject][ordered]@{ Id = $app.Id; Version = $app.State.PackagedVersion; Vm = $result.Vm; Transport = $result.Transport; Status = $result.Status; Reason = $result.Reason }
         }
     }
+    Write-AUPProgress -Activity 'Lab test' -Completed
     return @($rows)
 }
 
@@ -1928,7 +2301,9 @@ function Get-AUPCatalogStatus {
         [pscustomobject][ordered]@{
             Id          = $app.Id
             AppName     = $app.AppName
+            Publisher   = $app.Publisher
             Enabled     = $app.Enabled
+            Ignored     = Test-AUPAppIgnored -Catalog $Catalog -App $app
             Deployed    = $app.ConfigMgr.DeployedVersion
             Latest      = $app.State.LatestVersion
             Status      = $app.State.Status

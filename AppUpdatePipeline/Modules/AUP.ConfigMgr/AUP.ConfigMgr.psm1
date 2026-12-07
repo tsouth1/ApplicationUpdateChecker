@@ -3,7 +3,8 @@
 
     Read side: the deployed-application list (phase 0).
     Publish side (phase 3): copies a staged package to the content share, creates the
-    application with a Script deployment type and its detection, distributes the content to a
+    application with a Windows Installer deployment type (a Plain MSI package, unless
+    MsiDeploymentType is Script) or a Script deployment type and its detection, distributes the content to a
     distribution point group, and supersedes an older application when an operator asks for it
     (or automatically, when SupersedenceMode is Automatic).
 
@@ -259,6 +260,52 @@ function Get-AUPDeploymentTypeParameters {
     [pscustomobject]@{ Parameters = $parameters; DetectionClause = $clause }
 }
 
+function Test-AUPMsiDeploymentType {
+    # Whether a package is published as a Windows Installer deployment type: a Plain MSI
+    # package with msiexec commands in its manifest, detected by its product code, unless
+    # MsiDeploymentType is Script in the settings
+    param([Parameter(Mandatory)]$Manifest, $Settings)
+    if ($Settings -and [string]$Settings.MsiDeploymentType -eq 'Script') { return $false }
+    return [bool]($Manifest.Msi -and $Manifest.Msi.Install -and $Manifest.Msi.ProductCode -and
+        $Manifest.Detection -and $Manifest.Detection.Type -eq 'MsiProductCode')
+}
+
+function Get-AUPMsiDeploymentTypeParameters {
+    # Parameters for Add-CMMsiDeploymentType, from a stage manifest with msiexec commands.
+    # The content is the package's Files\ folder (the MSI and its transforms); ConfigMgr reads
+    # the MSI for the product code detection and keeps the Windows Installer source list
+    # current (SourceUpdateProductCode), so repairs and self-heal find the files on a DP.
+    param(
+        [Parameter(Mandatory)]$Manifest,
+        [Parameter(Mandatory)][string]$ApplicationName,
+        [Parameter(Mandatory)][string]$ContentLocation,
+        [int]$EstimatedRuntimeMins = 15,
+        [int]$MaximumRuntimeMins = 60
+    )
+
+    $perUser = $Manifest.Scope -eq 'User'
+    [ordered]@{
+        ApplicationName          = $ApplicationName
+        DeploymentTypeName       = "$ApplicationName - Windows Installer"
+        ContentLocation          = $ContentLocation.TrimEnd('\') + '\' + [IO.Path]::GetFileName([string]$Manifest.Msi.File)
+        InstallCommand           = $Manifest.Msi.Install
+        UninstallCommand         = $Manifest.Msi.Uninstall
+        RepairCommand            = $Manifest.Msi.Repair
+        SourceUpdateProductCode  = $Manifest.Msi.ProductCode
+        InstallationBehaviorType = if ($perUser) { 'InstallForUser' } else { 'InstallForSystem' }
+        LogonRequirementType     = if ($perUser) { 'OnlyWhenUserLoggedOn' } else { 'WhetherOrNotUserLoggedOn' }
+        UserInteractionMode      = 'Hidden'
+        RebootBehavior           = 'BasedOnExitCode'
+        EstimatedRuntimeMins     = $EstimatedRuntimeMins
+        MaximumRuntimeMins       = $MaximumRuntimeMins
+        Comment                  = "Created by AppUpdatePipeline: Windows Installer deployment type of $($Manifest.SourceFile) (SHA256 $($Manifest.Sha256))"
+        # Without -Force the cmdlet refuses an MSI on a share outside the Local Intranet zone
+        # ("The publisher of ... could not be verified"). The Scan stage has already checked the
+        # installer's signature and SHA256, and Copy-AUPPackageContent verified the copy.
+        Force                    = $true
+    }
+}
+
 #endregion
 
 #region Publish
@@ -274,7 +321,8 @@ function Get-AUPCMApplication {
 
 function Publish-AUPCMApplication {
     # Publishes a staged package: copies it to the content share (verified by SHA256), creates
-    # the application and its Script deployment type with detection, moves it to a console
+    # the application and its deployment type (Windows Installer for a Plain MSI package, else
+    # Script, with detection), moves it to a console
     # folder when one is given, and distributes the content to the DP group.
     # An application with the same name is never changed: with the same content location it
     # is reported as already published, otherwise this throws.
@@ -304,7 +352,11 @@ function Publish-AUPCMApplication {
     $location = Get-AUPContentLocation -ContentShare $Settings.ContentShare -ContentLocalPath $Settings.ContentLocalPath `
         -FolderPattern $Settings.ContentFolderPattern -Name $Name -Publisher $Publisher -Version $Version -Arch $Arch -AppId $AppId
     $contentUnc = $location.Unc.TrimEnd('\') + '\'
-    $result = [pscustomobject][ordered]@{ Name = $appName; ContentUnc = $contentUnc; Created = $false; Distributed = $false; ContentCopied = $false }
+    # A Windows Installer deployment type takes the MSI's folder (Files\) as its content
+    $msiType = Test-AUPMsiDeploymentType -Manifest $manifest -Settings $Settings
+    $dtContentUnc = if ($msiType) { $contentUnc + 'Files\' } else { $contentUnc }
+    $result = [pscustomobject][ordered]@{ Name = $appName; ContentUnc = $contentUnc; Created = $false; Distributed = $false; ContentCopied = $false
+        DeploymentType = $(if ($msiType) { 'WindowsInstaller' } else { 'Script' }) }
 
     Connect-AUPCMSite -SiteCode $Settings.SiteCode -SiteServer $Settings.SiteServer
     $existing = Get-AUPCMApplication -SiteCode $Settings.SiteCode -Name $appName
@@ -317,7 +369,7 @@ function Publish-AUPCMApplication {
             $xml = [xml]$full.SDMPackageXML
             $existingLocation = [string]@($xml.AppMgmtDigest.DeploymentType)[0].Installer.Contents.Content.Location
         } catch { }
-        if ($existingLocation.TrimEnd('\') -ieq $contentUnc.TrimEnd('\')) {
+        if ($existingLocation.TrimEnd('\') -ieq $contentUnc.TrimEnd('\') -or $existingLocation.TrimEnd('\') -ieq ($contentUnc + 'Files').TrimEnd('\')) {
             Write-AUPLog "  '$appName' already exists with this content; left as it is"
             return $result
         }
@@ -352,12 +404,22 @@ function Publish-AUPCMApplication {
         Write-AUPLog "  Created application '$appName'"
 
         try {
-            $dtParameters = @{} + $dt.Parameters
-            if ($dt.DetectionClause) {
-                $dtParameters['AddDetectionClause'] = New-CMDetectionClauseWindowsInstaller -ProductCode $dt.DetectionClause -Existence
+            if ($msiType) {
+                # ConfigMgr reads the MSI from the share: product code detection, and the
+                # Windows Installer source list kept current from the DP content
+                $msiParameters = Get-AUPMsiDeploymentTypeParameters -Manifest $manifest -ApplicationName $appName -ContentLocation $dtContentUnc `
+                    -EstimatedRuntimeMins $Settings.EstimatedRuntimeMins -MaximumRuntimeMins $Settings.MaximumRuntimeMins
+                [void](Add-CMMsiDeploymentType @msiParameters -ErrorAction Stop)
+                Write-AUPLog "  Added deployment type '$($msiParameters.DeploymentTypeName)' (Windows Installer, product code $($manifest.Msi.ProductCode))"
             }
-            [void](Add-CMScriptDeploymentType @dtParameters -ErrorAction Stop)
-            Write-AUPLog "  Added deployment type '$($dt.Parameters.DeploymentTypeName)' ($(if ($dt.DetectionClause) { "MSI product code $($dt.DetectionClause)" } else { 'script detection' }))"
+            else {
+                $dtParameters = @{} + $dt.Parameters
+                if ($dt.DetectionClause) {
+                    $dtParameters['AddDetectionClause'] = New-CMDetectionClauseWindowsInstaller -ProductCode $dt.DetectionClause -Existence
+                }
+                [void](Add-CMScriptDeploymentType @dtParameters -ErrorAction Stop)
+                Write-AUPLog "  Added deployment type '$($dt.Parameters.DeploymentTypeName)' ($(if ($dt.DetectionClause) { "MSI product code $($dt.DetectionClause)" } else { 'script detection' }))"
+            }
         }
         catch {
             # An application without a deployment type is of no use; remove it again
@@ -637,6 +699,8 @@ function Test-AUPCMEnvironment {
     $template = if ($Settings.AppNameTemplate) { $Settings.AppNameTemplate } else { '{Name} {Arch} {Version}' }
     & $add 'Name template' $true ("$template, e.g. " + (Get-AUPCMAppName -Template $template -Name '7-Zip 24.08 (x64)' -Version '26.06' -Arch 'x64'))
     & $add 'Supersedence' ($Settings.SupersedenceMode -in 'Manual', 'Automatic') "SupersedenceMode $($Settings.SupersedenceMode)"
+    $msiType = if ($Settings.MsiDeploymentType) { [string]$Settings.MsiDeploymentType } else { 'WindowsInstaller' }
+    & $add 'MSI deployment type' ($msiType -in 'WindowsInstaller', 'Script') "MsiDeploymentType $msiType"
     return $rows.ToArray()
 }
 

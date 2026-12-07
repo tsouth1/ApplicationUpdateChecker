@@ -1,4 +1,4 @@
-# Pester 3.4 tests (the version that ships with Windows PowerShell 5.1)
+﻿# Pester 3.4 tests (the version that ships with Windows PowerShell 5.1)
 $moduleRoot = Join-Path $PSScriptRoot '..\Modules'
 foreach ($name in 'AUP.Core', 'AUP.Sources', 'AUP.Download', 'AUP.Security', 'AUP.Analysis', 'AUP.Package', 'AUP.ConfigMgr', 'AUP.Catalog') {
     Import-Module (Join-Path $moduleRoot "$name\$name.psd1") -Force
@@ -273,6 +273,21 @@ Describe 'Invoke-AUPCatalogCheck' {
         Test-Path $check.Report.StatusCsv | Should Be $true
         @(Get-AUPAuditLog -DataPath $catalog.DataPath | Where-Object Action -eq 'NewVersion').Count | Should Be 2
     }
+    It 'writes a CheckResult audit entry per app on the first check, and none when nothing changed' {
+        $results = @(Get-AUPAuditLog -DataPath $catalog.DataPath | Where-Object Action -eq 'CheckResult')
+        $results.Count | Should Be 2
+        ($results | Where-Object AppId -eq 'mapped').Detail | Should BeExactly 'UpdateAvailable (first check): deployed 1.0, latest 9.0 from WinGet'
+        [void](Invoke-AUPCatalogCheck -Catalog $catalog -NoIdLookup)
+        @(Get-AUPAuditLog -DataPath $catalog.DataPath | Where-Object Action -eq 'CheckResult').Count | Should Be 2
+    }
+    It 'Get-AUPCheckAuditDetail names the old status and the error when the result changes' {
+        $app = New-AUPAppRecord -Id 'z' -AppName '7-Zip 25.00 (x64 edition)'
+        $app.ConfigMgr.DeployedVersion = '25.00'
+        $app.State.Status = 'NoSourceFound'; $app.State.LastError = 'Nevergreen: Unknown application name'
+        $detail = & (Get-Module AUP.Catalog) { param($a) Get-AUPCheckAuditDetail -App $a -PreviousStatus 'UpdateAvailable' -PreviousError '' } $app
+        $detail | Should BeExactly 'NoSourceFound (was UpdateAvailable): deployed 25.00; Nevergreen: Unknown application name'
+        (& (Get-Module AUP.Catalog) { param($a) Get-AUPCheckAuditDetail -App $a -PreviousStatus 'NoSourceFound' -PreviousError 'Nevergreen: Unknown application name' } $app) | Should BeExactly ''
+    }
     It 'limits the check to -AppName' {
         $again = Invoke-AUPCatalogCheck -Catalog $catalog -AppName 'unm*' -NoIdLookup
         $again.Results.Count | Should Be 1
@@ -341,6 +356,45 @@ Describe 'Invoke-AUPCatalogDownload' {
     }
 }
 
+Describe 'Web source fields' {
+    Mock -ModuleName AUP.Catalog Write-AUPLog { }
+    It 'imports the Web settings from a CSV and exports them again' {
+        $catalog = New-TestCatalog
+        $rows = @([pscustomobject]@{ AppName = 'Vendor Tool'; Publisher = 'Vendor'; InstalledVersion = '1.0'; Source = 'Web'
+            WebUrl = 'https://vendor.test/downloads'; WebVersionPattern = 'Version (\d+(\.\d+)+)'; WebUrlTemplate = 'https://vendor.test/dl/tool-{version}.msi' })
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows $rows)
+        $app = $catalog.Apps[0]
+        $app.Lookup.Source | Should BeExactly 'Web'
+        $app.Lookup.WebUrlTemplate | Should BeExactly 'https://vendor.test/dl/tool-{version}.msi'
+        (ConvertTo-AUPCheckRow $app).WebVersionPattern | Should BeExactly 'Version (\d+(\.\d+)+)'
+        $csv = Join-Path $TestDrive 'web-export.csv'
+        Export-AUPCatalogCsv -Catalog $catalog -Path $csv
+        (Import-Csv $csv)[0].WebUrl | Should BeExactly 'https://vendor.test/downloads'
+    }
+    It 'warns on import about Web settings that will fail' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @([pscustomobject]@{ AppName = 'Old Tool'; Publisher = 'X'; WebUrl = 'http://vendor.test/latest' }))
+        Assert-MockCalled -ModuleName AUP.Catalog Write-AUPLog -ParameterFilter { $Message -match 'Old Tool: Web source settings will fail until fixed: WebUrl must be an https' }
+    }
+    It 'refuses Web settings that would fail, and keeps the old ones' {
+        $catalog = New-TestCatalog
+        $catalog.Apps.Add((New-AUPAppRecord -Id 'tool' -AppName 'Tool'))
+        Mock -ModuleName AUP.Catalog Write-AUPAudit { }
+        [void](Set-AUPCatalogApp -Catalog $catalog -Id 'tool' -WebUrl 'https://vendor.test/a.msi' -WebVersion '2.0')
+        { Set-AUPCatalogApp -Catalog $catalog -Id 'tool' -WebUrl 'http://vendor.test/a.msi' } | Should Throw 'WebUrl must be an https'
+        { Set-AUPCatalogApp -Catalog $catalog -Id 'tool' -WebVersion '' -WebLinkPattern 'href="([^"]+)"' } | Should Throw 'needs WebVersionPattern'
+        $catalog.Apps[0].Lookup.WebUrl | Should BeExactly 'https://vendor.test/a.msi'
+        $catalog.Apps[0].Lookup.WebVersion | Should BeExactly '2.0'
+        [void](Set-AUPCatalogApp -Catalog $catalog -Id 'tool' -WebUrl '' -WebVersion '')
+        $catalog.Apps[0].Lookup.WebUrl | Should BeExactly ''
+    }
+    It 'loads an older catalog without Web fields' {
+        $old = [pscustomobject]@{ Id = 'legacy'; AppName = 'Legacy'; Lookup = [pscustomobject]@{ Source = 'WinGet'; SourceId = 'Legacy.App' } }
+        $record = ConvertTo-AUPAppRecord -InputObject $old
+        $record.Lookup.SourceId | Should BeExactly 'Legacy.App'
+        $record.Lookup.WebUrl | Should BeExactly ''
+    }
+}
 Describe 'Settings' {
     It 'returns defaults with folders inside the data folder' {
         $data = Join-Path $TestDrive 'settings1'
@@ -432,6 +486,25 @@ Describe 'Recipes' {
         $row.Format | Should BeExactly 'PSADT'
         $row.CloseProcesses | Should BeExactly 'a.exe;b'
         (Import-AUPCatalogRows -Catalog $catalog -Rows @(Import-Csv $path)).Unchanged | Should Be 1
+    }
+    It 'stores PSADT (no-config) and transforms from Set-AUPAppRecipe and the CSV columns' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @(
+            New-InputRow @{ AppName = 'A'; Format = 'PSADT (no-config)'; Transforms = 'Transforms\a.mst;\\srv\share\b.mst' }
+        ))
+        $app = $catalog.Apps[0]
+        $app.Recipe.Format | Should BeExactly 'PSADTNoConfig'
+        ($app.Recipe.Transforms -join '|') | Should BeExactly 'Transforms\a.mst|\\srv\share\b.mst'
+        $path = Join-Path $catalog.DataPath 'export-mst.csv'
+        Export-AUPCatalogCsv -Catalog $catalog -Path $path
+        (Import-Csv $path)[0].Transforms | Should BeExactly 'Transforms\a.mst;\\srv\share\b.mst'
+        [void](Set-AUPAppRecipe -Catalog $catalog -Id $app.Id -Format PSADT -Transforms 'C:\t\c.mst')
+        Save-AUPCatalog $catalog
+        $loaded = (Get-AUPCatalog -DataPath $catalog.DataPath).Apps[0]
+        $loaded.Recipe.Format | Should BeExactly 'PSADT'
+        ,$loaded.Recipe.Transforms | Should BeOfType [array]
+        $loaded.Recipe.Transforms[0] | Should BeExactly 'C:\t\c.mst'
+        { Set-AUPAppRecipe -Catalog $catalog -Id $app.Id -Format 'NoSuchFormat' } | Should Throw
     }
 }
 
@@ -733,6 +806,14 @@ Describe 'CVE stage' {
         $status.CVEs | Should Be 1
         $status.KEV | Should Be $true
         (Get-AUPCatalogStatus -Catalog $catalog | Where-Object Id -eq 'inhouse').KEV | Should BeNullOrEmpty
+
+        # One CveResult line per app with its findings; a second run with the same result adds none
+        $audit = @(Get-AUPAuditLog -DataPath $catalog.DataPath | Where-Object Action -eq 'CveResult')
+        $audit.Count | Should Be 2
+        ($audit | Where-Object AppId -eq '7zip').Detail | Should BeExactly '1 CVE(s) in 24.08, max CVSS 9.8, max EPSS 0.5; KNOWN EXPLOITED: CVE-1; 26.06 fixes 1, leaves 0; top: CVE-1 (9.8) (NVD)'
+        ($audit | Where-Object AppId -eq 'inhouse').Detail | Should BeExactly 'Not checked: no CPE name'
+        [void](Invoke-AUPCatalogCve -Catalog $catalog)
+        @(Get-AUPAuditLog -DataPath $catalog.DataPath | Where-Object Action -eq 'CveResult').Count | Should Be 2
     }
     It 'keeps a hand-set CPE and records a failed lookup' {
         $catalog = New-TestCatalog
@@ -754,5 +835,151 @@ Describe 'CVE stage' {
         $path = Join-Path $catalog.DataPath 'cpe.csv'
         Export-AUPCatalogCsv -Catalog $catalog -Path $path
         (Import-Csv $path)[0].Cpe | Should BeExactly 'cpe:2.3:a:acme:tool:*:*:*:*:*:*:*:*'
+    }
+}
+
+Describe 'Ignore list' {
+    It 'Get-AUPIgnoreKey drops versions and architecture, so later versions share the key' {
+        Get-AUPIgnoreKey 'Contoso Timesheet 3.2 (x64)' | Should BeExactly 'contosotimesheet'
+        Get-AUPIgnoreKey 'Contoso Timesheet 3.3' | Should BeExactly 'contosotimesheet'
+        Get-AUPIgnoreKey 'RealVNC Server 7.19.1 x64-Domain' | Should BeExactly (Get-AUPIgnoreKey 'RealVNC Server 7.20.0 x64-Domain')
+        Get-AUPIgnoreKey '2024' | Should BeExactly '2024'
+    }
+    It 'Ignored apps stay in the catalog, are hidden from stages and are listed as Ignored' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @((New-InputRow @{ AppName = 'Inhouse Tool 1.0' }), (New-InputRow @{ AppName = 'Git' })))
+        $id = ($catalog.Apps | Where-Object AppName -eq 'Inhouse Tool 1.0').Id
+        Set-AUPAppIgnored -Catalog $catalog -Id $id -Reason 'Internal' | Should Be 1
+        Set-AUPAppIgnored -Catalog $catalog -Id $id | Should Be 0
+        $catalog.Apps.Count | Should Be 2
+        @(Get-AUPCatalogApp -Catalog $catalog -EnabledOnly).AppName | Should BeExactly 'Git'
+        @(Get-AUPCatalogApp -Catalog $catalog).Count | Should Be 2
+        (Get-AUPCatalogStatus -Catalog $catalog | Where-Object Id -eq $id).Ignored | Should Be $true
+        $list = Get-AUPIgnoreList -DataPath $catalog.DataPath
+        $list.Entries[0].Reason | Should BeExactly 'Internal'
+        $list.Entries[0].Name | Should BeExactly 'Inhouse Tool 1.0'
+        @(Get-AUPAuditLog -DataPath $catalog.DataPath | Where-Object Action -eq 'Ignore').Count | Should Be 1
+    }
+    It 'Survives a new catalog: imports do not add ignored apps, including later versions' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @(New-InputRow @{ AppName = 'Inhouse Tool 1.0' }))
+        [void](Set-AUPAppIgnored -Catalog $catalog -Id $catalog.Apps[0].Id)
+        Remove-Item (Join-Path $catalog.DataPath 'catalog.json') -ErrorAction SilentlyContinue
+        $fresh = Get-AUPCatalog -DataPath $catalog.DataPath
+        $summary = Import-AUPCatalogRows -Catalog $fresh -Rows @((New-InputRow @{ AppName = 'Inhouse Tool 1.1' }), (New-InputRow @{ AppName = 'Git' }))
+        $summary.Added | Should Be 1
+        $summary.Ignored | Should Be 1
+        $fresh.Apps.Count | Should Be 1
+        $fresh.Apps[0].AppName | Should BeExactly 'Git'
+    }
+    It 'An ignored app already in the catalog is still updated by imports and stays hidden' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @(New-InputRow @{ AppName = 'Inhouse Tool'; InstalledVersion = '1.0' }))
+        [void](Set-AUPAppIgnored -Catalog $catalog -Id $catalog.Apps[0].Id)
+        $summary = Import-AUPCatalogRows -Catalog $catalog -Rows @(New-InputRow @{ AppName = 'Inhouse Tool'; InstalledVersion = '1.1' })
+        $summary.Updated | Should Be 1
+        $catalog.Apps[0].ConfigMgr.DeployedVersion | Should BeExactly '1.1'
+        Test-AUPAppIgnored -Catalog $catalog -App $catalog.Apps[0] | Should Be $true
+    }
+    It 'Un-ignoring brings the app back with its history' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @(New-InputRow @{ AppName = 'Inhouse Tool' }))
+        $catalog.Apps[0].State.LatestVersion = '9.9'
+        [void](Set-AUPAppIgnored -Catalog $catalog -Id $catalog.Apps[0].Id)
+        Set-AUPAppIgnored -Catalog $catalog -Id $catalog.Apps[0].Id -Ignored $false | Should Be 1
+        @(Get-AUPCatalogApp -Catalog $catalog -EnabledOnly)[0].State.LatestVersion | Should BeExactly '9.9'
+        (Get-AUPIgnoreList -DataPath $catalog.DataPath).Entries.Count | Should Be 0
+    }
+    It 'Refuses to save over an ignore list changed by someone else' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @((New-InputRow @{ AppName = 'A' }), (New-InputRow @{ AppName = 'B' })))
+        $list = Get-AUPIgnoreList -DataPath $catalog.DataPath
+        [void](Set-AUPAppIgnored -Catalog $catalog -Id $catalog.Apps[0].Id)
+        $list.Entries.Add([pscustomobject]@{ Key = 'b'; Name = 'B'; Added = ''; By = ''; Reason = '' })
+        { Save-AUPIgnoreList $list } | Should Throw 'changed by someone else'
+    }
+}
+
+Describe 'Run scope (-AppFilter)' {
+    It 'limits the stages to the scope without treating apps as named' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @((New-InputRow @{ AppName = 'A' }), (New-InputRow @{ AppName = 'B' }), (New-InputRow @{ AppName = 'C' })))
+        Set-AUPCatalogScope -Catalog $catalog -AppFilter @('a', 'c') | Should Be 2
+        (@(Get-AUPCatalogApp -Catalog $catalog -EnabledOnly).Id -join ',') | Should BeExactly 'a,c'
+        @(Get-AUPCatalogApp -Catalog $catalog).Count | Should Be 3
+        # Up-to-date apps in scope are still skipped by Download (unlike -AppName)
+        foreach ($app in $catalog.Apps) { $app.State.Status = 'UpToDate'; $app.State.DownloadUrl = 'https://x.test/a.msi'; $app.State.LatestVersion = '1' }
+        @(Get-AUPDownloadCandidates -Catalog $catalog).Count | Should Be 0
+    }
+}
+
+Describe 'Exclude column in CSV export and import' {
+    It 'exports TRUE for excluded apps, and TRUE / FALSE typed in the file change exclusions on import' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @((New-InputRow @{ AppName = 'A' }), (New-InputRow @{ AppName = 'B' }), (New-InputRow @{ AppName = 'C' })))
+        [void](Set-AUPAppIgnored -Catalog $catalog -Id 'a')
+        $path = Join-Path $catalog.DataPath 'export.csv'
+        Export-AUPCatalogCsv -Catalog $catalog -Path $path
+        $rows = @(Import-Csv $path)
+        ($rows | Where-Object Id -eq 'a').Exclude | Should BeExactly 'TRUE'
+        ($rows | Where-Object Id -eq 'b').Exclude | Should BeExactly ''
+
+        ($rows | Where-Object Id -eq 'b').Exclude = 'TRUE'
+        ($rows | Where-Object Id -eq 'a').Exclude = 'FALSE'
+        $summary = Import-AUPCatalogRows -Catalog $catalog -Rows $rows -Label 'export.csv'
+        $summary.ExcludeChanges | Should Be 2
+        (@(Get-AUPCatalogApp -Catalog $catalog -EnabledOnly).Id -join ',') | Should BeExactly 'a,c'
+        # Saved to ignore.json, so it holds for later runs
+        (Get-AUPIgnoreList -DataPath $catalog.DataPath).Keys.Contains('b') | Should Be $true
+    }
+    It 'does not add a new app marked TRUE, but remembers the exclusion' {
+        $catalog = New-TestCatalog
+        $summary = Import-AUPCatalogRows -Catalog $catalog -Rows @([pscustomobject]@{ AppName = 'Inhouse 2.0'; Exclude = 'true' })
+        $summary.Added | Should Be 0
+        $catalog.Apps.Count | Should Be 0
+        (Get-AUPIgnoreList -DataPath $catalog.DataPath).Keys.Contains('inhouse') | Should Be $true
+    }
+}
+
+Describe 'Help questions (questions.jsonl)' {
+    It 'stores a question, lists it as open, and closes it with an answer' {
+        $data = Join-Path $TestDrive 'q1'
+        New-Item -ItemType Directory -Path $data | Out-Null
+        $question = Add-AUPQuestion -DataPath $data -Text '  How do I add a Web source?  '
+        $question.Text | Should BeExactly 'How do I add a Web source?'
+        $question.User | Should BeExactly "$env:USERDOMAIN\$env:USERNAME"
+        $open = @(Get-AUPQuestions -DataPath $data -Open)
+        $open.Count | Should Be 1
+        $open[0].Status | Should BeExactly 'Open'
+
+        Set-AUPQuestionAnswered -DataPath $data -Id $question.Id -Answer 'Recipe box, Web URL.'
+        @(Get-AUPQuestions -DataPath $data -Open).Count | Should Be 0
+        $all = @(Get-AUPQuestions -DataPath $data)
+        $all[0].Status | Should BeExactly 'Answered'
+        $all[0].Answer | Should BeExactly 'Recipe box, Web URL.'
+        # Two lines, appended; the audit log names the question only
+        @(Get-Content (Join-Path $data 'questions.jsonl')).Count | Should Be 2
+        (Get-AUPAuditLog -DataPath $data | ForEach-Object { $_.Action }) -join ',' | Should BeExactly 'Question,QuestionAnswered'
+    }
+    It 'refuses empty and over-long questions and unknown ids' {
+        $data = Join-Path $TestDrive 'q2'
+        New-Item -ItemType Directory -Path $data | Out-Null
+        { Add-AUPQuestion -DataPath $data -Text '   ' } | Should Throw 'Type a question first'
+        { Add-AUPQuestion -DataPath $data -Text ('x' * 2001) } | Should Throw 'at most 2000'
+        { Set-AUPQuestionAnswered -DataPath $data -Id 'nope' } | Should Throw 'not found'
+        Test-Path (Join-Path $data 'questions.jsonl') | Should Be $false
+    }
+    It 'skips broken lines and answers to unknown questions' {
+        $data = Join-Path $TestDrive 'q3'
+        New-Item -ItemType Directory -Path $data | Out-Null
+        Set-Content -Path (Join-Path $data 'questions.jsonl') -Encoding UTF8 -Value @(
+            ([ordered]@{ Type = 'Question'; Id = 'a1'; Time = 't'; User = 'CORP\user1'; Text = 'One' } | ConvertTo-Json -Compress)
+            'not json'
+            ([ordered]@{ Type = 'Answer'; Id = 'zz'; Time = 't'; User = 'CORP\admin'; Text = 'lost' } | ConvertTo-Json -Compress)
+        )
+        $all = @(Get-AUPQuestions -DataPath $data)
+        $all.Count | Should Be 1
+        $all[0].Status | Should BeExactly 'Open'
+        $all[0].User | Should BeExactly 'CORP\user1'
     }
 }

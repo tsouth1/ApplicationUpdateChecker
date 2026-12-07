@@ -43,6 +43,9 @@ Describe 'Name matching helpers' {
         Get-SearchName 'Install PuTTY release 0.80 (64-bit)' | Should BeExactly 'PuTTY release'
         Get-SearchName 'WinSCP 6.3.4' | Should BeExactly 'WinSCP'
         Get-SearchName 'Contoso App - Enterprise Edition' | Should BeExactly 'Contoso App'
+        # The whole bracket goes when it names an architecture (ConfigMgr's name for 7-Zip)
+        Get-SearchName '7-Zip 25.00 (x64 edition)' | Should BeExactly '7-Zip'
+        Get-SearchName 'Notepad++ (32-bit x86)' | Should BeExactly 'Notepad++'
     }
     It 'Get-PublisherKey returns the first significant word' {
         Get-PublisherKey 'Microsoft Corporation' | Should BeExactly 'microsoft'
@@ -77,5 +80,22 @@ Describe 'Set-AUPLogHandler' {
             Set-AUPLogHandler $null
         }
         $script:received | Should BeExactly 'WARN|hello'
+    }
+}
+
+Describe 'Write-AUPProgress' {
+    It 'writes per-app progress records with the fixed Id, and a completion record' {
+        $shell = [powershell]::Create()
+        try {
+            [void]$shell.AddScript("Import-Module '$((Join-Path $moduleRoot 'AUP.Core\AUP.Core.psd1'))'; Write-AUPProgress -Activity Scan -Index 3 -Count 4 -Item 'PuTTY'; Write-AUPProgress -Activity Scan -Completed")
+            [void]$shell.Invoke()
+            $records = @($shell.Streams.Progress | Where-Object { $_.ActivityId -eq (Get-AUPProgressId) })
+            $records.Count | Should Be 2
+            $records[0].Activity | Should BeExactly 'Scan'
+            $records[0].StatusDescription | Should BeExactly '3 of 4: PuTTY'
+            $records[0].PercentComplete | Should Be 50
+            [string]$records[1].RecordType | Should BeExactly 'Completed'
+        }
+        finally { $shell.Dispose() }
     }
 }

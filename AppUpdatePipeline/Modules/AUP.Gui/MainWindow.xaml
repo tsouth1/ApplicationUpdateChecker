@@ -13,34 +13,311 @@
                 <ResourceDictionary Source="pack://application:,,,/MahApps.Metro;component/Styles/Fonts.xaml" />
                 <ResourceDictionary Source="pack://application:,,,/MahApps.Metro;component/Styles/Themes/Light.Blue.xaml" />
             </ResourceDictionary.MergedDictionaries>
-            <Style x:Key="ActionButton" TargetType="Button" BasedOn="{StaticResource MahApps.Styles.Button.Square}">
+            <!-- Theme brushes of our own (UI-5). These are the Light values; Set-AUPGuiThemeBrushes
+                 replaces them when the theme changes, and every use is a DynamicResource. -->
+            <SolidColorBrush x:Key="AUP.Brushes.Button" Color="#D6DDE6" />
+            <SolidColorBrush x:Key="AUP.Brushes.ButtonBorder" Color="#A9B4C2" />
+            <SolidColorBrush x:Key="AUP.Brushes.ButtonHover" Color="#C3CEDB" />
+            <SolidColorBrush x:Key="AUP.Brushes.ButtonPressed" Color="#AEBCCC" />
+            <SolidColorBrush x:Key="AUP.Brushes.ButtonText" Color="#1B1F24" />
+            <SolidColorBrush x:Key="AUP.Brushes.ButtonDisabled" Color="#ECEFF3" />
+            <SolidColorBrush x:Key="AUP.Brushes.ButtonDisabledText" Color="#8D96A1" />
+            <SolidColorBrush x:Key="AUP.Brushes.ButtonDisabledBorder" Color="#D3D9E0" />
+            <SolidColorBrush x:Key="AUP.Brushes.Accent" Color="#0063B1" />
+            <SolidColorBrush x:Key="AUP.Brushes.AccentHover" Color="#004E8C" />
+            <SolidColorBrush x:Key="AUP.Brushes.AccentPressed" Color="#003D6E" />
+            <SolidColorBrush x:Key="AUP.Brushes.AccentText" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AUP.Brushes.Row" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AUP.Brushes.RowAlt" Color="#EDF2F9" />
+            <SolidColorBrush x:Key="AUP.Brushes.GridHeader" Color="#D9E3F0" />
+            <SolidColorBrush x:Key="AUP.Brushes.GridHeaderText" Color="#1B1F24" />
+            <SolidColorBrush x:Key="AUP.Brushes.Selection" Color="#D3E5F7" />
+            <SolidColorBrush x:Key="AUP.Brushes.SelectionText" Color="#1B1F24" />
+            <SolidColorBrush x:Key="AUP.Brushes.Code" Color="#EEF1F5" />
+            <SolidColorBrush x:Key="AUP.Brushes.Fail" Color="#B3262A" />
+            <SolidColorBrush x:Key="AUP.Brushes.Warn" Color="#8F4600" />
+            <SolidColorBrush x:Key="AUP.Brushes.Done" Color="#246A27" />
+
+            <!-- Flat buttons with a solid fill in both themes, not only on hover -->
+            <ControlTemplate x:Key="FlatButtonTemplate" TargetType="Button">
+                <Border Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                        BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+                    <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" RecognizesAccessKey="True" />
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AUP.Brushes.ButtonHover}" />
+                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource MahApps.Brushes.Accent}" />
+                    </Trigger>
+                    <Trigger Property="IsPressed" Value="True">
+                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AUP.Brushes.ButtonPressed}" />
+                    </Trigger>
+                    <Trigger Property="IsKeyboardFocused" Value="True">
+                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource MahApps.Brushes.Accent}" />
+                        <Setter TargetName="Bd" Property="BorderThickness" Value="2" />
+                    </Trigger>
+                    <Trigger Property="IsEnabled" Value="False">
+                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AUP.Brushes.ButtonDisabled}" />
+                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AUP.Brushes.ButtonDisabledBorder}" />
+                        <Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.ButtonDisabledText}" />
+                    </Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate>
+            <ControlTemplate x:Key="FlatAccentTemplate" TargetType="Button">
+                <Border Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                        BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+                    <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" RecognizesAccessKey="True" />
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AUP.Brushes.AccentHover}" />
+                    </Trigger>
+                    <Trigger Property="IsPressed" Value="True">
+                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AUP.Brushes.AccentPressed}" />
+                    </Trigger>
+                    <Trigger Property="IsKeyboardFocused" Value="True">
+                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AUP.Brushes.ButtonText}" />
+                        <Setter TargetName="Bd" Property="BorderThickness" Value="2" />
+                    </Trigger>
+                    <Trigger Property="IsEnabled" Value="False">
+                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AUP.Brushes.ButtonDisabled}" />
+                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AUP.Brushes.ButtonDisabledBorder}" />
+                        <Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.ButtonDisabledText}" />
+                    </Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate>
+            <Style x:Key="ActionButton" TargetType="Button">
                 <Setter Property="Margin" Value="0,0,6,6" />
                 <Setter Property="Padding" Value="10,4" />
+                <Setter Property="MinHeight" Value="28" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Background" Value="{DynamicResource AUP.Brushes.Button}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource AUP.Brushes.ButtonBorder}" />
+                <Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.ButtonText}" />
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="HorizontalContentAlignment" Value="Center" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Template" Value="{StaticResource FlatButtonTemplate}" />
+            </Style>
+            <!-- Small inline button, e.g. Copy and Open next to a path -->
+            <Style x:Key="SmallButton" TargetType="Button" BasedOn="{StaticResource ActionButton}">
+                <Setter Property="Margin" Value="4,0,0,0" />
+                <Setter Property="Padding" Value="6,1" />
+                <Setter Property="MinHeight" Value="20" />
+                <Setter Property="FontSize" Value="11" />
+                <Setter Property="Focusable" Value="False" />
+            </Style>
+            <Style x:Key="AccentButton" TargetType="Button" BasedOn="{StaticResource ActionButton}">
+                <Setter Property="Background" Value="{DynamicResource AUP.Brushes.Accent}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource AUP.Brushes.Accent}" />
+                <Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.AccentText}" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Template" Value="{StaticResource FlatAccentTemplate}" />
+            </Style>
+            <!-- Drop-down command buttons: same fill as ActionButton, with a menu of stages -->
+            <Style x:Key="CommandMenu" TargetType="Controls:DropDownButton" BasedOn="{StaticResource {x:Type Controls:DropDownButton}}">
+                <Setter Property="Margin" Value="0,0,6,6" />
+                <Setter Property="Padding" Value="10,4" />
+                <Setter Property="MinHeight" Value="28" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Background" Value="{DynamicResource AUP.Brushes.Button}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource AUP.Brushes.ButtonBorder}" />
+                <Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.ButtonText}" />
+                <Setter Property="ArrowBrush" Value="{DynamicResource AUP.Brushes.ButtonText}" />
                 <Setter Property="Controls:ControlsHelper.ContentCharacterCasing" Value="Normal" />
             </Style>
-            <Style x:Key="AccentButton" TargetType="Button" BasedOn="{StaticResource MahApps.Styles.Button.Square.Accent}">
+            <!-- Grids: banded rows like an Excel table, and a tinted header row; both follow the theme -->
+            <Style x:Key="BandedHeader" TargetType="DataGridColumnHeader" BasedOn="{StaticResource MahApps.Styles.DataGridColumnHeader}">
+                <Setter Property="Background" Value="{DynamicResource AUP.Brushes.GridHeader}" />
+                <Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.GridHeaderText}" />
+            </Style>
+            <Style x:Key="BandedRow" TargetType="DataGridRow" BasedOn="{StaticResource MahApps.Styles.DataGridRow}">
+                <Setter Property="Background" Value="{DynamicResource AUP.Brushes.Row}" />
+                <Style.Triggers>
+                    <Trigger Property="ItemsControl.AlternationIndex" Value="1">
+                        <Setter Property="Background" Value="{DynamicResource AUP.Brushes.RowAlt}" />
+                    </Trigger>
+                    <!-- After the banding, so a selected banded row is still marked. Our own fill and dark
+                         text, not the MahApps accent: its white text vanished on a pale banded row. -->
+                    <Trigger Property="IsSelected" Value="True">
+                        <Setter Property="Background" Value="{DynamicResource AUP.Brushes.Selection}" />
+                        <Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.SelectionText}" />
+                    </Trigger>
+                </Style.Triggers>
+            </Style>
+            <!-- Selected cells keep the row's text colour (MahApps makes it white) and show the row fill -->
+            <Style x:Key="BandedCell" TargetType="DataGridCell" BasedOn="{StaticResource MahApps.Styles.DataGridCell}">
+                <Style.Triggers>
+                    <Trigger Property="IsSelected" Value="True">
+                        <Setter Property="Background" Value="Transparent" />
+                        <Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.SelectionText}" />
+                    </Trigger>
+                </Style.Triggers>
+            </Style>
+            <!-- Pane dividers: a visible bar with a grip, accent on hover and keyboard focus, so a pane
+                 dragged small can always be found again. Double-click resets the layout
+                 (Reset-AUPGuiPaneLayout); with focus, the arrow keys move it. -->
+            <ControlTemplate x:Key="SplitterTemplate" TargetType="GridSplitter">
+                <Border Name="Bar" Background="{TemplateBinding Background}">
+                    <ItemsControl Name="Grip" HorizontalAlignment="Center" VerticalAlignment="Center" Focusable="False" IsHitTestVisible="False">
+                        <Ellipse Width="3" Height="3" Margin="1.5" Fill="{DynamicResource AUP.Brushes.ButtonText}" Opacity="0.55" />
+                        <Ellipse Width="3" Height="3" Margin="1.5" Fill="{DynamicResource AUP.Brushes.ButtonText}" Opacity="0.55" />
+                        <Ellipse Width="3" Height="3" Margin="1.5" Fill="{DynamicResource AUP.Brushes.ButtonText}" Opacity="0.55" />
+                    </ItemsControl>
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bar" Property="Background" Value="{DynamicResource MahApps.Brushes.Accent}" /></Trigger>
+                    <Trigger Property="IsDragging" Value="True"><Setter TargetName="Bar" Property="Background" Value="{DynamicResource MahApps.Brushes.Accent}" /></Trigger>
+                    <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bar" Property="Background" Value="{DynamicResource MahApps.Brushes.Accent}" /></Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate>
+            <Style x:Key="PaneSplitter" TargetType="GridSplitter">
+                <Setter Property="Width" Value="7" />
+                <Setter Property="Background" Value="{DynamicResource AUP.Brushes.ButtonBorder}" />
+                <Setter Property="Cursor" Value="SizeWE" />
+                <Setter Property="ResizeDirection" Value="Columns" />
+                <Setter Property="ShowsPreview" Value="False" />
+                <Setter Property="Focusable" Value="True" />
+                <Setter Property="KeyboardIncrement" Value="40" />
+                <Setter Property="ToolTip" Value="Drag to resize the details pane. Double-click to reset the layout." />
+                <Setter Property="Template" Value="{StaticResource SplitterTemplate}" />
+            </Style>
+            <Style x:Key="LogSplitterStyle" TargetType="GridSplitter" BasedOn="{StaticResource PaneSplitter}">
+                <Setter Property="Width" Value="NaN" />
+                <Setter Property="Height" Value="7" />
+                <Setter Property="Cursor" Value="SizeNS" />
+                <Setter Property="ResizeDirection" Value="Rows" />
+                <Setter Property="ToolTip" Value="Drag to resize the log. Double-click to reset the layout." />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="GridSplitter">
+                            <Border Name="Bar" Background="{TemplateBinding Background}">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+                                    <Ellipse Width="3" Height="3" Margin="1.5" Fill="{DynamicResource AUP.Brushes.ButtonText}" Opacity="0.55" />
+                                    <Ellipse Width="3" Height="3" Margin="1.5" Fill="{DynamicResource AUP.Brushes.ButtonText}" Opacity="0.55" />
+                                    <Ellipse Width="3" Height="3" Margin="1.5" Fill="{DynamicResource AUP.Brushes.ButtonText}" Opacity="0.55" />
+                                </StackPanel>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bar" Property="Background" Value="{DynamicResource MahApps.Brushes.Accent}" /></Trigger>
+                                <Trigger Property="IsDragging" Value="True"><Setter TargetName="Bar" Property="Background" Value="{DynamicResource MahApps.Brushes.Accent}" /></Trigger>
+                                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bar" Property="Background" Value="{DynamicResource MahApps.Brushes.Accent}" /></Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <!-- Tab headers: smaller than the MahApps default, so the grid gets the room -->
+            <Style TargetType="TabItem" BasedOn="{StaticResource MahApps.Styles.TabItem}">
+                <Setter Property="Controls:HeaderedControlHelper.HeaderFontSize" Value="17" />
+                <Setter Property="Padding" Value="6,2,10,2" />
+            </Style>
+            <!-- Thin vertical line between command groups -->
+            <Style x:Key="GroupDivider" TargetType="Rectangle">
+                <Setter Property="Width" Value="1" />
+                <Setter Property="Margin" Value="6,2,12,8" />
+                <Setter Property="Fill" Value="{DynamicResource MahApps.Brushes.Gray7}" />
+            </Style>
+            <!-- Summary chips: rounded toggles; a ticked chip is a filter that is on -->
+            <Style x:Key="Chip" TargetType="ToggleButton">
                 <Setter Property="Margin" Value="0,0,6,6" />
-                <Setter Property="Padding" Value="10,4" />
-                <Setter Property="Controls:ControlsHelper.ContentCharacterCasing" Value="Normal" />
+                <Setter Property="Padding" Value="10,2" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Foreground" Value="{DynamicResource MahApps.Brushes.ThemeForeground}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource MahApps.Brushes.Gray7}" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ToggleButton">
+                            <Border CornerRadius="11" BorderThickness="1" Padding="{TemplateBinding Padding}"
+                                    Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource MahApps.Brushes.Accent}" /></Trigger>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource MahApps.Brushes.Accent}" />
+                                    <Setter Property="BorderBrush" Value="{DynamicResource MahApps.Brushes.Accent}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource MahApps.Brushes.IdealForeground}" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <!-- Pipeline steps: the shape tells the state without colour (hollow circle to do, filled
+                 circle done, triangle needs a look, cross failed, diamond running); colour repeats it -->
+            <Style x:Key="StepGlyph" TargetType="Path">
+                <Setter Property="Width" Value="10" />
+                <Setter Property="Height" Value="10" />
+                <Setter Property="Margin" Value="0,0,3,0" />
+                <Setter Property="Stretch" Value="None" />
+                <Setter Property="StrokeThickness" Value="1.2" />
+                <Setter Property="Stroke" Value="{DynamicResource MahApps.Brushes.Gray5}" />
+                <Setter Property="Fill" Value="Transparent" />
+                <Setter Property="Data" Value="M5,1.2 A3.8,3.8 0 1 1 4.99,1.2 Z" />
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding State}" Value="Done"><Setter Property="Fill" Value="{DynamicResource AUP.Brushes.Done}" /><Setter Property="Stroke" Value="{DynamicResource AUP.Brushes.Done}" /></DataTrigger>
+                    <DataTrigger Binding="{Binding State}" Value="Warn">
+                        <Setter Property="Data" Value="M5,0.8 L9.4,9 L0.6,9 Z" /><Setter Property="Fill" Value="{DynamicResource AUP.Brushes.Warn}" /><Setter Property="Stroke" Value="{DynamicResource AUP.Brushes.Warn}" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding State}" Value="Fail">
+                        <Setter Property="Data" Value="M1.5,1.5 L8.5,8.5 M8.5,1.5 L1.5,8.5" /><Setter Property="StrokeThickness" Value="2.2" /><Setter Property="Stroke" Value="{DynamicResource AUP.Brushes.Fail}" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding State}" Value="Run">
+                        <Setter Property="Data" Value="M5,0.5 L9.5,5 L5,9.5 L0.5,5 Z" /><Setter Property="Fill" Value="{DynamicResource MahApps.Brushes.Accent}" /><Setter Property="Stroke" Value="{DynamicResource MahApps.Brushes.Accent}" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+            <Style x:Key="StageText" TargetType="TextBlock">
+                <Setter Property="Margin" Value="5,0,0,0" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding StageLevel}" Value="Fail"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Fail}" /><Setter Property="FontWeight" Value="SemiBold" /></DataTrigger>
+                    <DataTrigger Binding="{Binding StageLevel}" Value="Warn"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Warn}" /><Setter Property="FontWeight" Value="SemiBold" /></DataTrigger>
+                    <DataTrigger Binding="{Binding StageLevel}" Value="Done"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Done}" /></DataTrigger>
+                </Style.Triggers>
+            </Style>
+            <!-- Small solid label in a cell, e.g. KEV or Overdue -->
+            <Style x:Key="Badge" TargetType="Border">
+                <Setter Property="CornerRadius" Value="3" />
+                <Setter Property="Padding" Value="5,0" />
+                <Setter Property="HorizontalAlignment" Value="Left" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+            </Style>
+            <Style x:Key="HelpHeading" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="16" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Margin" Value="0,22,0,4" />
             </Style>
             <Style x:Key="GroupLabel" TargetType="TextBlock">
-                <Setter Property="Margin" Value="0,5,8,0" />
-                <Setter Property="VerticalAlignment" Value="Top" />
+                <Setter Property="Margin" Value="0,0,8,6" />
+                <Setter Property="VerticalAlignment" Value="Center" />
                 <Setter Property="FontWeight" Value="SemiBold" />
                 <Setter Property="Foreground" Value="{DynamicResource MahApps.Brushes.Gray1}" />
             </Style>
             <Style x:Key="StatusCell" TargetType="TextBlock">
                 <Style.Triggers>
-                    <Trigger Property="Text" Value="Blocked"><Setter Property="Foreground" Value="#E0484B" /><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
-                    <Trigger Property="Text" Value="Failed"><Setter Property="Foreground" Value="#E0484B" /><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
-                    <Trigger Property="Text" Value="Review"><Setter Property="Foreground" Value="#E0782A" /></Trigger>
-                    <Trigger Property="Text" Value="Inconclusive"><Setter Property="Foreground" Value="#E0782A" /></Trigger>
-                    <Trigger Property="Text" Value="Passed"><Setter Property="Foreground" Value="#3BA33B" /></Trigger>
-                    <Trigger Property="Text" Value="Pass"><Setter Property="Foreground" Value="#3BA33B" /></Trigger>
+                    <Trigger Property="Text" Value="Source broken"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Fail}" /><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
+                    <Trigger Property="Text" Value="No source found"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Warn}" /></Trigger>
+                    <Trigger Property="Text" Value="Unknown version"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Warn}" /></Trigger>
+                    <Trigger Property="Text" Value="Update available"><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
+                    <Trigger Property="Text" Value="Up to date"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Done}" /></Trigger>
+                    <Trigger Property="Text" Value="Not checked"><Setter Property="Opacity" Value="0.6" /></Trigger>
+                    <Trigger Property="Text" Value="No pack found"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Warn}" /></Trigger>
+                    <Trigger Property="Text" Value="Check failed"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Fail}" /><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
+                    <Trigger Property="Text" Value="SourceBroken"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Fail}" /><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
+                    <Trigger Property="Text" Value="Blocked"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Fail}" /><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
+                    <Trigger Property="Text" Value="Failed"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Fail}" /><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
+                    <Trigger Property="Text" Value="Review"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Warn}" /></Trigger>
+                    <Trigger Property="Text" Value="Inconclusive"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Warn}" /></Trigger>
+                    <Trigger Property="Text" Value="Passed"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Done}" /></Trigger>
+                    <Trigger Property="Text" Value="Pass"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Done}" /></Trigger>
                     <Trigger Property="Text" Value="UpdateAvailable"><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
-                    <Trigger Property="Text" Value="Needed"><Setter Property="Foreground" Value="#E0782A" /><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
-                    <Trigger Property="Text" Value="Approved"><Setter Property="Foreground" Value="#3BA33B" /></Trigger>
-                    <Trigger Property="Text" Value="True"><Setter Property="Foreground" Value="#E0484B" /></Trigger>
+                    <Trigger Property="Text" Value="Needed"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Warn}" /><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
+                    <Trigger Property="Text" Value="Approved"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Done}" /></Trigger>
+                    <Trigger Property="Text" Value="True"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Fail}" /></Trigger>
                 </Style.Triggers>
             </Style>
         </ResourceDictionary>
@@ -48,69 +325,167 @@
 
     <Controls:MetroWindow.RightWindowCommands>
         <Controls:WindowCommands>
-            <Controls:ToggleSwitch x:Name="ThemeSwitch" OnContent="Dark" OffContent="Light" Margin="0,0,8,0" />
+            <Controls:ToggleSwitch x:Name="ThemeSwitch" OnContent="Dark" OffContent="Light" Margin="0,0,8,0" AutomationProperties.Name="Dark theme" ToolTip="Light or dark theme, remembered for you" />
         </Controls:WindowCommands>
     </Controls:MetroWindow.RightWindowCommands>
 
-    <Grid Margin="8">
+    <Grid x:Name="RootGrid" Margin="8">
         <Grid.RowDefinitions>
-            <RowDefinition Height="*" />
-            <RowDefinition Height="5" />
-            <RowDefinition Height="200" MinHeight="80" />
+            <RowDefinition Height="*" MinHeight="200" />
+            <RowDefinition Height="Auto" />
+            <!-- Log rows: height 0 while the log is hidden (Set-AUPGuiLogVisible) -->
+            <RowDefinition Height="0" />
+            <RowDefinition Height="0" />
         </Grid.RowDefinitions>
 
         <TabControl x:Name="Tabs" Grid.Row="0" Controls:TabControlHelper.Underlined="TabPanel">
             <TabItem Header="Applications">
                 <DockPanel Margin="0,8,0,0">
                     <StackPanel DockPanel.Dock="Top">
-                        <WrapPanel>
-                            <TextBlock Text="Catalog" Style="{StaticResource GroupLabel}" />
-                            <Button x:Name="BtnImportCsv" Content="Import CSV..." Style="{StaticResource ActionButton}" ToolTip="Merge apps from a CSV (input CSV, MappedImport, UpdateStatus report or Export CSV)" />
-                            <Button x:Name="BtnImportSccm" Content="Import from ConfigMgr" Style="{StaticResource ActionButton}" ToolTip="Merge the deployed applications of the site in Settings" />
-                            <Button x:Name="BtnExport" Content="Export CSV..." Style="{StaticResource ActionButton}" ToolTip="Write the catalog as an editable CSV" />
-                            <TextBlock Text="Prepare" Style="{StaticResource GroupLabel}" Margin="12,5,8,0" />
-                            <Button x:Name="BtnCheck" Content="Check" Style="{StaticResource ActionButton}" ToolTip="Look up the latest version of each app" />
-                            <Button x:Name="BtnCve" Content="CVE check" Style="{StaticResource ActionButton}" ToolTip="CVEs of the deployed and latest versions (NVD, EPSS, CISA KEV)" />
-                            <Button x:Name="BtnDownload" Content="Download" Style="{StaticResource ActionButton}" />
-                            <Button x:Name="BtnScan" Content="Scan" Style="{StaticResource ActionButton}" ToolTip="Authenticode signature and signer check" />
-                            <Button x:Name="BtnAnalyze" Content="Analyze" Style="{StaticResource ActionButton}" ToolTip="Installer type, switches, uninstall and detection" />
-                            <Button x:Name="BtnPackage" Content="Package" Style="{StaticResource ActionButton}" />
-                            <Button x:Name="BtnPipeline" Content="Check to Package" Style="{StaticResource AccentButton}" ToolTip="Check, Download, Scan, Analyze and Package in one run" />
-                            <TextBlock Text="Deliver" Style="{StaticResource GroupLabel}" Margin="12,5,8,0" />
-                            <Button x:Name="BtnLabTest" Content="Lab test" Style="{StaticResource ActionButton}" ToolTip="Install and uninstall on the lab VMs in Settings" />
-                            <Button x:Name="BtnPublish" Content="Publish" Style="{StaticResource ActionButton}" ToolTip="Create the applications in ConfigMgr" />
-                            <Button x:Name="BtnTest" Content="Test" Style="{StaticResource ActionButton}" ToolTip="Install and uninstall on the test collection" />
-                            <Button x:Name="BtnRemind" Content="Send reminders" Style="{StaticResource ActionButton}" ToolTip="Mail the digest of overdue and known-exploited apps (needs an SMTP relay in Settings)" />
+                        <!-- Command bar: what runs, grouped by workflow. Actions on one app are in the detail pane. -->
+                        <DockPanel LastChildFill="False">
+                            <Button x:Name="BtnRefresh" DockPanel.Dock="Right" Content="Refresh" Style="{StaticResource ActionButton}" Margin="6,0,0,6" ToolTip="Reload the catalog from the data folder (F5)" />
+                            <WrapPanel DockPanel.Dock="Left">
+                                <Controls:DropDownButton x:Name="DdCatalog" Content="Catalog" Style="{StaticResource CommandMenu}" ToolTip="Import, export and reminders">
+                                    <Controls:DropDownButton.Items>
+                                        <MenuItem x:Name="MnuImportCsv" Header="Import CSV..." ToolTip="Merge apps from a CSV (input CSV, MappedImport, UpdateStatus report or Export CSV)" />
+                                        <MenuItem x:Name="MnuImportSccm" Header="Import from ConfigMgr" ToolTip="Merge the deployed applications of the site in Settings" />
+                                        <MenuItem x:Name="MnuExport" Header="Export CSV..." ToolTip="Write the catalog as an editable CSV" />
+                                        <Separator />
+                                        <MenuItem x:Name="MnuRemind" Header="Send reminders..." ToolTip="Mail the digest of overdue and known-exploited apps (needs an SMTP relay in Settings)" />
+                                    </Controls:DropDownButton.Items>
+                                </Controls:DropDownButton>
+                                <Rectangle Style="{StaticResource GroupDivider}" />
+                                <TextBlock Text="Prepare" Style="{StaticResource GroupLabel}" />
+                                <Button x:Name="BtnCheck" Content="Check" Style="{StaticResource ActionButton}" ToolTip="Look up the latest version of each app" />
+                                <Button x:Name="BtnCve" Content="CVE check" Style="{StaticResource ActionButton}" ToolTip="CVEs of the deployed and latest versions (NVD, EPSS, CISA KEV)" />
+                                <Button x:Name="BtnPipeline" Content="Check to Package" Style="{StaticResource AccentButton}" ToolTip="Check, Download, Scan, Analyze and Package in one run" />
+                                <Controls:DropDownButton x:Name="DdSteps" Content="Single steps" Style="{StaticResource CommandMenu}" ToolTip="Run one step of Check to Package on its own">
+                                    <Controls:DropDownButton.Items>
+                                        <MenuItem x:Name="MnuDownload" Header="Download" ToolTip="Download the installers of apps with an update" />
+                                        <MenuItem x:Name="MnuScan" Header="Scan" ToolTip="Authenticode signature and signer check" />
+                                        <MenuItem x:Name="MnuAnalyze" Header="Analyze" ToolTip="Installer type, switches, uninstall and detection" />
+                                        <MenuItem x:Name="MnuPackage" Header="Package" ToolTip="Build the packages" />
+                                    </Controls:DropDownButton.Items>
+                                </Controls:DropDownButton>
+                                <Rectangle Style="{StaticResource GroupDivider}" />
+                                <TextBlock Text="Deliver" Style="{StaticResource GroupLabel}" />
+                                <Button x:Name="BtnLabTest" Content="Lab test..." Style="{StaticResource ActionButton}" ToolTip="Install and uninstall on the lab VMs in Settings" />
+                                <Button x:Name="BtnPublish" Content="Publish..." Style="{StaticResource ActionButton}" ToolTip="Create the applications in ConfigMgr" />
+                                <Button x:Name="BtnTest" Content="Test..." Style="{StaticResource ActionButton}" ToolTip="Install and uninstall on the test collection" />
+                            </WrapPanel>
+                        </DockPanel>
+                        <!-- Which apps a run covers, and which apps the grid shows -->
+                        <WrapPanel Margin="0,2,0,2">
+                            <TextBlock Text="Run on" Margin="0,0,6,6" VerticalAlignment="Center" />
+                            <ComboBox x:Name="RunScope" AutomationProperties.Name="Run on" Width="180" Margin="0,0,10,6" VerticalAlignment="Center" ToolTip="Which apps the stage buttons run on. Visible apps: those the column filters and the filter box show (up-to-date apps are still skipped)." />
+                            <CheckBox x:Name="ChkForce" Content="Force" Margin="0,0,6,6" VerticalAlignment="Center" ToolTip="Download, package or publish again even when already done" />
+                            <Rectangle Style="{StaticResource GroupDivider}" />
+                            <TextBox x:Name="FilterBox" Width="240" Margin="0,0,6,6" Controls:TextBoxHelper.Watermark="Filter apps (Ctrl+F)" Controls:TextBoxHelper.ClearTextButton="True" AutomationProperties.Name="Filter apps" ToolTipService.ShowDuration="30000" />
+                            <Button x:Name="BtnClearFilters" Content="Clear filters" Style="{StaticResource ActionButton}" ToolTip="Remove every column filter and the filter text" />
+                            <Rectangle Style="{StaticResource GroupDivider}" />
+                            <CheckBox x:Name="ChkShowIgnored" Content="Show excluded" Margin="0,0,10,6" VerticalAlignment="Center" ToolTip="Also list the excluded apps, so they can be included again" />
+                            <Button x:Name="BtnIgnore" Content="Exclude selected..." Style="{StaticResource ActionButton}" ToolTip="Exclude the selected apps (or include them again when all are excluded). Excluded apps are skipped by every stage and not added again by imports; later versions of the app stay excluded." />
+                            <Rectangle Style="{StaticResource GroupDivider}" />
+                            <TextBlock Text="View" Margin="0,0,6,6" VerticalAlignment="Center" />
+                            <ComboBox x:Name="ColumnPreset" AutomationProperties.Name="View" Width="110" Margin="0,0,6,6" VerticalAlignment="Center" ToolTip="Which columns the grid shows. Remembered for you." />
+                            <Controls:DropDownButton x:Name="DdColumns" Content="Columns" Style="{StaticResource CommandMenu}" ToolTip="Show or hide single columns" />
                         </WrapPanel>
-                        <WrapPanel>
-                            <TextBlock Text="Selected app" Style="{StaticResource GroupLabel}" />
-                            <Button x:Name="BtnApprove" Content="Approve switches..." Style="{StaticResource ActionButton}" ToolTip="Confirm the analysed switches, uninstall and detection of an EXE installer" />
-                            <Button x:Name="BtnOverride" Content="Override scan..." Style="{StaticResource ActionButton}" ToolTip="Accept a blocked or unsigned installer after checking it" />
-                            <Button x:Name="BtnSupersede" Content="Supersede..." Style="{StaticResource ActionButton}" ToolTip="Make the published version supersede the previous one" />
-                            <Button x:Name="BtnPromote" Content="Promote" Style="{StaticResource ActionButton}" ToolTip="Deploy tested apps to the promote collection" />
-                            <CheckBox x:Name="ChkSelectedOnly" Content="Run stages on selected apps only" Margin="12,0,12,6" VerticalAlignment="Center" />
-                            <CheckBox x:Name="ChkForce" Content="Force" Margin="0,0,12,6" VerticalAlignment="Center" ToolTip="Download, package or publish again even when already done" />
-                            <TextBox x:Name="FilterBox" Width="220" Margin="0,0,6,6" Controls:TextBoxHelper.Watermark="Filter apps" Controls:TextBoxHelper.ClearTextButton="True" />
-                            <Button x:Name="BtnRefresh" Content="Refresh" Style="{StaticResource ActionButton}" />
+                        <!-- Summary: counts of what needs attention; a chip filters the grid to it -->
+                        <WrapPanel x:Name="SummaryBar" Margin="0,2,0,2" AutomationProperties.Name="Summary">
+                            <TextBlock x:Name="SummaryApps" Margin="2,0,12,6" VerticalAlignment="Center" FontWeight="SemiBold" />
+                            <ToggleButton x:Name="ChipUpdates" Style="{StaticResource Chip}" ToolTip="Show only apps with an update available" />
+                            <ToggleButton x:Name="ChipKev" Style="{StaticResource Chip}" ToolTip="Show only apps whose deployed version has a known exploited CVE (CISA KEV)" />
+                            <ToggleButton x:Name="ChipOverdue" Style="{StaticResource Chip}" ToolTip="Show only apps whose update has waited longer than ReviewEveryDays" />
+                            <ToggleButton x:Name="ChipAction" Style="{StaticResource Chip}" ToolTip="Show only apps whose update is stuck: scan blocked or to review, switches to approve, or a failed test" />
+                            <ToggleButton x:Name="ChipSource" Style="{StaticResource Chip}" ToolTip="Show only apps whose latest version could not be found (no source, a broken Web source, or an unknown version)" />
+                            <TextBlock x:Name="SummaryFiltered" Margin="6,0,0,6" VerticalAlignment="Center" Opacity="0.8" />
                         </WrapPanel>
                     </StackPanel>
                     <Grid>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="5" />
+                            <ColumnDefinition Width="*" MinWidth="360" />
+                            <ColumnDefinition Width="7" />
                             <ColumnDefinition Width="460" MinWidth="280" />
                         </Grid.ColumnDefinitions>
                         <DataGrid x:Name="AppGrid" Grid.Column="0" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Extended"
-                                  CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="Horizontal">
+                                  CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="None" AutomationProperties.Name="Applications" AlternationCount="2" RowStyle="{StaticResource BandedRow}" CellStyle="{StaticResource BandedCell}" ColumnHeaderStyle="{StaticResource BandedHeader}">
                             <DataGrid.Columns>
+                                <DataGridTemplateColumn Header="Exclude" SortMemberPath="Ignored">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <CheckBox IsChecked="{Binding Ignored, Mode=OneWay}" Tag="{Binding Id}" HorizontalAlignment="Center" ToolTip="Exclude this app: skipped by every stage and not added again by imports" />
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTextColumn Header="App" Binding="{Binding AppName}" FontWeight="SemiBold" />
                                 <DataGridTextColumn Header="Id" Binding="{Binding Id}" />
+                                <DataGridTextColumn Header="Publisher" Binding="{Binding Publisher}" MaxWidth="170" />
                                 <DataGridTextColumn Header="Deployed" Binding="{Binding Deployed}" />
                                 <DataGridTextColumn Header="Latest" Binding="{Binding Latest}" />
-                                <DataGridTextColumn Header="Status" Binding="{Binding Status}" ElementStyle="{StaticResource StatusCell}" />
+                                <DataGridTextColumn Header="Status" Binding="{Binding StatusText}" ElementStyle="{StaticResource StatusCell}" />
+                                <DataGridTemplateColumn Header="Pipeline" SortMemberPath="Stage">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0,6,0" AutomationProperties.Name="{Binding Stage}">
+                                                <ItemsControl ItemsSource="{Binding Steps}" VerticalAlignment="Center" Focusable="False">
+                                                    <ItemsControl.Style>
+                                                        <Style TargetType="ItemsControl">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding StageLevel}" Value=""><Setter Property="Visibility" Value="Collapsed" /></DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </ItemsControl.Style>
+                                                    <ItemsControl.ItemsPanel>
+                                                        <ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                                                    </ItemsControl.ItemsPanel>
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate><Path Style="{StaticResource StepGlyph}" ToolTip="{Binding Tip}" AutomationProperties.Name="{Binding Tip}" /></DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                                <TextBlock Text="{Binding Stage}" Style="{StaticResource StageText}" />
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
                                 <DataGridTextColumn Header="CVEs" Binding="{Binding CVEs}" />
                                 <DataGridTextColumn Header="Max CVSS" Binding="{Binding MaxCvss}" />
-                                <DataGridTextColumn Header="KEV" Binding="{Binding KEV}" ElementStyle="{StaticResource StatusCell}" />
+                                <DataGridTemplateColumn Header="KEV" SortMemberPath="Exploited">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <Border Background="#C62F33" AutomationProperties.Name="Known exploited" ToolTip="The deployed version has a CVE in the CISA Known Exploited Vulnerabilities catalog">
+                                                <Border.Style>
+                                                    <Style TargetType="Border" BasedOn="{StaticResource Badge}">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding Exploited}" Value="Yes"><Setter Property="Visibility" Value="Visible" /></DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Border.Style>
+                                                <TextBlock Text="KEV" Foreground="White" FontWeight="SemiBold" FontSize="11" />
+                                            </Border>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
                                 <DataGridTextColumn Header="Fixed" Binding="{Binding Fixed}" />
+                                <DataGridTextColumn Header="Days" Binding="{Binding DaysPending}" />
+                                <DataGridTemplateColumn Header="Overdue" SortMemberPath="OverdueText">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <Border Background="#B4530F" AutomationProperties.Name="Overdue" ToolTip="The update has waited longer than ReviewEveryDays">
+                                                <Border.Style>
+                                                    <Style TargetType="Border" BasedOn="{StaticResource Badge}">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding OverdueText}" Value="Yes"><Setter Property="Visibility" Value="Visible" /></DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Border.Style>
+                                                <TextBlock Text="Overdue" Foreground="White" FontWeight="SemiBold" FontSize="11" />
+                                            </Border>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
                                 <DataGridTextColumn Header="Downloaded" Binding="{Binding Downloaded}" />
                                 <DataGridTextColumn Header="Scan" Binding="{Binding Scan}" ElementStyle="{StaticResource StatusCell}" />
                                 <DataGridTextColumn Header="Installer" Binding="{Binding Installer}" />
@@ -121,16 +496,57 @@
                                 <DataGridTextColumn Header="Lab" Binding="{Binding Lab}" ElementStyle="{StaticResource StatusCell}" />
                                 <DataGridTextColumn Header="Test" Binding="{Binding Test}" ElementStyle="{StaticResource StatusCell}" />
                                 <DataGridTextColumn Header="Promoted" Binding="{Binding Promoted}" />
-                                <DataGridTextColumn Header="Days" Binding="{Binding DaysPending}" />
-                                <DataGridTextColumn Header="Overdue" Binding="{Binding Overdue}" ElementStyle="{StaticResource StatusCell}" />
                             </DataGrid.Columns>
                         </DataGrid>
-                        <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" />
+                        <!-- Column filter (one popup shared by every column header filter button) -->
+                        <Popup x:Name="FilterPopup" StaysOpen="False" Placement="Bottom" AllowsTransparency="True">
+                            <Border Background="{DynamicResource MahApps.Brushes.ThemeBackground}" BorderBrush="{DynamicResource MahApps.Brushes.Accent}" BorderThickness="1" Padding="8" Width="280">
+                                <StackPanel>
+                                    <TextBlock x:Name="FilterTitle" FontWeight="Bold" Margin="0,0,0,6" />
+                                    <Grid x:Name="FilterRange" Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="6" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox x:Name="FilterMin" Grid.Column="0" Controls:TextBoxHelper.Watermark="At least" />
+                                        <TextBox x:Name="FilterMax" Grid.Column="2" Controls:TextBoxHelper.Watermark="At most" />
+                                    </Grid>
+                                    <TextBox x:Name="FilterSearch" Margin="0,0,0,6" Controls:TextBoxHelper.Watermark="Search values" Controls:TextBoxHelper.ClearTextButton="True" />
+                                    <CheckBox x:Name="FilterAll" Content="(Select all)" Margin="4,0,0,4" />
+                                    <ListBox x:Name="FilterList" Height="240" VirtualizingStackPanel.IsVirtualizing="True">
+                                        <ListBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Content="{Binding Display}" />
+                                            </DataTemplate>
+                                        </ListBox.ItemTemplate>
+                                    </ListBox>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+                                        <Button x:Name="FilterClear" Content="Clear filter" Style="{StaticResource ActionButton}" />
+                                        <Button x:Name="FilterOk" Content="OK" Width="60" Style="{StaticResource AccentButton}" Margin="0,0,6,6" />
+                                        <Button x:Name="FilterCancel" Content="Cancel" Style="{StaticResource ActionButton}" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </Popup>
+                        <GridSplitter x:Name="AppSplitter" Grid.Column="1" HorizontalAlignment="Stretch" Style="{StaticResource PaneSplitter}" AutomationProperties.Name="Resize the details pane" />
                         <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
-                            <StackPanel Margin="8,0,0,0">
-                                <TextBlock x:Name="DetailTitle" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Text="Select an app" Margin="0,0,0,6" />
-                                <TextBox x:Name="DetailText" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas" FontSize="11.5" BorderThickness="0" Background="Transparent" />
-                                <GroupBox x:Name="RecipeBox" Header="Recipe (blank = use the analysis)" Margin="0,8,0,0" IsEnabled="False">
+                            <StackPanel Margin="8,0,0,0" AutomationProperties.Name="App details">
+                                <DockPanel Margin="0,0,0,2">
+                                    <Button x:Name="CopyDetails" DockPanel.Dock="Right" Content="Copy details" Style="{StaticResource SmallButton}" VerticalAlignment="Top" ToolTip="Copy everything shown here as text, e.g. for a change request" />
+                                    <TextBlock x:Name="DetailTitle" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Text="Select an app" />
+                                </DockPanel>
+                                <TextBlock x:Name="DetailSubtitle" TextWrapping="Wrap" Opacity="0.75" Margin="0,0,0,8" />
+                                <!-- Actions on the selected app(s); hidden while nothing is selected -->
+                                <WrapPanel x:Name="DetailActions" Margin="0,0,0,2" Visibility="Collapsed" ToolTipService.ShowOnDisabled="True">
+                                    <Button x:Name="BtnApprove" ToolTipService.ShowOnDisabled="True" Content="Approve switches..." Style="{StaticResource ActionButton}" ToolTip="Confirm the analysed switches, uninstall and detection of an EXE installer (one app)" />
+                                    <Button x:Name="BtnOverride" ToolTipService.ShowOnDisabled="True" Content="Override scan..." Style="{StaticResource ActionButton}" ToolTip="Accept a blocked or unsigned installer after checking it (one app)" />
+                                    <Button x:Name="BtnSupersede" ToolTipService.ShowOnDisabled="True" Content="Supersede..." Style="{StaticResource ActionButton}" ToolTip="Make the published version supersede the previous one (one app)" />
+                                    <Button x:Name="BtnPromote" ToolTipService.ShowOnDisabled="True" Content="Promote..." Style="{StaticResource ActionButton}" ToolTip="Deploy the selected tested apps to the promote collection" />
+                                </WrapPanel>
+                                <!-- Sections built by Update-AUPGuiDetailPanel -->
+                                <StackPanel x:Name="DetailPanel" />
+                                <GroupBox x:Name="RecipeBox" Header="Recipe (blank = use the analysis)" Margin="0,16,0,0" IsEnabled="False" Visibility="Collapsed" Controls:ControlsHelper.ContentCharacterCasing="Normal">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="130" />
@@ -139,7 +555,9 @@
                                         <Grid.RowDefinitions>
                                             <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
-                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
                                         </Grid.RowDefinitions>
                                         <TextBlock Text="Format" Grid.Row="0" VerticalAlignment="Center" />
                                         <ComboBox x:Name="RecipeFormat" Grid.Row="0" Grid.Column="1" Margin="0,2" />
@@ -151,9 +569,22 @@
                                         <TextBox x:Name="RecipeUninstallCommand" Grid.Row="3" Grid.Column="1" Margin="0,2" />
                                         <TextBlock Text="Close processes" Grid.Row="4" VerticalAlignment="Center" />
                                         <TextBox x:Name="RecipeCloseProcesses" Grid.Row="4" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="e.g. app.exe, helper" />
-                                        <TextBlock Text="CPE (for CVEs)" Grid.Row="5" VerticalAlignment="Center" />
-                                        <TextBox x:Name="RecipeCpe" Grid.Row="5" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*" />
-                                        <Button x:Name="BtnSaveRecipe" Grid.Row="6" Grid.Column="1" Content="Save recipe" HorizontalAlignment="Left" Margin="0,6,0,0" Style="{StaticResource AccentButton}" />
+                                        <TextBlock Text="Transforms (.mst)" Grid.Row="5" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeTransforms" Grid.Row="5" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="MSI only: \server\share\app.mst, or Transforms\app.mst in the data folder" ToolTip="MSI transforms, separated by ; and applied in order. A path that is not full is looked up in the data folder. PSADT (no-config) applies one transform." />
+                                        <TextBlock Text="CPE (for CVEs)" Grid.Row="6" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeCpe" Grid.Row="6" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*" />
+                                        <TextBlock Grid.Row="7" Grid.ColumnSpan="2" Margin="0,10,0,2" FontWeight="SemiBold" Text="Web source (for apps no other source finds; https only)" />
+                                        <TextBlock Text="Web URL" Grid.Row="8" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeWebUrl" Grid.Row="8" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="A download link, a permalink, or a page with the version" />
+                                        <TextBlock Text="Manual version" Grid.Row="9" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeWebVersion" Grid.Row="9" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="Only when the URL is a fixed download you update by hand" />
+                                        <TextBlock Text="Version pattern" Grid.Row="10" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeWebVersionPattern" Grid.Row="10" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="Regex, e.g. Version (\d+(\.\d+)+)" />
+                                        <TextBlock Text="Link pattern" Grid.Row="11" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeWebLinkPattern" Grid.Row="11" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="Regex for the download link on the page, e.g. href=&quot;([^&quot;]+x64\.msi)&quot;" />
+                                        <TextBlock Text="URL template" Grid.Row="12" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeWebUrlTemplate" Grid.Row="12" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="Or build the link: https://vendor.com/dl/app-{version}-x64.msi" />
+                                        <Button x:Name="BtnSaveRecipe" Grid.Row="13" Grid.Column="1" Content="Save recipe" HorizontalAlignment="Left" Margin="0,6,0,0" Style="{StaticResource AccentButton}" />
                                     </Grid>
                                 </GroupBox>
                             </StackPanel>
@@ -162,46 +593,225 @@
                 </DockPanel>
             </TabItem>
 
-            <TabItem Header="Settings">
+            <!-- Drivers hub (UI-6): runs Invoke-AUPDriverHub.ps1 like the app stages run the CLI -->
+            <TabItem x:Name="DriversTab" Header="Drivers">
+                <DockPanel Margin="0,8,0,0">
+                    <StackPanel DockPanel.Dock="Top">
+                        <DockPanel LastChildFill="False">
+                            <Button x:Name="BtnDriversRefresh" DockPanel.Dock="Right" Content="Refresh" Style="{StaticResource ActionButton}" Margin="6,0,0,6" ToolTip="Reload drivers.json from the data folder (F5)" />
+                            <WrapPanel DockPanel.Dock="Left">
+                                <Controls:DropDownButton x:Name="DdDriverModels" Content="Models" Style="{StaticResource CommandMenu}" ToolTip="Add the hardware models to track">
+                                    <Controls:DropDownButton.Items>
+                                        <MenuItem x:Name="MnuDriverImport" Header="Import from ConfigMgr" ToolTip="Add the Dell, HP and Lenovo models in the site's hardware inventory, with device counts" />
+                                        <MenuItem x:Name="MnuDriverAdd" Header="Add model..." ToolTip="Add one model by make, model name and system ID" />
+                                    </Controls:DropDownButton.Items>
+                                </Controls:DropDownButton>
+                                <Rectangle Style="{StaticResource GroupDivider}" />
+                                <TextBlock Text="Prepare" Style="{StaticResource GroupLabel}" />
+                                <Button x:Name="BtnDriverCheck" Content="Check" Style="{StaticResource ActionButton}" ToolTip="Find each model's current driver pack in the vendor's signed catalog (nothing is downloaded)" />
+                                <Button x:Name="BtnDriverDownload" Content="Download" Style="{StaticResource ActionButton}" ToolTip="Download the packs of models with an update; the vendor hash and signature are checked" />
+                                <Rectangle Style="{StaticResource GroupDivider}" />
+                                <TextBlock Text="Deliver" Style="{StaticResource GroupLabel}" />
+                                <Button x:Name="BtnDriverPackage" Content="Package..." Style="{StaticResource ActionButton}" ToolTip="Extract the downloaded packs and create the driver packages in ConfigMgr" />
+                            </WrapPanel>
+                        </DockPanel>
+                        <WrapPanel Margin="0,2,0,2">
+                            <TextBlock Text="Run on" Margin="0,0,6,6" VerticalAlignment="Center" />
+                            <ComboBox x:Name="DriverRunScope" AutomationProperties.Name="Run driver stages on" Width="160" Margin="0,0,10,6" VerticalAlignment="Center" ToolTip="All models: those the stage applies to (e.g. Download only takes models with an update). Selected models: only those, even when up to date." />
+                            <CheckBox x:Name="ChkDriverForce" Content="Force" Margin="0,0,6,6" VerticalAlignment="Center" ToolTip="Download a pack again even when it is already downloaded" />
+                            <Rectangle Style="{StaticResource GroupDivider}" />
+                            <TextBlock x:Name="DriverOsText" Margin="0,0,6,6" VerticalAlignment="Center" Opacity="0.8" ToolTip="Set on the Settings tab, Drivers hub section" />
+                        </WrapPanel>
+                        <TextBlock x:Name="DriverSummary" Margin="2,2,0,8" FontWeight="SemiBold" AutomationProperties.Name="Drivers summary" />
+                    </StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" MinWidth="360" />
+                            <ColumnDefinition Width="7" />
+                            <ColumnDefinition Width="420" MinWidth="260" />
+                        </Grid.ColumnDefinitions>
+                        <DataGrid x:Name="DriverGrid" Grid.Column="0" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Extended"
+                                  CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="None" AutomationProperties.Name="Driver models" AlternationCount="2" RowStyle="{StaticResource BandedRow}" CellStyle="{StaticResource BandedCell}" ColumnHeaderStyle="{StaticResource BandedHeader}">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Make" Binding="{Binding Make}" />
+                                <DataGridTextColumn Header="Model" Binding="{Binding Model}" FontWeight="SemiBold" />
+                                <DataGridTextColumn Header="OS" Binding="{Binding Os}" />
+                                <DataGridTextColumn Header="Devices" Binding="{Binding Devices}" />
+                                <DataGridTextColumn Header="Status" Binding="{Binding StatusText}" ElementStyle="{StaticResource StatusCell}" />
+                                <DataGridTextColumn Header="Next step" Binding="{Binding Stage}" ElementStyle="{StaticResource StageText}" />
+                                <DataGridTextColumn Header="Latest pack" Binding="{Binding Latest}" MaxWidth="230" />
+                                <DataGridTextColumn Header="Released" Binding="{Binding Released}" />
+                                <DataGridTextColumn Header="Size (MB)" Binding="{Binding SizeMB}" />
+                                <DataGridTextColumn Header="Downloaded" Binding="{Binding Downloaded}" />
+                                <DataGridTextColumn Header="Packaged" Binding="{Binding Packaged}" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                        <GridSplitter x:Name="DriverSplitter" Grid.Column="1" HorizontalAlignment="Stretch" Style="{StaticResource PaneSplitter}" AutomationProperties.Name="Resize the details pane" />
+                        <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
+                            <StackPanel Margin="8,0,0,0" AutomationProperties.Name="Driver model details">
+                                <TextBlock x:Name="DriverDetailTitle" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Text="Select a model" />
+                                <TextBlock x:Name="DriverDetailSubtitle" TextWrapping="Wrap" Opacity="0.75" Margin="0,0,0,8" />
+                                <StackPanel x:Name="DriverDetailPanel" />
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+                </DockPanel>
+            </TabItem>
+
+            <!-- BIOS hub (UI-6): runs Invoke-AUPBiosHub.ps1 -->
+            <TabItem x:Name="BiosTab" Header="BIOS">
+                <DockPanel Margin="0,8,0,0">
+                    <StackPanel DockPanel.Dock="Top">
+                        <DockPanel LastChildFill="False">
+                            <Button x:Name="BtnBiosRefresh" DockPanel.Dock="Right" Content="Refresh" Style="{StaticResource ActionButton}" Margin="6,0,0,6" ToolTip="Reload bios.json from the data folder (F5)" />
+                            <WrapPanel DockPanel.Dock="Left">
+                                <Button x:Name="BtnBiosProfile" Content="Add profile..." Style="{StaticResource ActionButton}" ToolTip="Add or update a profile from a profile JSON file or a Get-BiosSettings.ps1 export of a reference device. A changed profile gets the next version." />
+                                <Rectangle Style="{StaticResource GroupDivider}" />
+                                <TextBlock Text="Prepare" Style="{StaticResource GroupLabel}" />
+                                <Button x:Name="BtnBiosSimulate" Content="Simulate" Style="{StaticResource ActionButton}" ToolTip="Build each profile's package in a temp folder and run it with -Simulate as that vendor and as another vendor, with dummy passwords: shows every change and proves no password reaches the output or log. Nothing touches a BIOS." />
+                                <Rectangle Style="{StaticResource GroupDivider}" />
+                                <TextBlock Text="Deliver" Style="{StaticResource GroupLabel}" />
+                                <Button x:Name="BtnBiosPackage" Content="Package..." Style="{StaticResource ActionButton}" ToolTip="Build the packages (Dell: signed cctk.exe), check them for your stored passwords, create them in ConfigMgr and distribute them" />
+                                <Controls:DropDownButton x:Name="DdBiosPasswords" Content="Passwords" Style="{StaticResource CommandMenu}" ToolTip="The masked collection variables that give task sequences the BIOS passwords">
+                                    <Controls:DropDownButton.Items>
+                                        <MenuItem x:Name="MnuBiosPasswordPreview" Header="Preview (no change)" ToolTip="Show what Set would change on the collection, without changing it" />
+                                        <MenuItem x:Name="MnuBiosPasswordSet" Header="Set on collection..." ToolTip="Write your stored BIOS passwords (Settings, Your keys) to the BIOS password collection as masked variables" />
+                                        <MenuItem x:Name="MnuBiosPasswordRemove" Header="Remove from collection..." ToolTip="Delete the password variables from the collection" />
+                                    </Controls:DropDownButton.Items>
+                                </Controls:DropDownButton>
+                            </WrapPanel>
+                        </DockPanel>
+                        <WrapPanel Margin="0,2,0,2">
+                            <TextBlock Text="Run on" Margin="0,0,6,6" VerticalAlignment="Center" />
+                            <ComboBox x:Name="BiosRunScope" AutomationProperties.Name="Run BIOS stages on" Width="160" Margin="0,0,10,6" VerticalAlignment="Center" ToolTip="All profiles: Package takes only new or changed ones. Selected profiles: only those, and Package builds them again." />
+                            <Rectangle Style="{StaticResource GroupDivider}" />
+                            <TextBlock x:Name="BiosCollectionText" Margin="0,0,6,6" VerticalAlignment="Center" Opacity="0.8" ToolTip="Set on the Settings tab, BIOS hub section" />
+                        </WrapPanel>
+                        <TextBlock x:Name="BiosSummary" Margin="2,2,0,8" FontWeight="SemiBold" AutomationProperties.Name="BIOS summary" />
+                    </StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" MinWidth="360" />
+                            <ColumnDefinition Width="7" />
+                            <ColumnDefinition Width="460" MinWidth="260" />
+                        </Grid.ColumnDefinitions>
+                        <DataGrid x:Name="BiosGrid" Grid.Column="0" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Extended"
+                                  CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="None" AutomationProperties.Name="BIOS profiles" AlternationCount="2" RowStyle="{StaticResource BandedRow}" CellStyle="{StaticResource BandedCell}" ColumnHeaderStyle="{StaticResource BandedHeader}">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Profile" Binding="{Binding Name}" FontWeight="SemiBold" />
+                                <DataGridTextColumn Header="Vendor" Binding="{Binding Vendor}" />
+                                <DataGridTextColumn Header="Version" Binding="{Binding Version}" />
+                                <DataGridTextColumn Header="Settings" Binding="{Binding SettingCount}" />
+                                <DataGridTextColumn Header="Password" Binding="{Binding Password}" />
+                                <DataGridTextColumn Header="Status" Binding="{Binding Stage}" ElementStyle="{StaticResource StageText}" />
+                                <DataGridTextColumn Header="Package" Binding="{Binding Packaged}" />
+                                <DataGridTextColumn Header="Changed (UTC)" Binding="{Binding Changed}" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                        <GridSplitter x:Name="BiosSplitter" Grid.Column="1" HorizontalAlignment="Stretch" Style="{StaticResource PaneSplitter}" AutomationProperties.Name="Resize the details pane" />
+                        <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
+                            <StackPanel Margin="8,0,0,0" AutomationProperties.Name="BIOS profile details">
+                                <TextBlock x:Name="BiosDetailTitle" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Text="Select a profile" />
+                                <TextBlock x:Name="BiosDetailSubtitle" TextWrapping="Wrap" Opacity="0.75" Margin="0,0,0,8" />
+                                <StackPanel x:Name="BiosDetailPanel" />
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+                </DockPanel>
+            </TabItem>
+
+            <TabItem x:Name="SettingsTab" Header="Settings">
                 <DockPanel Margin="0,8,0,0">
                     <WrapPanel DockPanel.Dock="Top">
-                        <Button x:Name="BtnSaveSettings" Content="Save settings" Style="{StaticResource AccentButton}" />
-                        <Button x:Name="BtnReloadSettings" Content="Reload" Style="{StaticResource ActionButton}" />
+                        <Button x:Name="BtnSaveSettings" Content="Save settings" Style="{StaticResource AccentButton}" ToolTip="Saves the shared settings in the data folder (Admin role)" />
+                        <Button x:Name="BtnReloadSettings" Content="Reload" Style="{StaticResource ActionButton}" ToolTip="Reads the settings again; unsaved changes are discarded" />
+                        <Border x:Name="SettingsDirty" Style="{StaticResource Badge}" Background="#B4530F" Margin="6,0,10,0" VerticalAlignment="Center" Visibility="Collapsed">
+                            <TextBlock x:Name="SettingsDirtyText" Foreground="White" FontWeight="SemiBold" />
+                        </Border>
+                        <Rectangle Style="{StaticResource GroupDivider}" Height="26" Margin="6,0,12,0" />
                         <Button x:Name="BtnTestSite" Content="Test ConfigMgr connection" Style="{StaticResource ActionButton}" ToolTip="Checks the site, content share access, DP group and collections. Changes nothing." />
+                        <Button x:Name="BtnConnectivity" Content="Test internet access" Style="{StaticResource ActionButton}" ToolTip="Tests, as your account, every website the tool uses (version sources, CVE data, driver and BIOS catalogs, and the download sites of your apps). Changes nothing." />
                         <Button x:Name="BtnDataFolder" Content="Change data folder..." Style="{StaticResource ActionButton}" ToolTip="Use another data folder, e.g. a shared one on a file share, and remember it for you" />
-                        <TextBlock x:Name="DataPathText" Margin="12,5,0,0" Foreground="{DynamicResource MahApps.Brushes.Gray1}" />
+                        <TextBlock x:Name="DataPathText" Margin="12,5,0,0" VerticalAlignment="Center" Foreground="{DynamicResource MahApps.Brushes.Gray1}" />
                     </WrapPanel>
-                    <GroupBox DockPanel.Dock="Top" Header="Your keys (stored for you only, encrypted with Windows DPAPI in your profile, never on the share)" Margin="0,4,16,4" MaxWidth="1000" HorizontalAlignment="Left">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="220" /><ColumnDefinition Width="380" /><ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <TextBlock Text="SMTP_PASSWORD" Grid.Row="2" VerticalAlignment="Center" />
-                            <PasswordBox x:Name="KeySmtp" Grid.Row="2" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="Only for an SMTP relay that needs a login (SmtpUser)" />
-                            <TextBlock x:Name="KeySmtpState" Grid.Row="2" Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center" Opacity="0.7" />
-                            <TextBlock Text="GITHUB_TOKEN" VerticalAlignment="Center" />
-                            <PasswordBox x:Name="KeyGitHub" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="GitHub token (raises the API limit)" />
-                            <TextBlock x:Name="KeyGitHubState" Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center" Opacity="0.7" />
-                            <TextBlock Text="NVD_API_KEY" Grid.Row="1" VerticalAlignment="Center" />
-                            <PasswordBox x:Name="KeyNvd" Grid.Row="1" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="NVD API key (about ten times faster CVE lookups)" />
-                            <TextBlock x:Name="KeyNvdState" Grid.Row="1" Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center" Opacity="0.7" />
-                            <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Margin="0,6,0,0">
-                                <Button x:Name="BtnSaveKeys" Content="Save keys" Style="{StaticResource AccentButton}" ToolTip="Saves the keys you typed; empty boxes leave stored keys as they are" />
-                                <Button x:Name="BtnRemoveKeys" Content="Remove my keys" Style="{StaticResource ActionButton}" />
+                    <ListBox x:Name="SettingsNav" DockPanel.Dock="Left" Width="200" Margin="0,10,12,0" BorderThickness="0,0,1,0" BorderBrush="{DynamicResource MahApps.Brushes.Gray8}" AutomationProperties.Name="Settings sections" />
+                    <!-- The settings sections and Help share the space right of the list -->
+                    <Grid>
+                    <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0">
+                        <StackPanel Margin="0,0,16,8" MaxWidth="900" HorizontalAlignment="Left">
+                            <StackPanel x:Name="KeysSection" Visibility="Collapsed">
+                                <TextBlock Text="Your keys" FontSize="16" FontWeight="SemiBold" Margin="0,4,0,2" />
+                                <TextBlock TextWrapping="Wrap" Opacity="0.7" Margin="0,0,0,8" Text="Stored for you only, encrypted with Windows DPAPI in your profile, never in the shared data folder. Type a key and Save keys; empty boxes leave stored keys as they are." />
+                                <StackPanel x:Name="KeysPanel" />
+                                <StackPanel Orientation="Horizontal" Margin="220,8,0,0">
+                                    <Button x:Name="BtnSaveKeys" Content="Save keys" Style="{StaticResource AccentButton}" ToolTip="Saves the keys you typed; empty boxes leave stored keys as they are" />
+                                    <Button x:Name="BtnRemoveKeys" Content="Remove all my keys" Style="{StaticResource ActionButton}" ToolTip="Removes every key you have stored" />
+                                </StackPanel>
                             </StackPanel>
-                        </Grid>
-                    </GroupBox>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto">
-                        <StackPanel x:Name="SettingsPanel" Margin="0,4,16,0" MaxWidth="1000" HorizontalAlignment="Left" />
+                            <StackPanel x:Name="SettingsPanel" />
+                        </StackPanel>
                     </ScrollViewer>
+                    <!-- Help (last in the section list): Instructions, FAQ and About, or the instructions document -->
+                    <Grid x:Name="HelpHost" Visibility="Collapsed">
+                        <ScrollViewer x:Name="HelpOverview" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0">
+                            <StackPanel Margin="0,0,16,8" MaxWidth="900" HorizontalAlignment="Left" AutomationProperties.Name="Help">
+                                <TextBlock Text="Instructions" Style="{StaticResource HelpHeading}" Margin="0,4,0,2" />
+                                <TextBlock TextWrapping="Wrap" Opacity="0.75" Margin="0,0,0,8" Text="A short guide to every tab, button, menu, column and setting, with the usual workflow from import to promotion." />
+                                <StackPanel Orientation="Horizontal">
+                                    <Button x:Name="BtnShowInstructions" Content="Open instructions" Style="{StaticResource AccentButton}" ToolTip="Show INSTRUCTIONS.md here, formatted" />
+                                    <TextBlock x:Name="InstructionsPath" VerticalAlignment="Center" Margin="6,0,0,6" Opacity="0.6" FontSize="11" />
+                                </StackPanel>
+
+                                <TextBlock Text="FAQ" Style="{StaticResource HelpHeading}" />
+                                <StackPanel x:Name="FaqPanel" AutomationProperties.Name="Frequently asked questions" />
+                                <TextBlock Text="Ask a question" FontWeight="SemiBold" FontSize="13.5" Margin="0,14,0,2" />
+                                <TextBlock TextWrapping="Wrap" Opacity="0.75" Margin="0,0,0,6" Text="Not answered above? Your question is saved in the data folder for an Admin to review, with your name and the time. Everyone using this data folder can read the questions and answers below." />
+                                <TextBox x:Name="QuestionBox" Height="70" Width="620" HorizontalAlignment="Left" AcceptsReturn="True" TextWrapping="Wrap" MaxLength="2000"
+                                         VerticalScrollBarVisibility="Auto" Controls:TextBoxHelper.Watermark="Type your question" AutomationProperties.Name="Your question" />
+                                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                    <Button x:Name="BtnSubmitQuestion" Content="Submit question" Style="{StaticResource ActionButton}" ToolTip="Save the question for an Admin to review" />
+                                    <TextBlock x:Name="QuestionStatus" VerticalAlignment="Center" Margin="6,0,0,6" Opacity="0.8" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <DockPanel Margin="0,12,0,4" LastChildFill="False">
+                                    <TextBlock x:Name="QuestionsHeader" Text="Submitted questions" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center" />
+                                    <CheckBox x:Name="ChkShowAnswered" Content="Show answered" Margin="16,0,0,0" VerticalAlignment="Center" ToolTip="Also list the questions an Admin has answered" />
+                                </DockPanel>
+                                <StackPanel x:Name="QuestionsPanel" AutomationProperties.Name="Submitted questions" />
+
+                                <TextBlock Text="About" Style="{StaticResource HelpHeading}" />
+                                <Grid x:Name="AboutGrid" Margin="0,2,0,0" AutomationProperties.Name="About">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="140" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Grid.Row="0" Text="Application" Opacity="0.75" Margin="0,2" />
+                                    <TextBlock Grid.Row="0" Grid.Column="1" x:Name="AboutName" FontWeight="SemiBold" Margin="0,2" />
+                                    <TextBlock Grid.Row="1" Text="Author" Opacity="0.75" Margin="0,2" />
+                                    <TextBlock Grid.Row="1" Grid.Column="1" x:Name="AboutAuthor" Margin="0,2" />
+                                    <TextBlock Grid.Row="2" Text="Version" Opacity="0.75" Margin="0,2" />
+                                    <TextBlock Grid.Row="2" Grid.Column="1" x:Name="AboutVersion" Margin="0,2" />
+                                    <TextBlock Grid.Row="3" Text="Version date" Opacity="0.75" Margin="0,2" />
+                                    <TextBlock Grid.Row="3" Grid.Column="1" x:Name="AboutDate" Margin="0,2" />
+                                </Grid>
+                            </StackPanel>
+                        </ScrollViewer>
+                        <DockPanel x:Name="HelpDocument" Visibility="Collapsed" Margin="0,6,0,0">
+                            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
+                                <Button x:Name="BtnHelpBack" Content="Back to Help" Style="{StaticResource ActionButton}" ToolTip="Back to Instructions, FAQ and About" />
+                                <TextBlock x:Name="HelpDocTitle" VerticalAlignment="Center" Margin="8,0,0,6" Opacity="0.7" TextTrimming="CharacterEllipsis" />
+                            </DockPanel>
+                            <FlowDocumentScrollViewer x:Name="HelpViewer" IsToolBarVisible="False" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Instructions" />
+                        </DockPanel>
+                    </Grid>
+                    </Grid>
                 </DockPanel>
             </TabItem>
 
             <TabItem Header="Audit log">
-                <DataGrid x:Name="AuditGrid" Margin="0,8,0,0" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="Horizontal">
+                <DataGrid x:Name="AuditGrid" Margin="0,8,0,0" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="None" AutomationProperties.Name="Audit log" AlternationCount="2" RowStyle="{StaticResource BandedRow}" CellStyle="{StaticResource BandedCell}" ColumnHeaderStyle="{StaticResource BandedHeader}">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Time (UTC)" Binding="{Binding Time}" />
                         <DataGridTextColumn Header="User" Binding="{Binding User}" />
@@ -213,18 +823,25 @@
             </TabItem>
         </TabControl>
 
-        <GridSplitter Grid.Row="1" HorizontalAlignment="Stretch" />
-
-        <DockPanel Grid.Row="2">
-            <DockPanel DockPanel.Dock="Top" Margin="0,4,0,4">
-                <Controls:ProgressRing x:Name="Busy" Width="18" Height="18" IsActive="False" Margin="0,0,8,0" />
-                <Button x:Name="BtnCancel" Content="Cancel" DockPanel.Dock="Right" IsEnabled="False" Style="{StaticResource ActionButton}" Margin="6,0,0,0" />
-                <Button x:Name="BtnClearLog" Content="Clear log" DockPanel.Dock="Right" Style="{StaticResource ActionButton}" Margin="6,0,0,0" />
-                <TextBlock x:Name="RoleText" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,6,0" Opacity="0.8" />
-                <TextBlock x:Name="LockText" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,6,0" Foreground="#E0782A" />
+        <!-- Status bar: run state, per-app progress, lock and role; the log opens below it -->
+        <DockPanel Grid.Row="1" Margin="0,4,0,4">
+            <Controls:ProgressRing x:Name="Busy" Width="18" Height="18" IsActive="False" Margin="0,0,8,0" AutomationProperties.Name="Run in progress" />
+            <Button x:Name="BtnCancel" Content="Cancel run" DockPanel.Dock="Right" IsEnabled="False" Style="{StaticResource ActionButton}" Margin="6,0,0,0" ToolTip="Stop the running stage (Esc)" />
+            <Button x:Name="LogToggle" Content="Show log" DockPanel.Dock="Right" Margin="6,0,0,0" Style="{StaticResource ActionButton}" ToolTip="Show or hide the run log. It opens by itself when a run starts." />
+            <Button x:Name="BtnClearLog" Content="Clear log" DockPanel.Dock="Right" Margin="6,0,0,0" Style="{StaticResource ActionButton}" Visibility="Collapsed" />
+            <TextBlock x:Name="RoleText" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,6,0" Opacity="0.8" />
+            <TextBlock x:Name="LockText" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,6,0" Foreground="{DynamicResource AUP.Brushes.Warn}" />
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <TextBlock x:Name="StatusText" VerticalAlignment="Center" Text="Ready" />
-            </DockPanel>
-            <TextBox x:Name="LogBox" IsReadOnly="True" FontFamily="Consolas" FontSize="11.5" VerticalScrollBarVisibility="Auto"
+                <ProgressBar x:Name="RunProgress" AutomationProperties.Name="Run progress" Width="160" Height="8" Margin="12,0,8,0" Minimum="0" Maximum="100" VerticalAlignment="Center" Visibility="Collapsed" />
+                <TextBlock x:Name="ProgressText" VerticalAlignment="Center" Opacity="0.85" TextTrimming="CharacterEllipsis" MaxWidth="520" />
+            </StackPanel>
+        </DockPanel>
+
+        <GridSplitter x:Name="LogSplitter" Grid.Row="2" HorizontalAlignment="Stretch" Visibility="Collapsed" Style="{StaticResource LogSplitterStyle}" AutomationProperties.Name="Resize the log" />
+
+        <DockPanel x:Name="LogPanel" Grid.Row="3" Visibility="Collapsed">
+            <TextBox x:Name="LogBox" AutomationProperties.Name="Run log" IsReadOnly="True" FontFamily="Consolas" FontSize="11.5" VerticalScrollBarVisibility="Auto"
                      HorizontalScrollBarVisibility="Auto" TextWrapping="NoWrap" />
         </DockPanel>
     </Grid>

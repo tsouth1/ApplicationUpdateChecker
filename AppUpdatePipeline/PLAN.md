@@ -588,6 +588,127 @@ A cached rerun takes about 0.3 s per app.
 - **Masked variables in CHQ:** not created, to avoid storing a password on a lab collection without your say. Run `-Stage Password -WhatIf`, then without `-WhatIf`.
 - **Setting names in the examples** follow vendor documentation; models differ, so take names and values from a `Get-BiosSettings.ps1` export.
 - **Security notes:** cctk receives the password on its command line, which local administrators and SYSTEM on the device can see while it runs; HP and Lenovo get it through WMI. Task sequence logs never contain it because the variables are masked and the scripts redact.
+
+## UI refinement (branch `ui-refinement`, planned 2026-12-05)
+
+Goal: make the GUI easier to read and use at catalog scale without changing behaviour. View-only: the catalog, settings files and CLI parameters do not change, so rollback is reverting the branch. Constraints: Windows PowerShell 5.1, WPF and the bundled MahApps 2.4.10 only (no new dependencies); role gating, the shared lock and Run on All/Selected/Visible keep working. Each phase ends with Pester tests and rendered screenshots (light and dark) and waits for review.
+
+Findings from the screenshots of the phase 5 GUI: about 25 equal-weight buttons on three rows with app-level and catalog-level actions mixed; 22 grid columns with raw values (`UpdateAvailable`, `True`/`False`) and internal ids; the detail pane is a monospaced text dump; the log pane is always 200 px; Settings shows raw key names with no section navigation; the tab headers are very large.
+
+| Phase | Scope | Status |
+|---|---|---|
+| UI-1. Toolbar and layout | Command bar grouped by workflow (Catalog, Prepare with Check to Package as the main action, Deliver, Tools); Run on, Force and the filter box in their own row; smaller tab headers; collapsible log pane that opens when a stage starts and shows per-app progress | **Committed** (2e44bfc); see [UI-1 notes](#ui-1-notes) |
+| UI-2. Grid readability | Display name; friendly status badges; KEV badge only when true; one compact pipeline step column replacing Downloaded to Promoted; column presets (Overview, Security, Pipeline, All) and a column chooser; summary strip ("7 updates · 4 KEV · 2 overdue") whose counts apply the matching column filter | **Committed** (7f2ad43); see [UI-2 notes](#ui-2-notes) |
+| UI-3. Detail pane | Sectioned key/value cards (Version, CVEs, Download, Scan, Package, Deployment); CVE list with severity and KEV markers and NVD links; copy buttons for paths; **the selected-app actions (Approve switches, Override scan, Supersede, Promote) move here** | **Committed**; see [UI-3 notes](#ui-3-notes) |
+| UI-4. Settings | Section navigation; friendly labels with the raw key as tooltip; unsaved-changes marker and prompt; calmer keys box with the BIOS keys added | **Committed**; see [UI-4 notes](#ui-4-notes) |
+| UI-5. Polish and accessibility | Shortcuts (F5, Ctrl+F, Esc cancels a run), AutomationProperties names, state never shown by colour alone, theme toggle fix, 125%/150% DPI check, refreshed `docs/screenshots` and README; **added 2026-12-06:** darker static button colours per theme, banded grid rows, filter box tooltip, Settings **Help** section (Instructions with `INSTRUCTIONS.md` rendered inline, FAQ with question submission, About) | **Merged** to main (PR #8: d12005a, docs 39441ca); see UI-5 notes |
+| UI-6. Drivers and BIOS tabs (optional) | GUI tabs for the hubs (see TODO.md) | **Merged** to main (PR #9: b1a1a3b); see [UI-6 notes](#ui-6-notes) |
+
+**User decisions (2026-12-05):** start with UI-1 and UI-2; the grid opens on the Overview preset and **remembers the last preset per user** (filters are still not remembered); the selected-app actions move into the detail pane (not kept in the toolbar too).
+
+### UI-1 notes
+
+**Built 2026-12-05:**
+- Command bar: **Catalog** menu (Import CSV, Import from ConfigMgr, Export CSV, Send reminders), **Prepare** (Check, CVE check, Check to Package as the accent button, **Single steps** menu with Download, Scan, Analyze, Package), **Deliver** (Lab test, Publish, Test); Refresh on the right. There is no separate Tools menu: Send reminders was its only item, so it is in the Catalog menu. Deliver stays as three buttons, as menus would hide the stages that change ConfigMgr.
+- Second row: Run on, Force | filter box, Clear filters | Show excluded, Exclude selected.
+- Approve switches, Override scan, Supersede and Promote are at the top of the detail pane, shown only with an app selected. The one-app actions are disabled when several apps are selected.
+- Role and run gating covers the menu items (`Mnu*`, through `$script:ActionControls`); a menu is disabled when none of its items is allowed.
+- Status bar: run text, a progress bar with "Stage: 3 of 7: App", lock, role, Show/Hide log, Clear log (while the log is open), Cancel run. The log is hidden at start, opens when a run starts, and keeps the height it was dragged to.
+- Per-app progress: new `Write-AUPProgress` in AUP.Core (Write-Progress with the fixed Id 7801, so a console shows a bar too) in the Check, Download, Scan, Analyze, Package, Publish, CVE and Lab test loops, ending with `-Completed`. The GUI reads only that Id from the run's progress stream, not e.g. web-request progress.
+- Smaller tab headers (17 pt).
+
+**Verified:** 520 Pester tests pass in Windows PowerShell 5.1 (7 new). Rendered light and dark, idle and during a run; enablement checked for Admin, Viewer (only Export CSV), during a run, and with two apps selected. A real Scan run through the GUI job showed "Scan: 1 of 7: 7-Zip" to "7 of 7: Git" and cleared at the end.
+
+**Not verified:** clicking through the menus on a desktop session (renders were offscreen); the `docs/screenshots` images still show the old layout (refreshed in UI-5).
+
+Committed as 2e44bfc.
+
+### UI-2 notes
+
+**Built 2026-12-05 (GUI only; `Get-AUPCatalogStatus` and the CLI Status stage are unchanged):**
+- `ConvertTo-AUPGuiRow` adds display fields to each status row: `StatusText` (Update available, Up to date, Unknown version, No source found, Source broken, Not checked), `Exploited` and `OverdueText` (Yes/No), `Steps`, `Stage`, `StageLevel` and `Attention`. Column filters and the filter box use these fields, so their value lists read the same as the cells.
+- **Pipeline column:** seven dots (Download, Scan, Approve, Package, Publish, Test, Promote): filled green when done, hollow when to do, orange or red for a problem, accent while testing; each has a tooltip. The text is the first step not done: a problem (Scan blocked, Scan: review, Needs approval, Test failed, Lab test failed, Test inconclusive, Testing) or the next step (To download ... To promote), else Promoted. A step only counts for the **latest** version (scan and approval of the downloaded latest installer, a test of the published latest version), so old results never look done. Blank for apps without an update.
+- Columns: **App** (display name) first; Id only in All. KEV and Overdue are badges shown only when true. Publisher is capped at 170 px.
+- **View** presets: Overview (Deployed, Latest, Status, Pipeline, Max CVSS, KEV, Days, Overdue), Security (adds CVEs and Fixed, drops Pipeline), Pipeline (Latest, Status, Pipeline and the stage columns), All; Exclude and App always show. Publisher is left out of Overview and Security so they fit a 1440 px window next to the detail pane. The preset is remembered per user in `HKCU:\Software\AppUpdatePipeline\GridPreset` (like the theme); the **Columns** menu ticks single columns, which makes the view Custom for the session without changing the remembered preset. Filters are still not remembered.
+- **Summary chips:** app count, Updates available, Known exploited, Overdue, Needs action (a failed or to-review step), Source problems; counted over apps that are not excluded, hidden at 0 unless on. A chip toggles its filter (replacing another filter on the same column) and lights up while it is on; "Showing 4 of 7" appears whenever filters limit the grid. Filters on columns the view hides still apply; the chips, "Showing x of y" and Clear filters show and remove them.
+
+**Verified:** 526 Pester tests pass in Windows PowerShell 5.1 (6 new). Rendered Overview, Pipeline with the KEV chip on, and Security in dark; chip on/off, preset save and restore across a reopen, and the Columns menu (Custom, saved preset kept) checked live; the test `GridPreset` value was removed afterwards.
+
+**Not verified:** a catalog with blocked scans, failed tests or source problems (the demo data has one Review scan only); clicking on a desktop session.
+
+**Found for UI-3:** with no app selected the recipe box keeps the previous app's values (disabled). Pre-existing; to fix with the detail pane rework.
+
+Committed as 7f2ad43.
+
+### UI-3 notes
+
+**Built 2026-12-05:**
+- `Get-AUPAppDetailSections` builds the pane as sections of rows (Label, Value, Kind Text/Code/Path/Cve, Level Fail/Warn/Done); `Get-AUPAppDetailText` (Copy details) is built from the same sections, so the two never differ.
+- Layout: title with **Copy details**; a subtitle (publisher · deployed -> latest · status · pipeline stage); the action buttons; then sections with a heading and rule and label / value rows. Values are borderless read-only text boxes (selectable), monospaced for ids, hashes, switches, detection and CPE, coloured by level. Paths have **Copy** and **Open** (File Explorer, with the file selected). CVEs: id linked to its NVD page, CVSS / severity / EPSS coloured by severity, **KEV** in bold red.
+- Section order: **Last errors** (red, first), Version, CVEs, Download, Scan, Analysis, Package and publish, Testing, App (id, publisher, ConfigMgr name, lookup ids). A check error while another source still found the version is shown as an orange **Lookup notes** row under Version, not as a last error.
+- Actions (`Get-AUPGuiAppActions`): Approve only when the analysis needs approval (not for MSI), highlighted while unapproved; Override only for a Blocked or Review scan, highlighted; Supersede and Promote only once published, Promote highlighted after a passed test that is not promoted yet. Disabled buttons show why on hover (also "Needs the Admin role." and "select only one").
+- The recipe box is hidden with no app selected (it kept the previous app's values) and its header is no longer upper-case.
+- **Bug fixed:** a single last error was shown as two letters ("C / h"), because a one-element list of pairs was unrolled; the errors are objects now. It was in the old text pane too.
+- The "·" separator is built with `[char]0x00B7`: the module has no BOM, so Windows PowerShell 5.1 would misread a literal non-ASCII character.
+
+**Verified:** 530 Pester tests pass in Windows PowerShell 5.1 (4 new). Rendered the demo catalog and a copy with injected problems (blocked scan, unapproved switches, failed test, broken Web source, download error), light and dark. Action enablement and highlight checked for each; Copy details and a path Copy checked through the clipboard; Operator sees Override disabled with "Needs the Admin role.".
+
+**Not verified:** the Open button and NVD links (they start Explorer and the browser); clicking on a desktop session.
+
+### UI-4 notes
+
+**Built 2026-12-06:**
+- **Sections:** a list on the left (`SettingsNav`) shows one section at a time: the setting groups in `$script:SettingGroups` order, each with a one-line description, then **Your keys** set apart at the end. Reload keeps the section you were on. `LockStaleMinutes` moved into Shared mode (it made Shared mode appear twice).
+- **Labels:** every field has a `Label` ("Overdue after (days)"); the setting key is the tooltip of the label and the input, and validation errors name both ("Overdue after (days) (ReviewEveryDays) must be ..."). Help text sits under the input; inputs are sized by kind (numbers narrow, text 480 px). Inputs carry AutomationProperties Name and HelpText.
+- **Unsaved changes:** `Get-AUPSettingsChanges` compares the form with the settings it was built from, ignoring spacing the save drops (list commas, JSON whitespace), so undoing an edit clears its mark. Changed labels turn accent and bold with a dot; their section shows a count; the tab header shows a dot; an orange badge next to Save settings shows the count, with the changed names as tooltip. **Reload**, **Change data folder** and closing the window ask before discarding.
+- **Save writes only changed settings** onto the settings as they are on disk now, so someone else's change to another setting in shared mode is no longer overwritten with the old form value. The audit entry and log name the changed keys; with nothing changed nothing is written.
+- **Your keys:** rows built from `$script:KeyFields` (GitHub token, NVD API key, SMTP password, BIOS password, New BIOS password) with help, a "Stored" / "Not stored" state and a per-key **Remove**. **Remove all my keys** asks about exactly the keys stored (it used to name two and remove three).
+- **Bug fixed (per-user preferences):** `New-Item -Force` on an existing registry key recreates it empty, so switching the theme forgot the remembered data folder and grid view, picking a grid view (UI-2) forgot the theme and data folder, and changing the data folder forgot both. All three now use `Set-AUPUserPreference` (AUP.Shared), which creates the key only when missing.
+
+**Verified:** 538 Pester tests (8 new); one run had the connectivity test's DNS lookup time out on this machine, and it passed on a re-run. Rendered light and dark on a copy of the demo data: section switching, marks after three edits and after undoing one, the discard prompt text, Save writing only the two changed settings while keeping an SMTP port saved on disk meanwhile, and the keys section with stored keys (stub).
+
+**Not verified:** the discard prompts as dialogs and Save keys / Remove on a desktop session (modal dialogs and your real key store).
+
+### UI-5 scope
+
+Original items: shortcuts (F5 refresh, Ctrl+F filter box, Esc cancels a run after a confirm); AutomationProperties names on the command bar, menus, grids, filter box, chips, detail pane buttons and status bar; state never shown by colour alone (pipeline dots get a distinct glyph per state; badges, active chips and unsaved marks checked); theme toggle fix (the `Toggled` handler is wired before the starting `IsOn` is set, so a one-off `-Dark` saves Dark as the user's theme; set the state first, then wire the handler, with a test); 125% and 150% DPI renders; refreshed `docs/screenshots` and README.
+
+**Added by the user (2026-12-06):**
+- **Button colours:** buttons get a static, contrasting darker fill for the current theme (light and dark), not only a hover colour. The accent button (Check to Package) and highlighted detail pane actions stay distinguishable; disabled buttons stay visibly disabled; text contrast at least 4.5:1.
+- **Banded rows:** the Applications grid **and** the Audit log grid get alternating row colours, like an Excel table style, from theme brushes so they follow light/dark. Selection, hover and the status cell colours must still read clearly on both bands.
+- **Filter box tooltip:** a short hover text saying what the box does (narrows the grid to apps whose visible values contain the text, combined with the column filters, not case-sensitive) and how to use it (type part of a name, publisher, version or status; Clear filters or Esc empties it).
+- **Help section** in Settings, below Your keys in the section list, with three parts in the right pane:
+  - **Instructions:** a button that shows `AppUpdatePipeline\INSTRUCTIONS.md` (new, committed) inline. Rendered by a built-in Markdown-to-FlowDocument converter in AUP.Gui (headings, paragraphs, bold/italic, inline code, code blocks, bullet and numbered lists, tables, links, horizontal rules) using theme brushes; no new DLLs (user decision). Pester tests for the converter. INSTRUCTIONS.md gives short, clear explanations of every tab, section, button, menu, column, chip and setting group.
+  - **FAQ:** a few example questions and answers, and a box to submit a question. Questions are appended to `questions.jsonl` in the data folder (user, time, text, status), with an audit entry; any role can submit; Admins see open questions in the Help pane and can mark them answered (user decision). Uses the shared lock like other data-folder writes.
+  - **About:** app name, author, version and version date, read from one place in the code: **AppUpdatePipeline**, author **TSouth**, version **1.0**, date **2026-12-06** (user decision).
+
+### UI-5 notes
+
+**In progress (2026-12-06), not committed:** built and tested (553 Pester tests pass): flat filled buttons with theme brushes (AUP.Brushes.* in MainWindow.xaml, swapped by Set-AUPGuiThemeBrushes), banded rows and tinted headers in both grids, status colours as theme brushes (contrast >= 4.5:1, tested), pipeline step shapes, chip tick, AutomationProperties names, filter box tooltip (`$script:FilterBoxHelp`; [ and ] literal), F5 / Ctrl+F / Esc, theme toggle fix (start theme applied with -NoSave before the switch is wired), window fits the work area, Save-AUPGuiScreenshot -Dpi, Settings > Help (INSTRUCTIONS.md rendered by ConvertFrom-AUPMarkdown + ConvertTo-AUPGuiFlowDocument, FAQ, questions.jsonl via Add-AUPQuestion / Get-AUPQuestions / Set-AUPQuestionAnswered in AUP.Catalog, append-only with AppendData rights, no lock; roles Question=Viewer, AnswerQuestion=Admin; ACL commands give Viewers (RX,AD) on questions.jsonl), About from Get-AUPAppInfo (AUP.Core). Renders checked light/dark, problem catalog, 125%/150%.
+
+Code committed as d12005a (2026-12-06) and pushed to origin/ui-refinement.
+
+**Docs (2026-12-06, after d12005a):** `docs/screenshots` re-rendered offscreen from a copy of the demo catalog at 1440x900 (12 refreshed, new `help.png` and `instructions.png`; the approve-switches and override-scan dialogs are unchanged). The scratchpad path is shown as `C:\AUPDemo`. `running-stage` / `stage-finished` come from a real Scan run through the window; `catalog-in-use` from a second process holding the lock as "Check,Download (scheduled task)"; `viewer-role` from settings with AdminGroups/OperatorGroups set to the AUP-Test groups this account is not in. README GUI section: Settings > Help, theme, keyboard and accessibility bullets, and captions rewritten for the current layout.
+
+**Not verified:** desktop check of Esc in the filter box (offscreen windows get no keyboard focus).
+
+**Status:** Merged to main with PR #8 (2026-12-07).
+
+### UI-6 notes
+
+**Built 2026-12-06 on branch `ui-6-hub-tabs` (off `ui-refinement`, so PR #8 stays as it is). GUI only: the hubs, their scripts, stores and roles are unchanged.** Committed as b1a1a3b and merged to main with PR #9 (2026-12-07).
+- **Tabs:** Applications, **Drivers**, **BIOS**, Settings, Audit log. Each hub tab has a command bar in the same groups as Applications, its own **Run on** (All / Selected; no filters), a summary line, a banded grid and a sectioned detail pane (`Update-AUPGuiDetailPanel -Panel`).
+- **Actions** are entries of `$script:Actions` with `Script` (App, Drivers, Bios), `IdParameter` (`ModelId`, `ProfileId`), `Noun` and `NoForce`; `Invoke-AUPGuiAction` starts `Invoke-AUPDriverHub.ps1` or `Invoke-AUPBiosHub.ps1` in the same background job, with the same lock check, role gating (DriverImport/Check/Download for Operators, DriverPackage for Admins; BiosProfile/Simulate for Operators, BiosPackage/Password for Admins), confirmations and log.
+  - Drivers: **Models** menu (Import from ConfigMgr, Add model... asking make, model and an optional system ID apart, because some model names start with the make: *Dell Pro 14 PC14255*), Check, Download (Force), Package... (confirm).
+  - BIOS: Add profile... (profile JSON, or a `Get-BiosSettings.ps1` export: then name, settings to keep and ChangePassword are asked), Simulate, Package... (confirm), **Passwords** menu: Preview (`-WhatIf`), Set on collection... and Remove from collection... (confirm; needs `BiosPasswordCollection`).
+- **Rows:** drivers show status (Update available, Up to date, No pack found, Check failed, Not checked) and a **Next step** (To check, To download, To package, Packaged, Download failed, Package failed, No pack for this model); BIOS profiles show Not packaged / Changed since packaged / Packaged. A failed step heads the detail pane; "no pack" is a note suggesting the system ID. The BIOS detail pane lists the settings and whether this user's BIOS keys are stored and the collection is set.
+- The window reloads `drivers.json` and `bios.json` with the catalog (F5, after a run, and when another user changes any of the three files).
+- INSTRUCTIONS.md (Drivers tab, BIOS tab, roles, F5, storage), README (two bullets, two screenshots `drivers-hub.png`, `bios-hub.png`), TODO.md item ticked.
+
+**Verified:** 564 Pester tests pass in Windows PowerShell 5.1 (11 new: actions, parameters, Force and password switches, roles, tab order, driver and BIOS rows, summaries, detail sections, make parsing, a real drivers-hub run through `Start-AUPGuiJob`). Through the offscreen window on a copy of the demo data: a real **Check** of five models (Dell Latitude 5440, Dell Pro 14 PC14255, HP EliteBook 840 G10 / 8B41, Lenovo ThinkPad T14 Gen 4 / 21HD, and a made-up HP model) against the vendor catalogs, and a **Simulate** of the Dell baseline; the Dell Pro 14 found M84GJ A08, the pack of lab package `CHQ00026`. Confirmation texts for Package (drivers, BIOS) and Set/Remove passwords checked, and answering No starts nothing. Enablement checked for Viewer (only Refresh), Operator (Import, Check, Simulate; not Package or Passwords) and during a run (none). Rendered light and dark.
+
+**Not run:** Download, Package and the password stages from the window (they download gigabytes or change ConfigMgr; they are the same hub stages already verified from the command line in phases 10 and 11). The file and input dialogs of Add model and Add profile need a desktop session.
+
 ## Risks and open items
 
 - **Status latency.** ConfigMgr state messages are slow; test runs are asynchronous and can be resumed (15–60 minutes per cycle).

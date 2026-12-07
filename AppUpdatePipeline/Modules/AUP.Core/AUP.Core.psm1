@@ -5,6 +5,8 @@
 
 # Optional extra log receiver, e.g. the GUI log pane. Called with Time, Level and Message.
 $script:LogHandler = $null
+# Write-Progress Id of the per-app stage progress (Write-AUPProgress)
+$script:AUPProgressId = 7801
 
 function Write-AUPLog {
     param([string]$Message, [string]$Level = 'INFO')
@@ -13,6 +15,39 @@ function Write-AUPLog {
     Write-Host ("[{0}] [{1}] {2}" -f $time, $Level, $Message)
     if ($script:LogHandler) {
         try { & $script:LogHandler $time $Level $Message } catch { }
+    }
+}
+
+function Write-AUPProgress {
+    # Per-app progress of a stage, as a Write-Progress record with a fixed -Id: a progress bar in
+    # a console, and the "app 3 of 12" text in the GUI, which reads only records with this Id.
+    # -Completed ends the stage's progress.
+    param(
+        [Parameter(Mandatory)][string]$Activity,
+        [int]$Index,
+        [int]$Count,
+        [string]$Item,
+        [switch]$Completed
+    )
+
+    if ($Completed) { Write-Progress -Id $script:AUPProgressId -Activity $Activity -Completed; return }
+    $percent = if ($Count -gt 0) { [Math]::Min(100, [int](100 * ($Index - 1) / $Count)) } else { 0 }
+    Write-Progress -Id $script:AUPProgressId -Activity $Activity -Status "$Index of $Count`: $Item" -PercentComplete $percent
+}
+
+function Get-AUPProgressId {
+    # The Write-Progress Id Write-AUPProgress uses, for readers of the progress stream
+    return $script:AUPProgressId
+}
+
+function Get-AUPAppInfo {
+    # The application's name, author, version and version date (shown in the GUI's About).
+    # Update Version and Date here for each release.
+    [pscustomobject]@{
+        Name    = 'AppUpdatePipeline'
+        Author  = 'TSouth'
+        Version = '0.2.0'
+        Date    = '2026-12-07'
     }
 }
 
@@ -60,6 +95,22 @@ function Get-GitHubHeaders {
     }
     if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "Bearer $env:GITHUB_TOKEN" }
     return $headers
+}
+
+$script:WinGetPath = $null
+
+function Get-AUPWinGetPath {
+    # The winget.exe to run, or '' when there is none. The per-user App Execution Alias is
+    # used when it exists; otherwise the machine-wide App Installer package under
+    # Program Files\WindowsApps, which accounts without the alias (a second admin account, a
+    # service account, SYSTEM) can still run. Found once per session.
+    if ($null -ne $script:WinGetPath) { return $script:WinGetPath }
+    $command = Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($command) { $script:WinGetPath = $command.Source; return $script:WinGetPath }
+    $packaged = @(Resolve-Path -Path (Join-Path $env:ProgramFiles 'WindowsApps\Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe\winget.exe') -ErrorAction SilentlyContinue |
+        Sort-Object -Property @{ Expression = { $v = $null; [void][version]::TryParse(($_.Path -replace '^.*DesktopAppInstaller_([\d.]+)_.*$', '$1'), [ref]$v); $v }; Descending = $true })
+    $script:WinGetPath = if ($packaged) { $packaged[0].Path } else { '' }
+    return $script:WinGetPath
 }
 
 function Get-JsonFromUrl {
@@ -235,6 +286,9 @@ function Get-SearchName {
     $name = $AppName -replace '(?i)^\s*(install|uninstall)\s+', ''
     $name = $name -replace '(?i)\bversion\s+\S+', ''
     $name = $name -replace '\bv?\d+(\.\d+)+\S*', ''
+    # A bracket that names an architecture goes whole, words and all: "7-Zip 25.00 (x64 edition)"
+    # is "7-Zip", not "7-Zip edition)"
+    $name = $name -replace '(?i)\([^()]*\b(x64|x86|amd64|arm64|64[- ]?bit|32[- ]?bit)\b[^()]*\)', ''
     $name = $name -replace '(?i)\(?\b(x64|x86|amd64|arm64|64[- ]?bit|32[- ]?bit)\b\)?', ''
     $name = $name -replace '\(\s*\)', ''
     $name = $name -replace '\s+-\s+.*$', ''
