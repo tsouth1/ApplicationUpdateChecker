@@ -286,6 +286,9 @@ function Get-SearchName {
     $name = $AppName -replace '(?i)^\s*(install|uninstall)\s+', ''
     $name = $name -replace '(?i)\bversion\s+\S+', ''
     $name = $name -replace '\bv?\d+(\.\d+)+\S*', ''
+    # A bracket that names an architecture goes whole, words and all: "7-Zip 25.00 (x64 edition)"
+    # is "7-Zip", not "7-Zip edition)"
+    $name = $name -replace '(?i)\([^()]*\b(x64|x86|amd64|arm64|64[- ]?bit|32[- ]?bit)\b[^()]*\)', ''
     $name = $name -replace '(?i)\(?\b(x64|x86|amd64|arm64|64[- ]?bit|32[- ]?bit)\b\)?', ''
     $name = $name -replace '\(\s*\)', ''
     $name = $name -replace '\s+-\s+.*$', ''

@@ -1,4 +1,4 @@
-# Pester 3.4 tests (the version that ships with Windows PowerShell 5.1)
+﻿# Pester 3.4 tests (the version that ships with Windows PowerShell 5.1)
 $moduleRoot = Join-Path $PSScriptRoot '..\Modules'
 foreach ($name in 'AUP.Core', 'AUP.Sources', 'AUP.Download', 'AUP.Security', 'AUP.Analysis', 'AUP.Package', 'AUP.ConfigMgr', 'AUP.Catalog') {
     Import-Module (Join-Path $moduleRoot "$name\$name.psd1") -Force
@@ -272,6 +272,21 @@ Describe 'Invoke-AUPCatalogCheck' {
     It 'writes the reports and a NewVersion audit entry per app' {
         Test-Path $check.Report.StatusCsv | Should Be $true
         @(Get-AUPAuditLog -DataPath $catalog.DataPath | Where-Object Action -eq 'NewVersion').Count | Should Be 2
+    }
+    It 'writes a CheckResult audit entry per app on the first check, and none when nothing changed' {
+        $results = @(Get-AUPAuditLog -DataPath $catalog.DataPath | Where-Object Action -eq 'CheckResult')
+        $results.Count | Should Be 2
+        ($results | Where-Object AppId -eq 'mapped').Detail | Should BeExactly 'UpdateAvailable (first check): deployed 1.0, latest 9.0 from WinGet'
+        [void](Invoke-AUPCatalogCheck -Catalog $catalog -NoIdLookup)
+        @(Get-AUPAuditLog -DataPath $catalog.DataPath | Where-Object Action -eq 'CheckResult').Count | Should Be 2
+    }
+    It 'Get-AUPCheckAuditDetail names the old status and the error when the result changes' {
+        $app = New-AUPAppRecord -Id 'z' -AppName '7-Zip 25.00 (x64 edition)'
+        $app.ConfigMgr.DeployedVersion = '25.00'
+        $app.State.Status = 'NoSourceFound'; $app.State.LastError = 'Nevergreen: Unknown application name'
+        $detail = & (Get-Module AUP.Catalog) { param($a) Get-AUPCheckAuditDetail -App $a -PreviousStatus 'UpdateAvailable' -PreviousError '' } $app
+        $detail | Should BeExactly 'NoSourceFound (was UpdateAvailable): deployed 25.00; Nevergreen: Unknown application name'
+        (& (Get-Module AUP.Catalog) { param($a) Get-AUPCheckAuditDetail -App $a -PreviousStatus 'NoSourceFound' -PreviousError 'Nevergreen: Unknown application name' } $app) | Should BeExactly ''
     }
     It 'limits the check to -AppName' {
         $again = Invoke-AUPCatalogCheck -Catalog $catalog -AppName 'unm*' -NoIdLookup
@@ -772,6 +787,14 @@ Describe 'CVE stage' {
         $status.CVEs | Should Be 1
         $status.KEV | Should Be $true
         (Get-AUPCatalogStatus -Catalog $catalog | Where-Object Id -eq 'inhouse').KEV | Should BeNullOrEmpty
+
+        # One CveResult line per app with its findings; a second run with the same result adds none
+        $audit = @(Get-AUPAuditLog -DataPath $catalog.DataPath | Where-Object Action -eq 'CveResult')
+        $audit.Count | Should Be 2
+        ($audit | Where-Object AppId -eq '7zip').Detail | Should BeExactly '1 CVE(s) in 24.08, max CVSS 9.8, max EPSS 0.5; KNOWN EXPLOITED: CVE-1; 26.06 fixes 1, leaves 0; top: CVE-1 (9.8) (NVD)'
+        ($audit | Where-Object AppId -eq 'inhouse').Detail | Should BeExactly 'Not checked: no CPE name'
+        [void](Invoke-AUPCatalogCve -Catalog $catalog)
+        @(Get-AUPAuditLog -DataPath $catalog.DataPath | Where-Object Action -eq 'CveResult').Count | Should Be 2
     }
     It 'keeps a hand-set CPE and records a failed lookup' {
         $catalog = New-TestCatalog
