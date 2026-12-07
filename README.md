@@ -1,6 +1,8 @@
 # ApplicationUpdateChecker
 Scans currently deployed SCCM apps via direct connection or csv, checks for updates from various sources, creates report
 
+Setting it up on a new PC: follow [INSTALL.md](INSTALL.md) (requirements, prerequisites, first settings and first run).
+
 ## Scripts
 
 | Script | Purpose |
