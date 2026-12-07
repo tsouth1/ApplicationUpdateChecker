@@ -3175,6 +3175,43 @@ function Invoke-AUPGuiAction {
     Set-AUPGuiLogVisible -Visible $true
 }
 
+# Details pane width per tab as MainWindow.xaml sets it, for Reset-AUPGuiPaneLayout
+$script:PaneWidths = [ordered]@{ AppSplitter = 460; DriverSplitter = 420; BiosSplitter = 460 }
+$script:DefaultLogHeight = 220
+
+function Reset-AUPGuiPaneLayout {
+    # Puts the grid and details pane of every tab, and the log, back to their starting sizes
+    # (double-click on any divider)
+    $state = $script:State
+    $c = $state.Controls
+    foreach ($name in $script:PaneWidths.Keys) {
+        $columns = $c[$name].Parent.ColumnDefinitions
+        $columns[0].Width = [Windows.GridLength]::new(1, [Windows.GridUnitType]::Star)
+        $columns[2].Width = [Windows.GridLength]::new($script:PaneWidths[$name])
+    }
+    $state.LogHeight = $script:DefaultLogHeight
+    $rows = $c.RootGrid.RowDefinitions
+    $rows[0].Height = [Windows.GridLength]::new(1, [Windows.GridUnitType]::Star)
+    if ($state.LogVisible) { $rows[3].Height = [Windows.GridLength]::new($script:DefaultLogHeight) }
+}
+
+function Limit-AUPGuiPaneWidth {
+    # Keeps each details pane inside the window: no wider than the room left once the grid has
+    # its minimum width. A long drag to the left, or a smaller window, otherwise sets the pane
+    # wider than the window and cuts off its right side.
+    $c = $script:State.Controls
+    foreach ($name in $script:PaneWidths.Keys) {
+        $grid = $c[$name].Parent
+        if (-not $grid -or $grid.ActualWidth -le 0) { continue }
+        $columns = $grid.ColumnDefinitions
+        $room = $grid.ActualWidth - $columns[1].ActualWidth - $columns[0].MinWidth
+        $limit = [Math]::Max($columns[2].MinWidth, [Math]::Floor($room))
+        if ($columns[2].Width.IsAbsolute -and $columns[2].Width.Value -gt $limit) { $columns[2].Width = [Windows.GridLength]::new($limit) }
+        # The grid column takes the rest of the room again
+        if (-not $columns[0].Width.IsStar) { $columns[0].Width = [Windows.GridLength]::new(1, [Windows.GridUnitType]::Star) }
+    }
+}
+
 function Set-AUPGuiLogVisible {
     # Shows or hides the log pane below the status bar, keeping the height the user dragged it to
     param([bool]$Visible)
@@ -3182,7 +3219,7 @@ function Set-AUPGuiLogVisible {
     $c = $state.Controls
     $rows = $c.RootGrid.RowDefinitions
     if ($Visible) {
-        $rows[2].Height = [Windows.GridLength]::new(5)
+        $rows[2].Height = [Windows.GridLength]::new(7)
         $rows[3].Height = [Windows.GridLength]::new($state.LogHeight)
         $rows[3].MinHeight = 80
         $c.LogSplitter.Visibility = 'Visible'
@@ -3334,7 +3371,7 @@ function Initialize-AUPMainWindow {
         FilterButtons   = @{}
         FilterEdit      = $null
         VisibleRows     = @()
-        LogHeight       = 220
+        LogHeight       = $script:DefaultLogHeight
         LogVisible      = $false
         Preset          = 'Overview'
         HelpAnchors     = @{}
@@ -3381,6 +3418,14 @@ function Initialize-AUPMainWindow {
     $c.BtnRefresh.Add_Click({ Invoke-AUPGuiSafely { Update-AUPGuiCatalog } })
     $c.BtnCancel.Add_Click({ if ($script:State.Job) { Stop-AUPGuiJob $script:State.Job; $script:State.Controls.StatusText.Text = 'Cancelling...' } })
     $c.BtnClearLog.Add_Click({ $script:State.Controls.LogBox.Clear() })
+    foreach ($splitter in 'AppSplitter', 'DriverSplitter', 'BiosSplitter', 'LogSplitter') {
+        $c[$splitter].Add_MouseDoubleClick({ Invoke-AUPGuiSafely { Reset-AUPGuiPaneLayout } })
+    }
+    foreach ($splitter in $script:PaneWidths.Keys) {
+        $c[$splitter].Add_DragCompleted({ Invoke-AUPGuiSafely { Limit-AUPGuiPaneWidth } })
+        # A tab not yet shown has no width; limit it when it first gets one
+        $c[$splitter].Parent.Add_SizeChanged({ Invoke-AUPGuiSafely { Limit-AUPGuiPaneWidth } })
+    }
     $c.BtnSaveRecipe.Add_Click({ Invoke-AUPGuiSafely { Save-AUPGuiRecipe } })
     $c.BtnSaveSettings.Add_Click({ Invoke-AUPGuiSafely { Save-AUPGuiSettings } })
     $c.BtnReloadSettings.Add_Click({ Invoke-AUPGuiSafely { if (Confirm-AUPGuiDiscardSettings -Doing 'Reload the settings') { Update-AUPGuiCatalog; Update-AUPGuiSettingsForm } } })
