@@ -504,7 +504,7 @@
                                             <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
-                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
                                         </Grid.RowDefinitions>
                                         <TextBlock Text="Format" Grid.Row="0" VerticalAlignment="Center" />
                                         <ComboBox x:Name="RecipeFormat" Grid.Row="0" Grid.Column="1" Margin="0,2" />
@@ -516,20 +516,22 @@
                                         <TextBox x:Name="RecipeUninstallCommand" Grid.Row="3" Grid.Column="1" Margin="0,2" />
                                         <TextBlock Text="Close processes" Grid.Row="4" VerticalAlignment="Center" />
                                         <TextBox x:Name="RecipeCloseProcesses" Grid.Row="4" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="e.g. app.exe, helper" />
-                                        <TextBlock Text="CPE (for CVEs)" Grid.Row="5" VerticalAlignment="Center" />
-                                        <TextBox x:Name="RecipeCpe" Grid.Row="5" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*" />
-                                        <TextBlock Grid.Row="6" Grid.ColumnSpan="2" Margin="0,10,0,2" FontWeight="SemiBold" Text="Web source (for apps no other source finds; https only)" />
-                                        <TextBlock Text="Web URL" Grid.Row="7" VerticalAlignment="Center" />
-                                        <TextBox x:Name="RecipeWebUrl" Grid.Row="7" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="A download link, a permalink, or a page with the version" />
-                                        <TextBlock Text="Manual version" Grid.Row="8" VerticalAlignment="Center" />
-                                        <TextBox x:Name="RecipeWebVersion" Grid.Row="8" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="Only when the URL is a fixed download you update by hand" />
-                                        <TextBlock Text="Version pattern" Grid.Row="9" VerticalAlignment="Center" />
-                                        <TextBox x:Name="RecipeWebVersionPattern" Grid.Row="9" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="Regex, e.g. Version (\d+(\.\d+)+)" />
-                                        <TextBlock Text="Link pattern" Grid.Row="10" VerticalAlignment="Center" />
-                                        <TextBox x:Name="RecipeWebLinkPattern" Grid.Row="10" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="Regex for the download link on the page, e.g. href=&quot;([^&quot;]+x64\.msi)&quot;" />
-                                        <TextBlock Text="URL template" Grid.Row="11" VerticalAlignment="Center" />
-                                        <TextBox x:Name="RecipeWebUrlTemplate" Grid.Row="11" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="Or build the link: https://vendor.com/dl/app-{version}-x64.msi" />
-                                        <Button x:Name="BtnSaveRecipe" Grid.Row="12" Grid.Column="1" Content="Save recipe" HorizontalAlignment="Left" Margin="0,6,0,0" Style="{StaticResource AccentButton}" />
+                                        <TextBlock Text="Transforms (.mst)" Grid.Row="5" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeTransforms" Grid.Row="5" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="MSI only: \server\share\app.mst, or Transforms\app.mst in the data folder" ToolTip="MSI transforms, separated by ; and applied in order. A path that is not full is looked up in the data folder. PSADT (no-config) applies one transform." />
+                                        <TextBlock Text="CPE (for CVEs)" Grid.Row="6" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeCpe" Grid.Row="6" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*" />
+                                        <TextBlock Grid.Row="7" Grid.ColumnSpan="2" Margin="0,10,0,2" FontWeight="SemiBold" Text="Web source (for apps no other source finds; https only)" />
+                                        <TextBlock Text="Web URL" Grid.Row="8" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeWebUrl" Grid.Row="8" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="A download link, a permalink, or a page with the version" />
+                                        <TextBlock Text="Manual version" Grid.Row="9" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeWebVersion" Grid.Row="9" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="Only when the URL is a fixed download you update by hand" />
+                                        <TextBlock Text="Version pattern" Grid.Row="10" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeWebVersionPattern" Grid.Row="10" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="Regex, e.g. Version (\d+(\.\d+)+)" />
+                                        <TextBlock Text="Link pattern" Grid.Row="11" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeWebLinkPattern" Grid.Row="11" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="Regex for the download link on the page, e.g. href=&quot;([^&quot;]+x64\.msi)&quot;" />
+                                        <TextBlock Text="URL template" Grid.Row="12" VerticalAlignment="Center" />
+                                        <TextBox x:Name="RecipeWebUrlTemplate" Grid.Row="12" Grid.Column="1" Margin="0,2" Controls:TextBoxHelper.Watermark="Or build the link: https://vendor.com/dl/app-{version}-x64.msi" />
+                                        <Button x:Name="BtnSaveRecipe" Grid.Row="13" Grid.Column="1" Content="Save recipe" HorizontalAlignment="Left" Margin="0,6,0,0" Style="{StaticResource AccentButton}" />
                                     </Grid>
                                 </GroupBox>
                             </StackPanel>

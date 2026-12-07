@@ -487,6 +487,25 @@ Describe 'Recipes' {
         $row.CloseProcesses | Should BeExactly 'a.exe;b'
         (Import-AUPCatalogRows -Catalog $catalog -Rows @(Import-Csv $path)).Unchanged | Should Be 1
     }
+    It 'stores PSADT (no-config) and transforms from Set-AUPAppRecipe and the CSV columns' {
+        $catalog = New-TestCatalog
+        [void](Import-AUPCatalogRows -Catalog $catalog -Rows @(
+            New-InputRow @{ AppName = 'A'; Format = 'PSADT (no-config)'; Transforms = 'Transforms\a.mst;\\srv\share\b.mst' }
+        ))
+        $app = $catalog.Apps[0]
+        $app.Recipe.Format | Should BeExactly 'PSADTNoConfig'
+        ($app.Recipe.Transforms -join '|') | Should BeExactly 'Transforms\a.mst|\\srv\share\b.mst'
+        $path = Join-Path $catalog.DataPath 'export-mst.csv'
+        Export-AUPCatalogCsv -Catalog $catalog -Path $path
+        (Import-Csv $path)[0].Transforms | Should BeExactly 'Transforms\a.mst;\\srv\share\b.mst'
+        [void](Set-AUPAppRecipe -Catalog $catalog -Id $app.Id -Format PSADT -Transforms 'C:\t\c.mst')
+        Save-AUPCatalog $catalog
+        $loaded = (Get-AUPCatalog -DataPath $catalog.DataPath).Apps[0]
+        $loaded.Recipe.Format | Should BeExactly 'PSADT'
+        ,$loaded.Recipe.Transforms | Should BeOfType [array]
+        $loaded.Recipe.Transforms[0] | Should BeExactly 'C:\t\c.mst'
+        { Set-AUPAppRecipe -Catalog $catalog -Id $app.Id -Format 'NoSuchFormat' } | Should Throw
+    }
 }
 
 Describe 'Invoke-AUPCatalogScan and Set-AUPScanOverride' {

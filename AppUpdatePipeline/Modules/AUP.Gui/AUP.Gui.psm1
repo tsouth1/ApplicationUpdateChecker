@@ -647,7 +647,9 @@ function Get-AUPAppDetailSections {
         & $add 'Product code' $App.Analysis.ProductCode 'Code'
         & $add 'Scope' $App.Analysis.Scope
         if ($spec) {
-            & $add 'Format' $spec.Format
+            & $add 'Format' (Get-AUPGuiFormatLabel $spec.Format)
+            if ($spec.FormatNote) { & $add 'Format note' $spec.FormatNote 'Text' 'Warn' }
+            if (@($spec.TransformNames).Count) { & $add 'Transforms' ((@($spec.TransformNames) | ForEach-Object { "Files\$_" }) -join '; ') 'Code' }
             & $add 'Install args' $(if ($spec.InstallArgs) { "$($spec.InstallArgs)  ($($App.Analysis.SwitchSource))" } else { '(none)' }) 'Code'
             & $add 'Uninstall' (("$($spec.UninstallMethod) $($spec.UninstallArgs) $($spec.UninstallCommand)").Trim()) 'Code'
             & $add 'Detection' ($spec.Detection | ConvertTo-Json -Compress -Depth 4) 'Code'
@@ -1315,6 +1317,23 @@ function Get-AUPContrastRatio {
     $a = & $luminance $Foreground
     $b = & $luminance $Background
     return ([Math]::Max($a, $b) + 0.05) / ([Math]::Min($a, $b) + 0.05)
+}
+
+# Recipe Format values and the names the window shows for them
+$script:FormatLabels = [ordered]@{ Auto = 'Auto'; Plain = 'Plain'; PSADT = 'PSADT'; PSADTNoConfig = 'PSADT (no-config)' }
+
+function Get-AUPGuiFormatLabel {
+    # The name the window shows for a recipe Format value
+    param([string]$Format)
+    if ($script:FormatLabels.Contains($Format)) { return $script:FormatLabels[$Format] }
+    return $Format
+}
+
+function ConvertFrom-AUPGuiFormatLabel {
+    # The recipe Format value for a name the window shows
+    param([string]$Label)
+    foreach ($key in $script:FormatLabels.Keys) { if ($script:FormatLabels[$key] -eq $Label) { return $key } }
+    return $Label
 }
 
 function Set-AUPGuiThemeBrushes {
@@ -2533,11 +2552,12 @@ function Show-AUPGuiDetail {
     $c.DetailSubtitle.Text = (@($app.Publisher, $versions, $(if ($row) { $row.StatusText }), $(if ($row -and $row.Stage) { $row.Stage })) | Where-Object { $_ }) -join "  $([char]0x00B7)  "
     Update-AUPGuiDetailPanel -Sections @(Get-AUPAppDetailSections -App $app)
 
-    $c.RecipeFormat.SelectedItem = if ($app.Recipe.Format) { [string]$app.Recipe.Format } else { 'Auto' }
+    $c.RecipeFormat.SelectedItem = Get-AUPGuiFormatLabel $(if ($app.Recipe.Format) { [string]$app.Recipe.Format } else { 'Auto' })
     $c.RecipeInstallArgs.Text = [string]$app.Recipe.InstallArgs
     $c.RecipeUninstallArgs.Text = [string]$app.Recipe.UninstallArgs
     $c.RecipeUninstallCommand.Text = [string]$app.Recipe.UninstallCommand
     $c.RecipeCloseProcesses.Text = (@($app.Recipe.CloseProcesses) | Where-Object { $_ }) -join ', '
+    $c.RecipeTransforms.Text = (@($app.Recipe.Transforms) | Where-Object { $_ }) -join '; '
     $c.RecipeCpe.Text = [string]$app.Vulnerability.Cpe
     foreach ($field in $script:WebRecipeFields) { $c."Recipe$field".Text = [string]$app.Lookup.$field }
     $c.RecipeBox.IsEnabled = ($ids.Count -eq 1 -and -not $state.Job -and $state.Role -and (Test-AUPRoleAllows -Role $state.Role.Role -Stage 'Recipe'))
@@ -2615,7 +2635,7 @@ function Save-AUPGuiRecipeCore {
     if (-not $app) { throw "App $($ids[0]) is no longer in the catalog." }
 
     $wanted = @{
-        Format           = [string]$c.RecipeFormat.SelectedItem
+        Format           = ConvertFrom-AUPGuiFormatLabel ([string]$c.RecipeFormat.SelectedItem)
         InstallArgs      = $c.RecipeInstallArgs.Text.Trim()
         UninstallArgs    = $c.RecipeUninstallArgs.Text.Trim()
         UninstallCommand = $c.RecipeUninstallCommand.Text.Trim()
@@ -2624,6 +2644,8 @@ function Save-AUPGuiRecipeCore {
     foreach ($key in $wanted.Keys) { if ([string]$app.Recipe.$key -ne $wanted[$key]) { $changes[$key] = $wanted[$key] } }
     $processes = @(ConvertTo-AUPStringArray $c.RecipeCloseProcesses.Text)
     if ((@($app.Recipe.CloseProcesses) -join ',') -ne ($processes -join ',')) { $changes['CloseProcesses'] = [string[]]$processes }
+    $transforms = @(ConvertTo-AUPStringArray ($c.RecipeTransforms.Text -replace ';', ',') | Where-Object { $_ })
+    if ((@($app.Recipe.Transforms | Where-Object { $_ }) -join ';') -ne ($transforms -join ';')) { $changes['Transforms'] = [string[]]$transforms }
     $cpe = $c.RecipeCpe.Text.Trim()
     $cpeChanged = $cpe -ne [string]$app.Vulnerability.Cpe
     $webChanges = @{}
@@ -3326,7 +3348,7 @@ function Initialize-AUPMainWindow {
     $c = $state.Controls
     $window = $state.Window
 
-    foreach ($format in 'Auto', 'Plain', 'PSADT') { [void]$c.RecipeFormat.Items.Add($format) }
+    foreach ($label in $script:FormatLabels.Values) { [void]$c.RecipeFormat.Items.Add($label) }
     # Run on: filters start clean every time, so a forgotten filter never limits a run
     foreach ($scope in 'All apps', 'Selected apps', 'Visible apps (filtered)') { [void]$c.RunScope.Items.Add($scope) }
     $c.RunScope.SelectedIndex = 0
