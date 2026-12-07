@@ -14,6 +14,8 @@ The window never does the work itself: every button runs `Invoke-AppUpdatePipeli
   - [The grid](#the-grid)
   - [Detail pane](#detail-pane)
   - [Recipe box](#recipe-box)
+- [Drivers tab](#drivers-tab)
+- [BIOS tab](#bios-tab)
 - [Status bar and log](#status-bar-and-log)
 - [Settings tab](#settings-tab)
 - [Help](#help)
@@ -128,6 +130,29 @@ Below the details. Changes how one app is packaged or found; blank fields use th
 
 **Save recipe** writes the changes (Operator). Run Check, Analyze or Package afterwards as the log suggests.
 
+## Drivers tab
+
+The drivers hub tracks the Dell, HP and Lenovo hardware models in use and their driver packs (`drivers.json` in the data folder). Its buttons run `Invoke-AUPDriverHub.ps1` in the background, like the app stages.
+
+- **Models > Import from ConfigMgr** adds the Dell, HP and Lenovo models in the site's hardware inventory, with their device counts. **Models > Add model...** adds one by hand: the make, the model exactly as hardware inventory has it (some names start with the make, such as *Dell Pro 14 PC14255*), and optionally its system ID (Dell system ID, HP board ID or Lenovo machine type), which finds the pack more reliably than the name.
+- **Check** finds each model's current driver pack in the vendor's signed catalog. Nothing is downloaded.
+- **Download** downloads the packs of models with an update. The vendor's hash and signature are checked. **Force** downloads a pack again.
+- **Package...** extracts the downloaded packs to the driver source share and creates the driver packages in ConfigMgr (driver package or standard package, as Settings > Drivers hub says), then distributes them. It asks first.
+- **Run on**: *All models* runs on the models the step applies to (for example Download takes only models with an update); *Selected models* runs on the selected ones only, even when they are up to date.
+- The grid shows each model's status (*Update available*, *Up to date*, *No pack found*, *Check failed*, *Not checked*) and its **Next step** (*To download*, *To package*, *Packaged*, or what failed). The detail pane shows the model, the latest pack, the download and the package, with **Copy** and **Open** for paths; a failed step comes first.
+- *No pack found* usually means the model name differs from the vendor's: add the model's system ID.
+
+## BIOS tab
+
+The BIOS hub keeps BIOS settings profiles for Dell, HP and Lenovo (`bios.json` in the data folder) and delivers them as ConfigMgr packages for a task sequence step. Its buttons run `Invoke-AUPBiosHub.ps1`.
+
+- **Add profile...** adds or updates a profile from a JSON file: a profile (Name, Vendor, Settings, ChangePassword) or a `Get-BiosSettings.ps1` export of a reference device. For an export you are asked for a name, which settings to keep (wildcards) and whether the profile sets the BIOS password. A changed profile gets the next version. Examples are in `Modules\AUP.Bios\Examples`.
+- **Simulate** builds each profile's package in a temporary folder and runs it with `-Simulate` as that vendor and as another vendor, with dummy passwords. The log shows every setting it would change, and proves no password reaches the output or the log. Nothing touches a BIOS.
+- **Package...** builds the packages (Dell: the signed `cctk.exe` from Dell Command | Configure), checks them for your stored BIOS passwords, creates them in ConfigMgr and distributes them. It asks first. With *All profiles* only new or changed profiles are packaged; with *Selected profiles* the selected ones are built again.
+- **Passwords**: task sequences get the BIOS passwords from masked collection variables (`AUPBiosPassword`, `AUPBiosNewPassword`) on the collection in Settings > BIOS hub. **Preview** shows what would change; **Set on collection...** writes your stored passwords (Settings > Your keys); **Remove from collection...** deletes them. Set and Remove ask first.
+- The grid shows each profile's vendor, version, number of settings, whether it sets the password, and its status (*Not packaged*, *Changed since packaged*, *Packaged*). The detail pane lists the settings, the package, and whether your BIOS passwords are stored and the collection is set.
+- Passwords are never stored in a profile, a package or a log.
+
 ## Status bar and log
 
 - The status bar shows what is running, its progress ("Download: 3 of 7: PuTTY"), who else holds the catalog (**In use: ...**) and your account and role.
@@ -178,8 +203,8 @@ With no role groups set in Settings > Shared mode, everyone is an Admin. Otherwi
 | Role | Can |
 |---|---|
 | **Viewer** | Look, export the catalog, test internet access, read the help and ask questions. |
-| **Operator** | Also import, check, download, scan, analyze, package, lab test, test, CVE check, send reminders, edit recipes and exclude apps. |
-| **Admin** | Also approve switches, override scans, publish, supersede, promote, save settings and answer questions. |
+| **Operator** | Also import, check, download, scan, analyze, package, lab test, test, CVE check, send reminders, edit recipes and exclude apps. On the Drivers tab: add models, check and download. On the BIOS tab: add profiles and simulate. |
+| **Admin** | Also approve switches, override scans, publish, supersede, promote, save settings and answer questions. Package drivers and BIOS profiles, and set or remove the BIOS password variables. |
 
 Group membership comes from your Windows sign-in, so nested groups count. On a file share, NTFS permissions do the real enforcement (see `OPERATIONS.md`).
 
@@ -187,7 +212,7 @@ Group membership comes from your Windows sign-in, so nested groups count. On a f
 
 | Key | Action |
 |---|---|
-| **F5** | Refresh the catalog. |
+| **F5** | Refresh the catalog, the driver models and the BIOS profiles. |
 | **Ctrl+F** | Go to the filter box on the Applications tab. |
 | **Esc** | Empty the filter box when you are in it; otherwise cancel the running stage (asks first). |
 | **Tab**, **Shift+Tab** | Move between controls; **Space** or **Enter** presses a button. |
@@ -203,6 +228,7 @@ Group membership comes from your Windows sign-in, so nested groups count. On a f
 | What | Where |
 |---|---|
 | Catalog, settings, audit log, questions, ignore list | The data folder (shown on the Settings tab): `catalog.json`, `settings.json`, `audit.jsonl`, `questions.jsonl`, `ignore.json`. |
+| Driver models, BIOS profiles | The data folder: `drivers.json`, `bios.json`. |
 | Installers, packages, reports | The folders in Settings > Folders. |
 | Your keys | Your profile, encrypted (`%APPDATA%\AppUpdatePipeline\secrets.json`). |
 | Theme, grid view, data folder you chose | `HKCU\Software\AppUpdatePipeline`. |

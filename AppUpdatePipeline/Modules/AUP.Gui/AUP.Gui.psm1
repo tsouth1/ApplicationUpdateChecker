@@ -18,9 +18,19 @@ Import-Module (Join-Path $PSScriptRoot '..\AUP.Sources\AUP.Sources.psd1')   # We
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Package\AUP.Package.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Test\AUP.Test.psd1')
 Import-Module (Join-Path $PSScriptRoot '..\AUP.Catalog\AUP.Catalog.psd1')
+# The hubs' stores and status rows for the Drivers and BIOS tabs (UI-6); their stages run in
+# Invoke-AUPDriverHub.ps1 and Invoke-AUPBiosHub.ps1 like the app stages
+Import-Module (Join-Path $PSScriptRoot '..\AUP.Drivers\AUP.Drivers.psd1')
+Import-Module (Join-Path $PSScriptRoot '..\AUP.Bios\AUP.Bios.psd1')
 
 $script:State = $null
 $script:CliPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\Invoke-AppUpdatePipeline.ps1'))
+# The script each action runs, by the action's Script
+$script:ScriptPaths = @{
+    App     = $script:CliPath
+    Drivers = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\Invoke-AUPDriverHub.ps1'))
+    Bios    = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\Invoke-AUPBiosHub.ps1'))
+}
 $script:MaxLogLines = 5000
 $script:ProgressId = Get-AUPProgressId   # Write-Progress Id of the per-app stage progress
 
@@ -71,6 +81,25 @@ $script:Actions = [ordered]@{
     Supersede  = @{ Stages = @('Supersede'); Selection = 'One';     Label = 'Supersede' }
     Promote    = @{ Stages = @('Promote');  Selection = 'Any';      Label = 'Promote';
                     Confirm = 'Deploy the selected tested applications ({Count}) to {PromoteCollection} as {PromotePurpose}?' }
+
+    # Drivers tab (Invoke-AUPDriverHub.ps1): models by -ModelId
+    DriverImport   = @{ Script = 'Drivers'; Stages = @('Import');   Selection = 'None'; Label = 'Import models from ConfigMgr'; Extra = @{ FromSccm = $true } }
+    DriverAdd      = @{ Script = 'Drivers'; Stages = @('Import');   Selection = 'None'; Label = 'Add model' }
+    DriverCheck    = @{ Script = 'Drivers'; Stages = @('Check');    Selection = 'Optional'; Label = 'Check driver packs'; IdParameter = 'ModelId'; Noun = 'model' }
+    DriverDownload = @{ Script = 'Drivers'; Stages = @('Download'); Selection = 'Optional'; Label = 'Download driver packs'; IdParameter = 'ModelId'; Noun = 'model' }
+    DriverPackage  = @{ Script = 'Drivers'; Stages = @('Package');  Selection = 'Optional'; Label = 'Package drivers'; IdParameter = 'ModelId'; Noun = 'model'
+                        Confirm = 'Extract the downloaded driver packs to {DriverSourceShare}, create them in ConfigMgr site {SiteCode} ({DriverPackageMode} mode) and distribute them to {DistributionPointGroup}?' }
+
+    # BIOS tab (Invoke-AUPBiosHub.ps1): profiles by -ProfileId; the hub has no -Force
+    BiosProfile    = @{ Script = 'Bios'; Stages = @('Profile');  Selection = 'None'; Label = 'Add BIOS profile'; NoForce = $true }
+    BiosSimulate   = @{ Script = 'Bios'; Stages = @('Simulate'); Selection = 'Optional'; Label = 'Simulate BIOS profiles'; IdParameter = 'ProfileId'; Noun = 'profile'; NoForce = $true }
+    BiosPackage    = @{ Script = 'Bios'; Stages = @('Package');  Selection = 'Optional'; Label = 'Package BIOS profiles'; IdParameter = 'ProfileId'; Noun = 'profile'; NoForce = $true
+                        Confirm = 'Build the BIOS packages in {BiosPackageShare} (checked for your stored BIOS passwords), create them in ConfigMgr site {SiteCode} and distribute them to {DistributionPointGroup}?' }
+    BiosPasswordPreview = @{ Script = 'Bios'; Stages = @('Password'); Selection = 'None'; Label = 'Preview BIOS password variables'; NoForce = $true; Extra = @{ WhatIf = $true } }
+    BiosPasswordSet     = @{ Script = 'Bios'; Stages = @('Password'); Selection = 'None'; Label = 'Set BIOS password variables'; NoForce = $true
+                             Confirm = 'Write your stored BIOS passwords (Your keys) to collection {BiosPasswordCollection} as the masked variables AUPBiosPassword and AUPBiosNewPassword?' }
+    BiosPasswordRemove  = @{ Script = 'Bios'; Stages = @('Password'); Selection = 'None'; Label = 'Remove BIOS password variables'; NoForce = $true; Extra = @{ RemovePassword = $true }
+                             Confirm = 'Delete the variables AUPBiosPassword and AUPBiosNewPassword from collection {BiosPasswordCollection}?' }
 }
 
 function Get-AUPGuiAction {
@@ -86,6 +115,12 @@ function Get-AUPGuiAction {
         Label     = $definition.Label
         Confirm   = [string]$definition.Confirm
         Extra     = if ($definition.Extra) { $definition.Extra.Clone() } else { @{} }
+        # The script it runs (App, Drivers, Bios), the parameter that takes the selected ids, and
+        # what one item is called in messages
+        Script      = if ($definition.Script) { $definition.Script } else { 'App' }
+        IdParameter = if ($definition.IdParameter) { $definition.IdParameter } else { 'AppName' }
+        Noun        = if ($definition.Noun) { $definition.Noun } else { 'app' }
+        NoForce     = [bool]$definition.NoForce
     }
 }
 
@@ -109,23 +144,27 @@ function ConvertTo-AUPGuiParameters {
     $selected = @($SelectedIds | Where-Object { $_ })
     $parameters = @{ Stage = [string[]]$definition.Stages }
     if ($DataPath) { $parameters['DataPath'] = $DataPath }
+    # -AppName for apps, -ModelId for driver models, -ProfileId for BIOS profiles
+    $idParameter = $definition.IdParameter
+    $noun = $definition.Noun
 
     switch ($definition.Selection) {
         'One' {
-            if ($selected.Count -ne 1) { throw "$($definition.Label) works on one app: select exactly one." }
-            $parameters['AppName'] = [string[]]$selected
+            if ($selected.Count -ne 1) { throw "$($definition.Label) works on one $($noun): select exactly one." }
+            $parameters[$idParameter] = [string[]]$selected
         }
         'Any' {
-            if ($selected.Count -lt 1) { throw "$($definition.Label) needs at least one selected app." }
-            $parameters['AppName'] = [string[]]$selected
+            if ($selected.Count -lt 1) { throw "$($definition.Label) needs at least one selected $noun." }
+            $parameters[$idParameter] = [string[]]$selected
         }
         'Optional' {
             if ($SelectedOnly) { $Scope = 'Selected' }
             if ($Scope -eq 'Selected') {
-                if ($selected.Count -lt 1) { throw "'Run on: Selected apps' is chosen, but no app is selected." }
-                $parameters['AppName'] = [string[]]$selected
+                if ($selected.Count -lt 1) { throw "'Run on: Selected $($noun)s' is chosen, but no $noun is selected." }
+                $parameters[$idParameter] = [string[]]$selected
             }
-            elseif ($Scope -eq 'Visible' -and $Filtered) {
+            # Only the app grid has filters
+            elseif ($Scope -eq 'Visible' -and $Filtered -and $idParameter -eq 'AppName') {
                 # -AppFilter, not -AppName: it only narrows the run, so up-to-date apps among
                 # the visible ones are still skipped instead of being downloaded or packaged again
                 $visible = @($VisibleIds | Where-Object { $_ })
@@ -134,7 +173,7 @@ function ConvertTo-AUPGuiParameters {
             }
         }
     }
-    if ($Force -and $definition.Selection -ne 'None') { $parameters['Force'] = $true }
+    if ($Force -and $definition.Selection -ne 'None' -and -not $definition.NoForce) { $parameters['Force'] = $true }
     foreach ($key in $definition.Extra.Keys) { $parameters[$key] = $definition.Extra[$key] }
     foreach ($key in $Extra.Keys) { $parameters[$key] = $Extra[$key] }
     return $parameters
@@ -356,6 +395,10 @@ $script:ActionStages = @{
     Analyze = 'Analyze'; Package = 'Package'; Pipeline = 'Package'; LabTest = 'LabTest'; Publish = 'Publish'; Test = 'Test'
     TestSite = 'TestSite'; Connectivity = 'Connectivity'; Approve = 'Approve'; Override = 'Override'; Supersede = 'Supersede'; Promote = 'Promote'
     Remind = 'Remind'
+    # Hub actions use the hubs' own role stages (AUP.Shared)
+    DriverImport = 'DriverImport'; DriverAdd = 'DriverImport'; DriverCheck = 'DriverCheck'; DriverDownload = 'DriverDownload'; DriverPackage = 'DriverPackage'
+    BiosProfile = 'BiosProfile'; BiosSimulate = 'BiosSimulate'; BiosPackage = 'BiosPackage'
+    BiosPasswordPreview = 'BiosPassword'; BiosPasswordSet = 'BiosPassword'; BiosPasswordRemove = 'BiosPassword'
 }
 
 # The window control that runs each action: Btn* buttons, and Mnu* items of the Catalog and
@@ -367,6 +410,11 @@ $script:ActionControls = [ordered]@{
     BtnLabTest = 'LabTest'; BtnPublish = 'Publish'; BtnTest = 'Test'
     BtnTestSite = 'TestSite'; BtnConnectivity = 'Connectivity'
     BtnApprove = 'Approve'; BtnOverride = 'Override'; BtnSupersede = 'Supersede'; BtnPromote = 'Promote'
+    # Drivers tab (Models menu: DdDriverModels) and BIOS tab (Passwords menu: DdBiosPasswords)
+    MnuDriverImport = 'DriverImport'; MnuDriverAdd = 'DriverAdd'
+    BtnDriverCheck = 'DriverCheck'; BtnDriverDownload = 'DriverDownload'; BtnDriverPackage = 'DriverPackage'
+    BtnBiosProfile = 'BiosProfile'; BtnBiosSimulate = 'BiosSimulate'; BtnBiosPackage = 'BiosPackage'
+    MnuBiosPasswordPreview = 'BiosPasswordPreview'; MnuBiosPasswordSet = 'BiosPasswordSet'; MnuBiosPasswordRemove = 'BiosPasswordRemove'
 }
 
 function Get-AUPGuiActionControls {
@@ -1331,6 +1379,381 @@ function Invoke-AUPGuiShortcut {
 
 #endregion
 
+#region Drivers and BIOS tabs (UI-6)
+
+# Friendly text for a driver model's check status
+$script:DriverStatusText = @{
+    UpdateAvailable = 'Update available'; UpToDate = 'Up to date'; NoPack = 'No pack found'; Failed = 'Check failed'; '' = 'Not checked'
+}
+
+function New-AUPGuiSectionList {
+    # A detail-pane builder: Section starts a section (Title, Level), Add adds a row (Label,
+    # Value, Kind, Level; empty values are left out), Result returns the sections that have rows.
+    # Same shapes as Get-AUPAppDetailSections, so Update-AUPGuiDetailPanel shows them.
+    $sections = New-Object System.Collections.Generic.List[object]
+    $current = @{ Rows = $null }
+    [pscustomobject]@{
+        Section = {
+            param($title, $level = '')
+            $current.Rows = New-Object System.Collections.Generic.List[object]
+            $sections.Add([pscustomobject]@{ Title = $title; Level = $level; Rows = $current.Rows })
+        }.GetNewClosure()
+        Add = {
+            param($label, $value, $kind = 'Text', $level = '')
+            if ($null -eq $value -or "$value" -eq '') { return }
+            $current.Rows.Add([pscustomobject]@{ Label = $label; Value = [string]$value; Kind = $kind; Level = $level; Url = ''; Severity = ''; Kev = $false })
+        }.GetNewClosure()
+        Result = { @($sections | Where-Object { $_.Rows.Count }) }.GetNewClosure()
+    }
+}
+
+function Format-AUPGuiModelName {
+    # Make and model, without the make twice ("Dell Pro 14 PC14255", not "Dell Dell Pro 14 ...")
+    param([Parameter(Mandatory)]$Model)
+    if ([string]$Model.Model -like "$($Model.Make) *") { return [string]$Model.Model }
+    "$($Model.Make) $($Model.Model)"
+}
+
+function Get-AUPGuiDriverStage {
+    # The next step of a driver model and its level (Fail, Warn, Done or '') for the Next step column
+    param([Parameter(Mandatory)]$Model)
+    $status = [string]$Model.Status
+    $downloaded = $Model.Download -and $Model.Latest -and $Model.Download.ReleaseId -eq $Model.Latest.ReleaseId
+    if ($status -eq 'Failed') { return [pscustomobject]@{ Text = 'Check failed'; Level = 'Fail' } }
+    if ($status -eq 'NoPack') { return [pscustomobject]@{ Text = 'No pack for this model'; Level = 'Warn' } }
+    # A download or package error leaves the status at UpdateAvailable, with the error kept
+    if ($Model.Error -and $status -eq 'UpdateAvailable') {
+        $failed = if ($downloaded) { 'Package failed' } else { 'Download failed' }
+        return [pscustomobject]@{ Text = $failed; Level = 'Fail' }
+    }
+    switch ($status) {
+        'UpToDate'        { return [pscustomobject]@{ Text = 'Packaged'; Level = 'Done' } }
+        'UpdateAvailable' { return [pscustomobject]@{ Text = $(if ($downloaded) { 'To package' } else { 'To download' }); Level = '' } }
+    }
+    [pscustomobject]@{ Text = 'To check'; Level = '' }
+}
+
+function ConvertTo-AUPGuiDriverRow {
+    # One Drivers grid row for a model of drivers.json
+    param([Parameter(Mandatory, ValueFromPipeline)]$Model)
+    process {
+        $status = [string]$Model.Status
+        $stage = Get-AUPGuiDriverStage -Model $Model
+        $release = if ($Model.Latest -and $Model.Latest.OsRelease) { $Model.Latest.OsRelease } else { $Model.OsRelease }
+        [pscustomobject][ordered]@{
+            Id         = $Model.Id
+            Make       = $Model.Make
+            Model      = $Model.Model
+            Os         = ("$($Model.Os -replace '(\D)(\d)', '$1 $2') $release").Trim()
+            Devices    = $(if ([int]$Model.Devices -gt 0) { [int]$Model.Devices } else { $null })
+            Status     = $status
+            StatusText = $(if ($script:DriverStatusText.ContainsKey($status)) { $script:DriverStatusText[$status] } else { $status })
+            Latest     = $(if ($Model.Latest) { ("$($Model.Latest.ReleaseId) $($Model.Latest.Version)").Trim() } else { '' })
+            Released   = $(if ($Model.Latest) { [string]$Model.Latest.Released } else { '' })
+            SizeMB     = $(if ($Model.Latest -and $Model.Latest.Size) { [Math]::Round([double]$Model.Latest.Size / 1MB) } else { $null })
+            Downloaded = $(if ($Model.Download) { [string]$Model.Download.ReleaseId } else { '' })
+            Packaged   = $(if ($Model.Package) { "$($Model.Package.ReleaseId) ($($Model.Package.PackageId))" } else { '' })
+            Stage      = $stage.Text
+            StageLevel = $stage.Level
+            Error      = [string]$Model.Error
+        }
+    }
+}
+
+function Format-AUPGuiDriverSummary {
+    # The line above the Drivers grid: models, devices and what needs attention
+    param([object[]]$Rows = @())
+    $rows = @($Rows | Where-Object { $_ })
+    if (-not $rows.Count) { return 'No models yet: Models > Import from ConfigMgr, or Add model.' }
+    $devices = ($rows | Where-Object { $_.Devices } | Measure-Object -Property Devices -Sum).Sum
+    $parts = @("$($rows.Count) model(s)" + $(if ($devices) { " on $devices device(s)" }))
+    $counts = [ordered]@{
+        'with an update'     = @($rows | Where-Object { $_.Status -eq 'UpdateAvailable' }).Count
+        'without a pack'     = @($rows | Where-Object { $_.Status -eq 'NoPack' }).Count
+        'with a failed step' = @($rows | Where-Object { $_.StageLevel -eq 'Fail' }).Count
+        'not checked'        = @($rows | Where-Object { -not $_.Status }).Count
+    }
+    foreach ($key in $counts.Keys) { if ($counts[$key]) { $parts += "$($counts[$key]) $key" } }
+    $parts -join "  $([char]0x00B7)  "
+}
+
+function Get-AUPDriverDetailSections {
+    # The detail pane's content for one driver model (sections of rows, as for an app)
+    param([Parameter(Mandatory)]$Model)
+    $list = New-AUPGuiSectionList
+    $section = $list.Section; $add = $list.Add
+    $row = ConvertTo-AUPGuiDriverRow -Model $Model
+    # A failed step first, named by the step; "no pack" is a note with the status instead
+    if ($Model.Error -and $row.StageLevel -eq 'Fail') {
+        & $section 'Last error' 'Fail'
+        $step = switch ($row.Stage) { 'Download failed' { 'Download' } 'Package failed' { 'Package' } default { 'Check' } }
+        & $add $step $Model.Error 'Text' 'Fail'
+    }
+    & $section 'Model'
+    & $add 'Status' $row.StatusText 'Text' $(switch ($row.Status) { 'Failed' { 'Fail' } 'NoPack' { 'Warn' } 'UpToDate' { 'Done' } default { '' } })
+    if ($Model.Error -and $row.StageLevel -ne 'Fail') { & $add 'Note' "$($Model.Error) Check the model name, or add its system ID (Models, Add model)." 'Text' 'Warn' }
+    & $add 'Next step' $row.Stage 'Text' $row.StageLevel
+    & $add 'Make' $Model.Make
+    & $add 'Model' $Model.Model
+    & $add 'System IDs' ((@($Model.SystemIds) | Where-Object { $_ }) -join ', ') 'Code'
+    & $add 'OS' $row.Os
+    & $add 'Architecture' $Model.Arch
+    & $add 'Devices' $row.Devices
+    & $add 'Added from' $Model.Source
+    & $add 'Id' $Model.Id 'Code'
+    if ($Model.Latest) {
+        & $section 'Latest pack'
+        & $add 'Release' $Model.Latest.ReleaseId 'Code'
+        & $add 'Version' $Model.Latest.Version
+        & $add 'Name' $Model.Latest.Name
+        & $add 'Released' $Model.Latest.Released
+        & $add 'OS release' $Model.Latest.OsRelease
+        & $add 'Size' $(if ($row.SizeMB) { "$($row.SizeMB) MB" })
+        & $add 'Download URL' $Model.Latest.Url 'Code'
+    }
+    if ($Model.Download) {
+        & $section 'Download'
+        & $add 'Release' $Model.Download.ReleaseId 'Code'
+        & $add 'File' $Model.Download.File 'Path'
+        & $add 'Downloaded' $Model.Download.At
+    }
+    if ($Model.Package) {
+        & $section 'Package'
+        & $add 'Name' $Model.Package.Name
+        & $add 'Package ID' $Model.Package.PackageId 'Code'
+        & $add 'Mode' $Model.Package.Mode
+        & $add 'Release' $Model.Package.ReleaseId 'Code'
+        & $add 'Drivers (INF)' $Model.Package.InfCount
+        & $add 'Source' $Model.Package.Source 'Path'
+        & $add 'Distributed' $(if ($Model.Package.Distributed) { 'Yes' } else { 'No' })
+        & $add 'Packaged' $Model.Package.At
+    }
+    & $list.Result
+}
+
+# Friendly text for a BIOS profile's package status (Get-AUPBiosStatus)
+$script:BiosStatusText = @{
+    NotPackaged = @{ Text = 'Not packaged'; Level = '' }
+    Changed     = @{ Text = 'Changed since packaged'; Level = 'Warn' }
+    Packaged    = @{ Text = 'Packaged'; Level = 'Done' }
+}
+
+function Get-AUPGuiBiosState {
+    # NotPackaged, Changed or Packaged, as Get-AUPBiosStatus says
+    param([Parameter(Mandatory)]$BiosProfile)
+    if (-not ($BiosProfile.Package -and $BiosProfile.Package.PackageId)) { return 'NotPackaged' }
+    if ([int]$BiosProfile.Package.Version -lt [int]$BiosProfile.Version) { return 'Changed' }
+    'Packaged'
+}
+
+function ConvertTo-AUPGuiBiosRow {
+    # One BIOS grid row for a profile of bios.json
+    param([Parameter(Mandatory, ValueFromPipeline)]$BiosProfile)
+    process {
+        $state = Get-AUPGuiBiosState -BiosProfile $BiosProfile
+        [pscustomobject][ordered]@{
+            Id           = $BiosProfile.Id
+            Name         = $BiosProfile.Name
+            Vendor       = $BiosProfile.Vendor
+            Version      = "v$($BiosProfile.Version)"
+            SettingCount = @($BiosProfile.Settings | Where-Object { $_ }).Count
+            Password     = $(if ($BiosProfile.ChangePassword) { 'Sets password' } else { '' })
+            Status       = $state
+            Stage        = $script:BiosStatusText[$state].Text
+            StageLevel   = $script:BiosStatusText[$state].Level
+            Packaged     = $(if ($state -ne 'NotPackaged') { "v$($BiosProfile.Package.Version) ($($BiosProfile.Package.PackageId))" } else { '' })
+            Changed      = [string]$BiosProfile.Changed
+        }
+    }
+}
+
+function Format-AUPGuiBiosSummary {
+    # The line above the BIOS grid
+    param([object[]]$Rows = @())
+    $rows = @($Rows | Where-Object { $_ })
+    if (-not $rows.Count) { return 'No profiles yet: Add profile... takes a profile JSON or a Get-BiosSettings.ps1 export.' }
+    $parts = @("$($rows.Count) profile(s)")
+    $vendors = @($rows | Group-Object Vendor | Sort-Object Name | ForEach-Object { "$($_.Count) $($_.Name)" })
+    if ($vendors) { $parts[0] += " ($($vendors -join ', '))" }
+    $toPackage = @($rows | Where-Object { $_.Status -ne 'Packaged' }).Count
+    if ($toPackage) { $parts += "$toPackage to package" }
+    $password = @($rows | Where-Object { $_.Password }).Count
+    if ($password) { $parts += "$password set(s) the BIOS password" }
+    $parts -join "  $([char]0x00B7)  "
+}
+
+function Get-AUPBiosDetailSections {
+    # The detail pane's content for one BIOS profile. -SecretNames: the keys stored for this
+    # user (to say whether the BIOS passwords are there); -Collection: BiosPasswordCollection.
+    param([Parameter(Mandatory)]$BiosProfile, [string[]]$SecretNames = @(), [string]$Collection = '')
+    $list = New-AUPGuiSectionList
+    $section = $list.Section; $add = $list.Add
+    $row = ConvertTo-AUPGuiBiosRow -BiosProfile $BiosProfile
+
+    & $section 'Profile'
+    & $add 'Status' $row.Stage 'Text' $row.StageLevel
+    & $add 'Name' $BiosProfile.Name
+    & $add 'Vendor' $BiosProfile.Vendor
+    & $add 'Description' $BiosProfile.Description
+    & $add 'Version' $row.Version
+    & $add 'Changed' $BiosProfile.Changed
+    & $add 'Password' $(if ($BiosProfile.ChangePassword) { 'Sets or changes the BIOS password (AUPBiosNewPassword)' } else { 'Leaves the BIOS password as it is' })
+    & $add 'Id' $BiosProfile.Id 'Code'
+
+    if ($BiosProfile.Package -and $BiosProfile.Package.PackageId) {
+        & $section 'Package'
+        & $add 'Name' $BiosProfile.Package.Name
+        & $add 'Package ID' $BiosProfile.Package.PackageId 'Code'
+        & $add 'Version' "v$($BiosProfile.Package.Version)" 'Text' $(if ($row.Status -eq 'Changed') { 'Warn' } else { '' })
+        & $add 'cctk.exe' $BiosProfile.Package.CctkVersion
+        & $add 'Source' $BiosProfile.Package.Source 'Path'
+        & $add 'Distributed' $(if ($BiosProfile.Package.Distributed) { 'Yes' } else { 'No' })
+        & $add 'Packaged' $BiosProfile.Package.At
+    }
+
+    $settings = @($BiosProfile.Settings | Where-Object { $_ })
+    & $section "Settings ($($settings.Count))"
+    foreach ($setting in $settings) { & $add $setting.Name $setting.Value 'Code' }
+
+    # Whether a task sequence can get the passwords: this user's keys, and the collection
+    & $section 'Password variables'
+    & $add 'Collection' $(if ($Collection) { $Collection } else { 'Not set: Settings, BIOS hub section' }) 'Text' $(if (-not $Collection) { 'Warn' } else { '' })
+    $stored = { param($name) if ($SecretNames -contains $name) { 'Stored (Settings, Your keys)' } else { 'Not stored (Settings, Your keys)' } }
+    & $add 'Current password' (& $stored 'BIOS_PASSWORD') 'Text' $(if ($SecretNames -notcontains 'BIOS_PASSWORD') { 'Warn' } else { '' })
+    if ($BiosProfile.ChangePassword) { & $add 'New password' (& $stored 'BIOS_NEW_PASSWORD') 'Text' $(if ($SecretNames -notcontains 'BIOS_NEW_PASSWORD') { 'Warn' } else { '' }) }
+    & $list.Result
+}
+
+function Get-AUPGuiHubSelectedIds {
+    # The ids selected in the Drivers or BIOS grid
+    param([Parameter(Mandatory)][ValidateSet('Drivers', 'Bios')][string]$Hub)
+    $grid = if ($Hub -eq 'Drivers') { $script:State.Controls.DriverGrid } else { $script:State.Controls.BiosGrid }
+    @($grid.SelectedItems | ForEach-Object { $_.Id })
+}
+
+function Select-AUPGuiGridIds {
+    # Shows -Rows in a grid and selects the rows whose Id is in -Ids again
+    param([Parameter(Mandatory)]$Grid, [object[]]$Rows = @(), [string[]]$Ids = @())
+    $Grid.ItemsSource = @($Rows)
+    foreach ($item in @($Grid.Items)) { if ($Ids -contains $item.Id) { [void]$Grid.SelectedItems.Add($item) } }
+}
+
+function Update-AUPGuiHubs {
+    # Reloads drivers.json and bios.json and refreshes both tabs
+    $state = $script:State
+    $c = $state.Controls
+    $driverIds = @(Get-AUPGuiHubSelectedIds -Hub Drivers)
+    $biosIds = @(Get-AUPGuiHubSelectedIds -Hub Bios)
+    $state.DriverStore = Get-AUPDriverStore -DataPath $state.DataPath
+    $state.BiosStore = Get-AUPBiosStore -DataPath $state.DataPath
+    $state.DriverRows = @($state.DriverStore.Models | ConvertTo-AUPGuiDriverRow)
+    $state.BiosRows = @($state.BiosStore.Profiles | ConvertTo-AUPGuiBiosRow)
+    Select-AUPGuiGridIds -Grid $c.DriverGrid -Rows $state.DriverRows -Ids $driverIds
+    Select-AUPGuiGridIds -Grid $c.BiosGrid -Rows $state.BiosRows -Ids $biosIds
+    $c.DriverSummary.Text = Format-AUPGuiDriverSummary -Rows $state.DriverRows
+    $c.BiosSummary.Text = Format-AUPGuiBiosSummary -Rows $state.BiosRows
+    $os = ("$($state.Settings.DriverOs -replace '(\D)(\d)', '$1 $2') $($state.Settings.DriverOsRelease)").Trim()
+    $c.DriverOsText.Text = "Packs for $(if ($os) { $os } else { 'Windows 11' }), $($state.Settings.DriverPackageMode) mode"
+    $c.BiosCollectionText.Text = if ($state.Settings.BiosPasswordCollection) { "Password collection: $($state.Settings.BiosPasswordCollection)" } else { 'Password collection: not set (Settings, BIOS hub)' }
+    Show-AUPGuiDriverDetail
+    Show-AUPGuiBiosDetail
+}
+
+function Show-AUPGuiDriverDetail {
+    # Fills the Drivers detail pane from the first selected model
+    $state = $script:State
+    $c = $state.Controls
+    $ids = @(Get-AUPGuiHubSelectedIds -Hub Drivers)
+    $model = if ($ids.Count -and $state.DriverStore) { $state.DriverStore.Models | Where-Object { $_.Id -eq $ids[0] } | Select-Object -First 1 }
+    if (-not $model) {
+        $c.DriverDetailTitle.Text = if (@($state.DriverRows).Count) { 'Select a model' } else { 'No models yet' }
+        $c.DriverDetailSubtitle.Text = if (@($state.DriverRows).Count) { '' } else { 'Models > Import from ConfigMgr adds the Dell, HP and Lenovo models in hardware inventory; Add model adds one by hand. Then Check finds each one''s current driver pack.' }
+        $c.DriverDetailPanel.Children.Clear()
+        return
+    }
+    $row = $state.DriverRows | Where-Object { $_.Id -eq $model.Id } | Select-Object -First 1
+    $c.DriverDetailTitle.Text = (Format-AUPGuiModelName -Model $model) + $(if ($ids.Count -gt 1) { "  (+$($ids.Count - 1) more selected)" })
+    # The next step only where it adds to the status ("No pack found" says it all)
+    $next = if ($row.Status -in 'UpdateAvailable', 'UpToDate') { $row.Stage }
+    $c.DriverDetailSubtitle.Text = (@($row.Os, $row.StatusText, $next) | Where-Object { $_ }) -join "  $([char]0x00B7)  "
+    Update-AUPGuiDetailPanel -Panel $c.DriverDetailPanel -Sections @(Get-AUPDriverDetailSections -Model $model)
+}
+
+function Show-AUPGuiBiosDetail {
+    # Fills the BIOS detail pane from the first selected profile
+    $state = $script:State
+    $c = $state.Controls
+    $ids = @(Get-AUPGuiHubSelectedIds -Hub Bios)
+    $biosProfile = if ($ids.Count -and $state.BiosStore) { $state.BiosStore.Profiles | Where-Object { $_.Id -eq $ids[0] } | Select-Object -First 1 }
+    if (-not $biosProfile) {
+        $c.BiosDetailTitle.Text = if (@($state.BiosRows).Count) { 'Select a profile' } else { 'No profiles yet' }
+        $c.BiosDetailSubtitle.Text = if (@($state.BiosRows).Count) { '' } else { 'Add profile... takes a profile JSON (Name, Vendor, Settings) or a Get-BiosSettings.ps1 export of a reference device. Examples are in Modules\AUP.Bios\Examples.' }
+        $c.BiosDetailPanel.Children.Clear()
+        return
+    }
+    $row = $state.BiosRows | Where-Object { $_.Id -eq $biosProfile.Id } | Select-Object -First 1
+    # Profiles of different vendors may share a name, so the title has both
+    $c.BiosDetailTitle.Text = "$($biosProfile.Name) ($($biosProfile.Vendor))" + $(if ($ids.Count -gt 1) { "  (+$($ids.Count - 1) more selected)" })
+    $c.BiosDetailSubtitle.Text = (@($row.Version, $row.Stage, $row.Password) | Where-Object { $_ }) -join "  $([char]0x00B7)  "
+    $secretNames = @(try { Get-AUPSecretNames | Where-Object Stored | ForEach-Object { $_.Name } } catch { })
+    Update-AUPGuiDetailPanel -Panel $c.BiosDetailPanel -Sections @(Get-AUPBiosDetailSections -BiosProfile $biosProfile -SecretNames $secretNames -Collection ([string]$state.Settings.BiosPasswordCollection))
+}
+
+function Read-AUPGuiDriverModel {
+    # Asks for a model to add: make and model in one line, then an optional system ID.
+    # Returns the Invoke-AUPDriverHub.ps1 parameters, or $null when cancelled.
+    # Make and model are asked apart: some model names start with the make ("Dell Pro 14 PC14255")
+    $makeText = Read-AUPGuiInput -Title 'Add model' -Message 'Make: Dell, HP or Lenovo'
+    if (-not $makeText) { return $null }
+    $make = ConvertTo-AUPGuiMake -Text $makeText
+    $model = Read-AUPGuiInput -Title 'Add model' -Message "$make model, exactly as in ConfigMgr hardware inventory (Win32_ComputerSystem.Model; for Lenovo the product name), e.g.`n  Latitude 5440, Dell Pro 14 PC14255`n  HP EliteBook 840 G10`n  ThinkPad T14 Gen 4"
+    if (-not $model -or -not $model.Trim()) { return $null }
+    $systemId = Read-AUPGuiInput -Title 'Add model' -Message "System ID of $make $($model.Trim()) (optional; finds the pack more reliably than the name):`n  Dell: system ID, e.g. 0C04`n  HP: board ID, e.g. 8B41`n  Lenovo: machine type, e.g. 21HD"
+    $result = @{ Make = $make; Model = $model.Trim() }
+    if ($systemId) { $result['SystemId'] = [string[]]@($systemId -split '[,;\s]+' | Where-Object { $_ }) }
+    $result
+}
+
+function ConvertTo-AUPGuiMake {
+    # "dell" -> Dell, "Hewlett-Packard" -> HP, "LENOVO" -> Lenovo; throws for another make
+    param([Parameter(Mandatory)][string]$Text)
+    switch -Regex ($Text.Trim()) {
+        '^(?i)dell( inc\.?)?$' { return 'Dell' }
+        '^(?i)(hp|hewlett[- ]packard)$' { return 'HP' }
+        '^(?i)lenovo$' { return 'Lenovo' }
+    }
+    throw "The drivers hub knows Dell, HP and Lenovo, not '$($Text.Trim())'."
+}
+
+function Read-AUPGuiBiosProfileFile {
+    # Asks for a profile file and what the hub needs with it. A Get-BiosSettings.ps1 export has
+    # no Name: then a name, which settings to keep and whether it sets the password are asked.
+    # Returns the Invoke-AUPBiosHub.ps1 parameters, or $null when cancelled.
+    $state = $script:State
+    $dialog = New-Object Microsoft.Win32.OpenFileDialog
+    $dialog.Filter = 'BIOS profile or settings export (*.json)|*.json|All files (*.*)|*.*'
+    $dialog.Title = 'Add a BIOS profile'
+    $examples = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\AUP.Bios\Examples'))
+    if (Test-Path -LiteralPath $examples) { $dialog.InitialDirectory = $examples }
+    if (-not $dialog.ShowDialog($state.Window)) { return $null }
+    $data = [IO.File]::ReadAllText($dialog.FileName) | ConvertFrom-Json
+    if ($data.Vendor -notin 'Dell', 'HP', 'Lenovo') { throw "$($dialog.FileName) has no Vendor of Dell, HP or Lenovo." }
+    $result = @{ ProfilePath = $dialog.FileName }
+    if (-not $data.Name) {
+        $count = @($data.Settings).Count
+        $name = Read-AUPGuiInput -Title 'Add a BIOS profile' -Message "This is a settings export of a $($data.Vendor) $($data.Model) with $count setting(s). Name of the profile:"
+        if (-not $name) { return $null }
+        $result['Name'] = $name
+        $include = Read-AUPGuiInput -Title 'Add a BIOS profile' -Message "Which settings to keep (names, wildcards allowed, separated by commas; * keeps all $count):" -Default '*'
+        if (-not $include) { return $null }
+        $result['Include'] = [string[]]@($include -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if (Show-AUPGuiMessage -Title 'Add a BIOS profile' -Message 'Should this profile also set or change the BIOS password (with the new password from Your keys)?' -Ask) { $result['ChangePassword'] = $true }
+    }
+    $result
+}
+
+#endregion
+
 #region Window
 
 function Import-AUPGuiLibraries {
@@ -1429,6 +1852,7 @@ function Update-AUPGuiCatalog {
     [array]::Reverse($entries)
     $state.Controls.AuditGrid.ItemsSource = $entries
     Update-AUPGuiTitle
+    Update-AUPGuiHubs
 }
 
 function Update-AUPGuiTitle {
@@ -2016,9 +2440,10 @@ function Open-AUPGuiFolder {
 }
 
 function Update-AUPGuiDetailPanel {
-    # Builds the detail pane's sections: a heading each, then label / value rows
-    param([object[]]$Sections)
-    $panel = $script:State.Controls.DetailPanel
+    # Builds the detail pane's sections: a heading each, then label / value rows. -Panel: the
+    # Drivers or BIOS detail panel instead of the app one.
+    param([object[]]$Sections, $Panel)
+    $panel = if ($Panel) { $Panel } else { $script:State.Controls.DetailPanel }
     $panel.Children.Clear()
     foreach ($section in $Sections) {
         $heading = New-Object Windows.Controls.TextBlock
@@ -2458,7 +2883,7 @@ function Set-AUPGuiBusy {
     $state = $script:State
     $c = $state.Controls
     $role = if ($state.Role) { $state.Role.Role } else { 'Viewer' }
-    foreach ($name in @($c.Keys | Where-Object { ($_ -like 'Btn*' -or $_ -like 'Mnu*') -and $_ -notin 'BtnCancel', 'BtnClearLog', 'BtnRefresh', 'BtnClearFilters', 'BtnReloadSettings', 'BtnDataFolder', 'BtnSaveKeys', 'BtnRemoveKeys', 'BtnShowInstructions', 'BtnHelpBack', 'BtnSubmitQuestion' })) {
+    foreach ($name in @($c.Keys | Where-Object { ($_ -like 'Btn*' -or $_ -like 'Mnu*') -and $_ -notin 'BtnCancel', 'BtnClearLog', 'BtnRefresh', 'BtnDriversRefresh', 'BtnBiosRefresh', 'BtnClearFilters', 'BtnReloadSettings', 'BtnDataFolder', 'BtnSaveKeys', 'BtnRemoveKeys', 'BtnShowInstructions', 'BtnHelpBack', 'BtnSubmitQuestion' })) {
         $allowed = switch ($name) {
             'BtnSaveSettings' { Test-AUPRoleAllows -Role $role -Stage 'Settings' }
             'BtnSaveRecipe'   { Test-AUPRoleAllows -Role $role -Stage 'Recipe' }
@@ -2494,10 +2919,12 @@ function Update-AUPGuiSharedState {
 }
 
 function Get-AUPGuiCatalogStamp {
-    $path = Join-Path $script:State.DataPath 'catalog.json'
-    $item = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
-    if ($item) { return "$($item.LastWriteTimeUtc.Ticks)|$($item.Length)" }
-    return ''
+    # Changes when catalog.json, drivers.json or bios.json is written
+    $stamps = foreach ($name in 'catalog.json', 'drivers.json', 'bios.json') {
+        $item = Get-Item -LiteralPath (Join-Path $script:State.DataPath $name) -ErrorAction SilentlyContinue
+        if ($item) { "$($item.LastWriteTimeUtc.Ticks)|$($item.Length)" } else { '' }
+    }
+    return ($stamps -join ';')
 }
 
 function Update-AUPGuiKeys {
@@ -2628,10 +3055,32 @@ function Invoke-AUPGuiAction {
         if ($lock -and -not $lock.Mine -and -not $lock.Stale) { throw "The catalog is in use by $(Format-AUPLockInfo $lock). Try again when that run has finished." }
     }
     $definition = Get-AUPGuiAction $Name
-    $selected = @(Get-AUPGuiSelectedIds)
+    # Each tab has its own grid, Run on and Force
+    $c = $state.Controls
+    switch ($definition.Script) {
+        'Drivers' { $selected = @(Get-AUPGuiHubSelectedIds -Hub Drivers); $scopeBox = $c.DriverRunScope; $forceBox = $c.ChkDriverForce }
+        'Bios'    { $selected = @(Get-AUPGuiHubSelectedIds -Hub Bios); $scopeBox = $c.BiosRunScope; $forceBox = $null }
+        default   { $selected = @(Get-AUPGuiSelectedIds); $scopeBox = $c.RunScope; $forceBox = $c.ChkForce }
+    }
     $extra = @{}
 
     switch ($Name) {
+        'DriverImport' {
+            if (-not $state.Settings.SiteCode -or -not $state.Settings.SiteServer) { throw 'Set SiteCode and SiteServer on the Settings tab first.' }
+        }
+        'DriverAdd' {
+            $model = Read-AUPGuiDriverModel
+            if (-not $model) { return }
+            foreach ($key in $model.Keys) { $extra[$key] = $model[$key] }
+        }
+        'BiosProfile' {
+            $file = Read-AUPGuiBiosProfileFile
+            if (-not $file) { return }
+            foreach ($key in $file.Keys) { $extra[$key] = $file[$key] }
+        }
+        { $_ -like 'BiosPassword*' } {
+            if (-not $state.Settings.BiosPasswordCollection) { throw 'Set the BIOS password collection on the Settings tab (BIOS hub section) first.' }
+        }
         'ImportCsv' {
             $dialog = New-Object Microsoft.Win32.OpenFileDialog
             $dialog.Filter = 'CSV files (*.csv)|*.csv|All files (*.*)|*.*'
@@ -2679,21 +3128,24 @@ function Invoke-AUPGuiAction {
         }
     }
 
-    $scope = @('All', 'Selected', 'Visible')[[Math]::Max(0, $state.Controls.RunScope.SelectedIndex)]
+    $scope = @('All', 'Selected', 'Visible')[[Math]::Max(0, $scopeBox.SelectedIndex)]
     $parameters = ConvertTo-AUPGuiParameters -Action $Name -SelectedIds $selected -Scope $scope `
         -VisibleIds @($state.VisibleRows | ForEach-Object { $_.Id }) -Filtered:(Test-AUPGuiFiltered) `
-        -Force:([bool]$state.Controls.ChkForce.IsChecked) -Extra $extra -DataPath $state.DataPath
+        -Force:([bool]($forceBox -and $forceBox.IsChecked)) -Extra $extra -DataPath $state.DataPath
     if ($definition.Confirm) {
-        $count = if ($parameters.ContainsKey('AppName')) { @($parameters.AppName).Count } else { 0 }
-        $scope = if ($parameters.ContainsKey('AppName')) { "`n`nApps: $(@($parameters.AppName) -join ', ')" }
+        $idParameter = $definition.IdParameter
+        $nouns = (Get-Culture).TextInfo.ToTitleCase("$($definition.Noun)s")
+        $count = if ($parameters.ContainsKey($idParameter)) { @($parameters[$idParameter]).Count } else { 0 }
+        $scope = if ($definition.Selection -eq 'None') { '' }
+                 elseif ($parameters.ContainsKey($idParameter)) { "`n`n$($nouns): $(@($parameters[$idParameter]) -join ', ')" }
                  elseif ($parameters.ContainsKey('AppFilter')) { "`n`nApps: the $(@($parameters.AppFilter).Count) shown by the filters (those the stage applies to)" }
-                 else { "`n`nApps: every app the stage applies to" }
+                 else { "`n`n$($nouns): every $($definition.Noun) the stage applies to" }
         if (-not (Show-AUPGuiMessage -Title $definition.Label -Message ((Format-AUPGuiConfirm -Message $definition.Confirm -Settings $state.Settings -Count $count) + $scope) -Ask)) { return }
     }
 
     Add-AUPGuiLog ("=== $($definition.Label): " + (($parameters.GetEnumerator() | Where-Object { $_.Key -ne 'DataPath' } | Sort-Object Key | ForEach-Object {
         if ($_.Key -eq 'AppFilter') { "-AppFilter <$(@($_.Value).Count) visible apps>" } else { "-$($_.Key) $(@($_.Value) -join ',')" } }) -join ' '))
-    $state.Job = Start-AUPGuiJob -ScriptPath $script:CliPath -Parameters $parameters -Label $definition.Label
+    $state.Job = Start-AUPGuiJob -ScriptPath $script:ScriptPaths[$definition.Script] -Parameters $parameters -Label $definition.Label
     Set-AUPGuiBusy -Busy $true -Text "$($definition.Label) running..."
     Set-AUPGuiLogVisible -Visible $true
 }
@@ -2863,6 +3315,10 @@ function Initialize-AUPMainWindow {
         HelpAnchors     = @{}
         HelpPath        = ''
         SettingPreset   = $false
+        DriverStore     = $null
+        BiosStore       = $null
+        DriverRows      = @()
+        BiosRows        = @()
     }
     $state = $script:State
     $c = $state.Controls
@@ -2872,6 +3328,15 @@ function Initialize-AUPMainWindow {
     # Run on: filters start clean every time, so a forgotten filter never limits a run
     foreach ($scope in 'All apps', 'Selected apps', 'Visible apps (filtered)') { [void]$c.RunScope.Items.Add($scope) }
     $c.RunScope.SelectedIndex = 0
+    # The hubs have no filters, so their Run on is All or Selected
+    foreach ($scope in 'All models', 'Selected models') { [void]$c.DriverRunScope.Items.Add($scope) }
+    foreach ($scope in 'All profiles', 'Selected profiles') { [void]$c.BiosRunScope.Items.Add($scope) }
+    $c.DriverRunScope.SelectedIndex = 0
+    $c.BiosRunScope.SelectedIndex = 0
+    $c.DriverGrid.Add_SelectionChanged({ Invoke-AUPGuiSafely { Show-AUPGuiDriverDetail } })
+    $c.BiosGrid.Add_SelectionChanged({ Invoke-AUPGuiSafely { Show-AUPGuiBiosDetail } })
+    $c.BtnDriversRefresh.Add_Click({ Invoke-AUPGuiSafely { Update-AUPGuiCatalog } })
+    $c.BtnBiosRefresh.Add_Click({ Invoke-AUPGuiSafely { Update-AUPGuiCatalog } })
     Initialize-AUPGuiColumnFilters
     Initialize-AUPGuiColumnChooser
     $c.FilterOk.Add_Click({ Invoke-AUPGuiSafely { Save-AUPGuiColumnFilter } })
