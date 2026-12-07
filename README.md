@@ -42,31 +42,33 @@ Both scripts are thin wrappers over the modules in `AppUpdatePipeline\Modules`. 
 - **Command bar:** grouped by workflow. **Catalog** (menu): import, export and reminders. **Prepare**: Check, CVE check, **Check to Package**, and a **Single steps** menu (Download, Scan, Analyze, Package). **Deliver**: Lab test, Publish, Test. The actions for the selected app (Approve switches, Override scan, Supersede, Promote) are at the top of the detail pane. Every action runs the same stages as the CLI in the background and can be cancelled. **Run on** limits a run to all apps, the selected apps or the apps the filters show.
 - **Status bar and log:** the status bar shows the running stage and its per-app progress ("Download: 3 of 7: PuTTY"). The log opens by itself when a run starts; **Show log** / **Hide log** toggles it.
 - **Confirmation:** Lab test, Publish, Test and Promote ask before changing ConfigMgr or lab machines. Approve shows the switches, uninstall and detection being approved.
-- **Settings tab:** one section at a time (General, Folders, ConfigMgr, Testing, Shared mode, Reminders, CVE, Drivers hub, BIOS hub, Your keys), picked from a list on the left. Settings have plain names, with the setting key as a tooltip, help text and validation. Changed settings are marked, with a count next to **Save settings**, and you are asked before unsaved changes are discarded. Save writes only the settings you changed, so a change someone else saved to another setting is kept. **Your keys** holds the GitHub token, NVD API key, SMTP password and the two BIOS passwords, each with its own **Remove**. There are also **Test ConfigMgr connection** and **Test internet access** buttons.
+- **Settings tab:** one section at a time (General, Folders, ConfigMgr, Testing, Shared mode, Reminders, CVE, Drivers hub, BIOS hub, Your keys, Help), picked from a list on the left. Settings have plain names, with the setting key as a tooltip, help text and validation. Changed settings are marked, with a count next to **Save settings**, and you are asked before unsaved changes are discarded. Save writes only the settings you changed, so a change someone else saved to another setting is kept. **Your keys** holds the GitHub token, NVD API key, SMTP password and the two BIOS passwords, each with its own **Remove**. There are also **Test ConfigMgr connection** and **Test internet access** buttons.
+- **Help:** under Settings > Help. **Open instructions** shows `AppUpdatePipeline\INSTRUCTIONS.md` (a guide to every part of the window) inside the window, with working links between sections. The **FAQ** answers common questions. **Ask a question** saves a question with your name and the time to `questions.jsonl` in the data folder, where everyone using that folder can read it and an Admin can mark it answered. **About** shows the version.
 - **Audit log tab:** the latest 1,000 audit entries.
-- **Theme:** light or dark, remembered per user.
+- **Theme:** light or dark, remembered per user. Buttons, banded grid rows and status colours follow the theme, with readable contrast in both.
+- **Keyboard and accessibility:** **F5** refreshes, **Ctrl+F** goes to the filter box, **Esc** empties the filter box or, outside it, cancels the running stage (after asking). Every control has a name for screen readers, and nothing is shown by colour alone: statuses are words, pipeline steps have different shapes, an active chip has a tick and changed settings have a dot.
 
 The window runs in Windows PowerShell 5.1. Started from PowerShell 7, it restarts itself in `powershell.exe -STA`. It uses the MahApps.Metro, ControlzEx and Xaml.Behaviors DLLs in `AppUpdatePipeline\Lib`.
 
 #### Screenshots
 
-These come from a demo catalog of seven real apps, run through Check, CVE check, Download, Scan, Analyze and Package with live data, on 2026-12-04. Nothing was published to ConfigMgr, so the Published, Lab, Test and Promoted columns are empty. The drivers and BIOS hubs are command-line only, so their settings appear on the Settings tab.
+These come from a demo catalog of seven real apps, run through Check, CVE check, Download, Scan, Analyze and Package with live data, on 2026-12-04; the window was captured again on 2026-12-06 for the current layout. Nothing was published to ConfigMgr, so the Published, Lab, Test and Promoted columns are empty and every app is at "To publish". The drivers and BIOS hubs are command-line only, so their settings appear on the Settings tab.
 
-**The catalog.** Each app shows its deployed and latest version, CVEs, whether one is known to be exploited (KEV), and how far it has gone through the pipeline. Problems are coloured: an unsigned 7-Zip MSI is held for *Review*.
+**The catalog.** The Overview shows each app's deployed and latest version, status, the highest CVSS score, a KEV badge when a CVE is known to be exploited, and the Pipeline dots with the next step. The chips count updates, known-exploited apps and apps that need action. The unsigned 7-Zip MSI is held at *Scan: review* (a triangle, not a dot), and the detail pane highlights **Override scan...**, the action it is waiting for.
 
-![Applications tab with seven apps, their versions, CVE counts, scan verdicts and approvals](docs/screenshots/applications.png)
+![Applications tab, Overview: seven apps with status, pipeline dots, CVSS and KEV badges, 7-Zip selected and waiting for a scan override](docs/screenshots/applications.png)
 
-**CVEs for an app.** The details pane shows the CPE, the CVEs in the deployed version, how many the update fixes, and the CVEs on CISA's Known Exploited Vulnerabilities list.
+**CVEs for an app.** The Security view adds the CVE and Fixed counts. The detail pane shows the CVEs in the deployed version, how many the update fixes, the one on CISA's Known Exploited Vulnerabilities list, and the CPE; each CVE id links to NVD.
 
-![Details of 7-Zip: 15 CVEs in 23.01, all fixed by 26.06, one known exploited](docs/screenshots/app-details.png)
+![Security view and the details of 7-Zip: 15 CVEs in 23.01, all fixed by 26.06, one known exploited](docs/screenshots/app-details.png)
 
-**Analysis and package.** The details pane also shows the installer type, the silent switches and their source, detection, who approved them, and the package built. The recipe below it overrides anything the analysis got wrong.
+**Scan, analysis and package.** Further down, the detail pane shows the scan verdict and signer, the installer type, the silent switches and their source, detection, who approved them, and the package built, with **Copy** and **Open** for its folder. The recipe box at the end of the pane overrides anything the analysis got wrong.
 
-![Details of Firefox: NSIS installer inside a self-extractor, approved switches, PSADT package, recipe fields](docs/screenshots/app-package.png)
+![Details of Firefox: signed installer, NSIS inside a self-extractor, approved switches, PSADT package with Copy and Open](docs/screenshots/app-package.png)
 
-**Further along the pipeline.** Scroll right for the package format, then publishing, lab test, collection test, promotion and days pending.
+**Further along the pipeline.** The Pipeline view lists a column per stage: download, scan, installer, approval, package and format, then publishing, lab test, collection test and promotion.
 
-![Grid scrolled right to the Packaged, Format, Published, Lab, Test, Promoted, Days and Overdue columns](docs/screenshots/pipeline-columns.png)
+![Pipeline view scrolled right to the Scan, Installer, Approval, Packaged, Format, Published, Lab, Test and Promoted columns](docs/screenshots/pipeline-columns.png)
 
 **Approving switches.** EXE installers wait until someone confirms the install and uninstall switches and the detection. The approval is recorded with the user's name.
 
@@ -76,25 +78,31 @@ These come from a demo catalog of seven real apps, run through Check, CVE check,
 
 ![Override scan dialog for 7-Zip, whose installer is not signed, asking for a reason](docs/screenshots/override-scan.png)
 
-**Running a stage.** Stages run in the background with live output, and can be cancelled. The buttons wait until the run ends.
+**Running a stage.** Stages run in the background with live output, and can be cancelled. The status bar shows per-app progress, the log opens by itself, and the buttons wait until the run ends.
 
-![Check running for 7 seconds, buttons disabled, log streaming per-app progress](docs/screenshots/running-stage.png)
+![Scan running: buttons disabled, progress bar at Scan 4 of 7: Mozilla Firefox, log streaming per-app results](docs/screenshots/running-stage.png)
 
-![Check done: summary line and the status, updates-required and HTML report paths](docs/screenshots/stage-finished.png)
+![Scan done: one Review and six Pass, with the time taken](docs/screenshots/stage-finished.png)
 
-**Shared mode: the catalog is in use.** When another person's run holds the catalog, the window names that person, their computer and their stages, and refuses to start a second write.
+**Shared mode: the catalog is in use.** When another run holds the catalog (here a scheduled task), the status bar names the user, the computer and the stages, and the window refuses to start a second write.
 
-![Status bar showing the catalog in use by another user on another computer, and the refused Download](docs/screenshots/catalog-in-use.png)
+![Status bar showing the catalog in use by a scheduled Check and Download, and the refused Download in the log](docs/screenshots/catalog-in-use.png)
 
 **Shared mode: Viewer role.** Someone in neither the Admin nor the Operator group sees everything but can only export.
 
-![The window for a Viewer: every stage button disabled except Export CSV](docs/screenshots/viewer-role.png)
+![The window for a Viewer: every stage and app action disabled; the Catalog menu holds only Export CSV](docs/screenshots/viewer-role.png)
 
-**Settings.** Each user's own keys are encrypted with DPAPI and never stored on the share. Below them is every setting, grouped, with help text.
+**Settings.** One section at a time, picked on the left, each setting with a plain name and help text. Each user's own keys (under **Your keys**) are encrypted with DPAPI and never stored on the share.
 
-![Settings tab with the personal keys box and the General settings](docs/screenshots/settings.png)
+![Settings tab showing the General section](docs/screenshots/settings.png)
 
-![Settings tab scrolled to the Drivers hub settings](docs/screenshots/settings-hubs.png)
+![Settings tab showing the Drivers hub section](docs/screenshots/settings-hubs.png)
+
+**Help.** Settings > Help has the FAQ, the questions people have asked with their answers, and About. **Open instructions** shows the full guide inside the window.
+
+![Help section: FAQ, Ask a question, submitted questions and About](docs/screenshots/help.png)
+
+![The instructions guide shown in the window, with its contents linked to each section](docs/screenshots/instructions.png)
 
 **Audit log.** Every change is listed with time, user, action, app and detail. The entries include approvals and the Git scan override, with its reason.
 
