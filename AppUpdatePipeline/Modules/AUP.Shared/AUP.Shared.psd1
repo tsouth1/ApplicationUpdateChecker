@@ -1,6 +1,6 @@
 @{
     RootModule        = 'AUP.Shared.psm1'
-    ModuleVersion     = '0.1.1'
+    ModuleVersion     = '0.2.0'
     GUID              = '3c8e5f19-7a24-4bd6-9e01-c5f8a2d4b673'
     Author            = 'ApplicationUpdateChecker'
     Description       = 'AppUpdatePipeline shared mode: catalog lock with heartbeat, AD-group roles, NTFS ACL commands, per-user DPAPI secrets, per-user data folder.'

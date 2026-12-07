@@ -1,6 +1,6 @@
 @{
     RootModule        = 'AUP.Drivers.psm1'
-    ModuleVersion     = '0.1.1'
+    ModuleVersion     = '0.2.0'
     GUID              = '8a5c1f36-d2e7-4b49-9f03-71e6b4c2d895'
     Author            = 'ApplicationUpdateChecker'
     Description       = 'AppUpdatePipeline drivers hub: Dell, HP and Lenovo driver pack catalogs, model tracking, verified downloads, extraction and ConfigMgr driver packages.'
