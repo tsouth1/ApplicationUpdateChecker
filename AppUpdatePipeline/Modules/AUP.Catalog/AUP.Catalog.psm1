@@ -370,6 +370,100 @@ function Get-AUPAuditLog {
 
 #endregion
 
+#region Questions (Help > FAQ)
+
+# questions.jsonl in the data folder holds one JSON line per event: a question (Type Question)
+# or an Admin's answer to one (Type Answer, same Id). Lines are only ever appended, so no lock is
+# needed (a run can hold the lock for an hour) and a share can let Viewers add questions with
+# append-only rights (Get-AUPDataFolderAclCommands) without letting them change earlier lines.
+$script:QuestionMaxLength = 2000
+
+function Add-AUPQuestionLine {
+    # Appends one line, asking only for the right to append data
+    param([Parameter(Mandatory)][string]$DataPath, [Parameter(Mandatory)]$Entry)
+    $dataPath = Get-AUPDataPath $DataPath
+    if (-not (Test-Path -LiteralPath $dataPath)) { throw "Data folder not found: $dataPath" }
+    $path = Join-Path $dataPath 'questions.jsonl'
+    $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes(($Entry | ConvertTo-Json -Compress) + [Environment]::NewLine)
+    try {
+        $stream = New-Object IO.FileStream($path, [IO.FileMode]::Append, [Security.AccessControl.FileSystemRights]::AppendData, [IO.FileShare]::ReadWrite, 4096, [IO.FileOptions]::None)
+    }
+    catch [UnauthorizedAccessException] {
+        throw "Your account cannot add to $path. Ask an Admin to give your role append rights on it (see Get-AUPDataFolderAclCommands)."
+    }
+    try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+}
+
+function Add-AUPQuestion {
+    # Stores a question for an Admin to review; returns it. The text is trimmed and limited.
+    param([string]$DataPath, [Parameter(Mandatory)][AllowEmptyString()][string]$Text)
+    $clean = $Text.Trim()
+    if (-not $clean) { throw 'Type a question first.' }
+    if ($clean.Length -gt $script:QuestionMaxLength) { throw "A question can be at most $script:QuestionMaxLength characters ($($clean.Length) typed)." }
+    $entry = [ordered]@{
+        Type = 'Question'
+        Id   = [guid]::NewGuid().ToString('N').Substring(0, 12)
+        Time = Format-AUPTime (Get-AUPUtcNow)
+        User = "$env:USERDOMAIN\$env:USERNAME"
+        Text = $clean
+    }
+    Add-AUPQuestionLine -DataPath $DataPath -Entry $entry
+    # The question file already records who asked; the audit line is a convenience, and a Viewer
+    # may not be allowed to write audit.jsonl on a share
+    try { Write-AUPAudit -DataPath $DataPath -Action 'Question' -Detail "Question $($entry.Id) submitted" } catch { }
+    [pscustomobject]$entry
+}
+
+function Set-AUPQuestionAnswered {
+    # Marks a question answered, with an optional answer that the asker can read in the GUI
+    param([string]$DataPath, [Parameter(Mandatory)][string]$Id, [string]$Answer = '')
+    $question = Get-AUPQuestions -DataPath $DataPath | Where-Object { $_.Id -eq $Id } | Select-Object -First 1
+    if (-not $question) { throw "Question $Id not found." }
+    $clean = $Answer.Trim()
+    if ($clean.Length -gt $script:QuestionMaxLength) { throw "An answer can be at most $script:QuestionMaxLength characters." }
+    $entry = [ordered]@{
+        Type = 'Answer'
+        Id   = $Id
+        Time = Format-AUPTime (Get-AUPUtcNow)
+        User = "$env:USERDOMAIN\$env:USERNAME"
+        Text = $clean
+    }
+    Add-AUPQuestionLine -DataPath $DataPath -Entry $entry
+    try { Write-AUPAudit -DataPath $DataPath -Action 'QuestionAnswered' -Detail "Question $Id marked answered" } catch { }
+}
+
+function Get-AUPQuestions {
+    # The questions, oldest first, each with Status Open or Answered and the latest answer.
+    # Lines that are not valid JSON are skipped.
+    param([string]$DataPath, [switch]$Open)
+    $path = Join-Path (Get-AUPDataPath $DataPath) 'questions.jsonl'
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    $questions = [ordered]@{}
+    foreach ($line in [IO.File]::ReadAllLines($path, [Text.Encoding]::UTF8)) {
+        if (-not $line.Trim()) { continue }
+        try { $entry = $line | ConvertFrom-Json } catch { continue }
+        if (-not $entry.Id) { continue }
+        if ($entry.Type -eq 'Question' -and -not $questions.Contains([string]$entry.Id)) {
+            $questions[[string]$entry.Id] = [pscustomobject][ordered]@{
+                Id = [string]$entry.Id; Time = [string]$entry.Time; User = [string]$entry.User; Text = [string]$entry.Text
+                Status = 'Open'; Answer = ''; AnsweredBy = ''; AnsweredTime = ''
+            }
+        }
+        elseif ($entry.Type -eq 'Answer' -and $questions.Contains([string]$entry.Id)) {
+            $question = $questions[[string]$entry.Id]
+            $question.Status = 'Answered'
+            $question.Answer = [string]$entry.Text
+            $question.AnsweredBy = [string]$entry.User
+            $question.AnsweredTime = [string]$entry.Time
+        }
+    }
+    foreach ($question in $questions.Values) {
+        if (-not $Open -or $question.Status -eq 'Open') { $question }
+    }
+}
+
+#endregion
+
 #region Records
 
 function New-AUPAppRecord {

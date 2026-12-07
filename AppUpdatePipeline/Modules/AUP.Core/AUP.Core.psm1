@@ -40,6 +40,17 @@ function Get-AUPProgressId {
     return $script:AUPProgressId
 }
 
+function Get-AUPAppInfo {
+    # The application's name, author, version and version date (shown in the GUI's About).
+    # Update Version and Date here for each release.
+    [pscustomobject]@{
+        Name    = 'AppUpdatePipeline'
+        Author  = 'TSouth'
+        Version = '1.0'
+        Date    = '2026-12-06'
+    }
+}
+
 function Set-AUPLogHandler {
     # Registers a script block that receives every log line (Time, Level, Message). $null removes it.
     param([scriptblock]$Handler)

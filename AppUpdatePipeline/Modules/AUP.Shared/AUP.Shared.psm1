@@ -217,6 +217,7 @@ $script:StageRoles = @{
     BiosStatus = 'Viewer'; BiosProfile = 'Operator'; BiosSimulate = 'Operator'; BiosPackage = 'Admin'; BiosPassword = 'Admin'
     Override = 'Admin'; Approve = 'Admin'; Publish = 'Admin'; Supersede = 'Admin'; Promote = 'Admin'
     Settings = 'Admin'; BreakLock = 'Admin'
+    Question = 'Viewer'; AnswerQuestion = 'Admin'
 }
 
 function Get-AUPStageRole {
@@ -294,6 +295,8 @@ function Get-AUPDataFolderAclCommands {
         @($AdminGroups | ForEach-Object { & $quote "$($_):M" }) +
         @($OperatorGroups + $ViewerGroups | Where-Object { $_ } | ForEach-Object { & $quote "$($_):RX" })
     $settingsPath = Join-Path $DataPath 'settings.json'
+    $questionsPath = Join-Path $DataPath 'questions.jsonl'
+    $viewers = @($ViewerGroups | Where-Object { $_ })
     @(
         "# Review before running. Back up the current ACLs first:"
         "icacls $(& $quote $DataPath) /save $(& $quote (Join-Path $env:TEMP 'AUP-data-acl-backup.txt')) /t /c"
@@ -301,6 +304,11 @@ function Get-AUPDataFolderAclCommands {
         "icacls $(& $quote $DataPath) /inheritance:r /grant:r $($folderGrants -join ' ')"
         "# settings.json: only Admins can change it"
         "icacls $(& $quote $settingsPath) /inheritance:r /grant:r $($settingsGrants -join ' ')"
+        if ($viewers) {
+            "# questions.jsonl (Help > FAQ): Viewers may add questions (append only), not change earlier lines"
+            "if (-not (Test-Path -LiteralPath $(& $quote $questionsPath))) { New-Item -ItemType File -Path $(& $quote $questionsPath) | Out-Null }"
+            "icacls $(& $quote $questionsPath) /grant $(@($viewers | ForEach-Object { & $quote "$($_):(RX,AD)" }) -join ' ')"
+        }
         "# Roll back with: icacls $(& $quote (Split-Path -Parent $DataPath)) /restore $(& $quote (Join-Path $env:TEMP 'AUP-data-acl-backup.txt'))"
     )
 }

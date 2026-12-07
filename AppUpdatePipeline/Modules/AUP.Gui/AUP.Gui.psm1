@@ -693,6 +693,644 @@ function Get-AUPGuiAppActions {
 
 #endregion
 
+#region Markdown (Help > Instructions)
+
+# A small Markdown reader for the help documents, so they are shown formatted without another
+# DLL. It covers what INSTRUCTIONS.md uses: headings, paragraphs, bold and italic, inline code,
+# code blocks, bullet and numbered lists (nested), tables, links, block quotes and rules.
+# ConvertFrom-AUPMarkdown makes plain block objects (tested without WPF); the renderer turns them
+# into a WPF FlowDocument.
+
+$script:MdInlinePattern = '\\([\\`*_\[\]()#+\-.!|>])' +           # 1: an escaped character
+    '|`([^`]+)`' +                                                # 2: inline code
+    '|\[([^\]]+)\]\(([^)\s]+)\)' +                                # 3, 4: link text and target
+    '|\*\*(.+?)\*\*' +                                            # 5: bold
+    '|(?<![\w])__(.+?)__(?![\w])' +                               # 6: bold
+    '|\*(?![\s*])(.+?)(?<![\s*])\*' +                             # 7: italic
+    '|(?<![\w])_(?![\s_])(.+?)(?<![\s_])_(?![\w])'                # 8: italic (not inside words such as GITHUB_TOKEN)
+
+function ConvertFrom-AUPMarkdownInline {
+    # Splits a line of Markdown into spans: Kind Text, Code or Link, with Text, Url, Bold, Italic
+    param([AllowEmptyString()][string]$Text, [bool]$Bold = $false, [bool]$Italic = $false)
+    $span = { param($kind, $value, $url) [pscustomobject]@{ Kind = $kind; Text = $value; Url = $url; Bold = $Bold; Italic = $Italic } }
+    $position = 0
+    foreach ($match in [regex]::Matches($Text, $script:MdInlinePattern)) {
+        if ($match.Index -gt $position) { & $span 'Text' $Text.Substring($position, $match.Index - $position) '' }
+        $g = $match.Groups
+        if ($g[1].Success) { & $span 'Text' $g[1].Value '' }
+        elseif ($g[2].Success) { & $span 'Code' $g[2].Value '' }
+        elseif ($g[3].Success) { & $span 'Link' $g[3].Value $g[4].Value }
+        elseif ($g[5].Success -or $g[6].Success) {
+            $inner = if ($g[5].Success) { $g[5].Value } else { $g[6].Value }
+            ConvertFrom-AUPMarkdownInline -Text $inner -Bold $true -Italic $Italic
+        }
+        else {
+            $inner = if ($g[7].Success) { $g[7].Value } else { $g[8].Value }
+            ConvertFrom-AUPMarkdownInline -Text $inner -Bold $Bold -Italic $true
+        }
+        $position = $match.Index + $match.Length
+    }
+    if ($position -lt $Text.Length) { & $span 'Text' $Text.Substring($position) '' }
+}
+
+function Get-AUPMarkdownAnchor {
+    # The anchor of a heading as GitHub makes it: "Run on and Force" -> "run-on-and-force"
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Text)
+    $plain = $Text -replace '\[([^\]]+)\]\([^)]*\)', '$1'
+    $plain = $plain.ToLowerInvariant() -replace '[^\w\- ]', ''
+    return ($plain.Trim() -replace ' ', '-')
+}
+
+function Split-AUPMarkdownRow {
+    # The cells of a table row: | a | b | -> a, b
+    param([Parameter(Mandatory)][string]$Line)
+    $trimmed = $Line.Trim()
+    if ($trimmed.StartsWith('|')) { $trimmed = $trimmed.Substring(1) }
+    if ($trimmed.EndsWith('|') -and -not $trimmed.EndsWith('\|')) { $trimmed = $trimmed.Substring(0, $trimmed.Length - 1) }
+    @($trimmed -split '(?<!\\)\|' | ForEach-Object { $_.Trim() -replace '\\\|', '|' })
+}
+
+$script:MdListItem = '^(\s*)([-*+]|\d+[.)])\s+(.*)$'
+$script:MdHeading = '^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$'
+$script:MdRule = '^\s{0,3}([-*_])(\s*\1){2,}\s*$'
+$script:MdFence = '^\s*(```|~~~)\s*([\w+-]*)\s*$'
+$script:MdTableSeparator = '^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$'
+
+function Test-AUPMarkdownBlockStart {
+    # $true when line $Index starts a block other than a paragraph (ends a paragraph)
+    param([string[]]$Lines, [int]$Index)
+    $line = $Lines[$Index]
+    if ($line -match $script:MdHeading -or $line -match $script:MdFence -or $line -match $script:MdRule -or $line -match '^\s*>') { return $true }
+    if ($line -match $script:MdListItem) { return $true }
+    return ($line -match '^\s*\|' -and $Index + 1 -lt $Lines.Count -and $Lines[$Index + 1] -match $script:MdTableSeparator)
+}
+
+function ConvertFrom-AUPMarkdown {
+    # Reads Markdown into blocks: Heading (Level, Text, Anchor), Paragraph (Text), List (Items with
+    # Level, Ordered, Text), Code (Text, Language), Table (Header, Rows), Quote (Text) and Rule.
+    # Text keeps the inline Markdown (ConvertFrom-AUPMarkdownInline); "`n" marks a hard line break.
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Text)
+    $lines = @($Text -split '\r?\n')
+    $count = $lines.Count
+    $anchors = @{}
+    $i = 0
+    while ($i -lt $count) {
+        $line = $lines[$i]
+        if (-not $line.Trim()) { $i++; continue }
+
+        if ($line -match $script:MdFence) {
+            $fence = $Matches[1]; $language = $Matches[2]
+            $code = New-Object Collections.Generic.List[string]
+            $i++
+            while ($i -lt $count -and $lines[$i] -notmatch "^\s*$([regex]::Escape($fence))\s*$") { $code.Add($lines[$i]); $i++ }
+            $i++   # the closing fence
+            [pscustomobject]@{ Type = 'Code'; Text = ($code -join "`n"); Language = $language }
+            continue
+        }
+        if ($line -match $script:MdHeading) {
+            $title = $Matches[2]
+            $anchor = Get-AUPMarkdownAnchor $title
+            # Repeated headings get -1, -2 ... as on GitHub
+            if ($anchors.ContainsKey($anchor)) { $anchors[$anchor]++; $anchor = "$anchor-$($anchors[$anchor])" } else { $anchors[$anchor] = 0 }
+            [pscustomobject]@{ Type = 'Heading'; Level = $Matches[1].Length; Text = $title; Anchor = $anchor }
+            $i++; continue
+        }
+        if ($line -match $script:MdRule) { [pscustomobject]@{ Type = 'Rule' }; $i++; continue }
+        if ($line -match '^\s*\|' -and $i + 1 -lt $count -and $lines[$i + 1] -match $script:MdTableSeparator) {
+            $header = @(Split-AUPMarkdownRow $line)
+            $rows = New-Object Collections.Generic.List[object]
+            $i += 2
+            while ($i -lt $count -and $lines[$i] -match '^\s*\|') {
+                $cells = @(Split-AUPMarkdownRow $lines[$i])
+                # Every row gets the header's number of cells
+                $rows.Add(@(0..($header.Count - 1) | ForEach-Object { if ($_ -lt $cells.Count) { $cells[$_] } else { '' } }))
+                $i++
+            }
+            [pscustomobject]@{ Type = 'Table'; Header = $header; Rows = $rows.ToArray() }
+            continue
+        }
+        if ($line -match $script:MdListItem) {
+            $items = New-Object Collections.Generic.List[object]
+            $indents = New-Object Collections.Generic.List[int]
+            while ($i -lt $count) {
+                $current = $lines[$i]
+                if ($current -match $script:MdListItem) {
+                    $indent = $Matches[1].Replace("`t", '    ').Length
+                    while ($indents.Count -and $indent -lt $indents[$indents.Count - 1]) { $indents.RemoveAt($indents.Count - 1) }
+                    if (-not $indents.Count -or $indent -gt $indents[$indents.Count - 1]) { $indents.Add($indent) }
+                    # Read the groups first: -match below replaces $Matches
+                    $marker = $Matches[2]; $itemText = $Matches[3]
+                    $items.Add([pscustomobject]@{ Level = $indents.Count - 1; Ordered = $marker -match '\d'; Text = $itemText })
+                    $i++
+                }
+                elseif (-not $current.Trim()) {
+                    # A blank line inside a list: the list goes on when the next line is an item
+                    $next = $i + 1
+                    while ($next -lt $count -and -not $lines[$next].Trim()) { $next++ }
+                    if ($next -lt $count -and $lines[$next] -match $script:MdListItem) { $i = $next } else { break }
+                }
+                elseif ($current -match '^\s+\S' -and -not (Test-AUPMarkdownBlockStart -Lines $lines -Index $i)) {
+                    $items[$items.Count - 1].Text += ' ' + $current.Trim()   # continuation line
+                    $i++
+                }
+                else { break }
+            }
+            [pscustomobject]@{ Type = 'List'; Items = $items.ToArray() }
+            continue
+        }
+        if ($line -match '^\s*>') {
+            $quote = New-Object Collections.Generic.List[string]
+            while ($i -lt $count -and $lines[$i] -match '^\s*>\s?(.*)$') { if ($Matches[1].Trim()) { $quote.Add($Matches[1].Trim()) }; $i++ }
+            [pscustomobject]@{ Type = 'Quote'; Text = ($quote -join ' ') }
+            continue
+        }
+
+        # A paragraph runs to a blank line or the start of another block. A line ending in two
+        # spaces or a backslash breaks the line.
+        $text = ''
+        while ($i -lt $count -and $lines[$i].Trim()) {
+            if ($text -and (Test-AUPMarkdownBlockStart -Lines $lines -Index $i)) { break }
+            $part = $lines[$i]
+            $break = $part.EndsWith('  ') -or $part.TrimEnd().EndsWith('\')
+            $part = $part.Trim().TrimEnd('\').TrimEnd()
+            $text += $part + $(if ($break) { "`n" } else { ' ' })
+            $i++
+        }
+        [pscustomobject]@{ Type = 'Paragraph'; Text = $text.TrimEnd() }
+    }
+}
+
+function Add-AUPGuiMarkdownInlines {
+    # Adds the spans of a Markdown line to a FlowDocument inline collection
+    param([Parameter(Mandatory)]$Inlines, [AllowEmptyString()][string]$Text)
+    foreach ($span in @(ConvertFrom-AUPMarkdownInline -Text $Text)) {
+        switch ($span.Kind) {
+            'Code' {
+                $run = New-Object Windows.Documents.Run($span.Text)
+                $run.FontFamily = 'Consolas'
+                $run.FontSize = 12
+                $run.SetResourceReference([Windows.Documents.TextElement]::BackgroundProperty, 'AUP.Brushes.Code')
+                [void]$Inlines.Add($run)
+            }
+            'Link' {
+                $link = New-Object Windows.Documents.Hyperlink
+                [void]$link.Inlines.Add((New-Object Windows.Documents.Run($span.Text)))
+                $link.Tag = $span.Url
+                $link.ToolTip = $span.Url
+                $link.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'MahApps.Brushes.Accent')
+                $link.Add_Click({ param($sender) Invoke-AUPGuiSafely { Invoke-AUPGuiHelpLink -Target ([string]$sender.Tag) } })
+                [void]$Inlines.Add($link)
+            }
+            default {
+                $parts = $span.Text -split "`n"
+                for ($p = 0; $p -lt $parts.Count; $p++) {
+                    if ($p -gt 0) { [void]$Inlines.Add((New-Object Windows.Documents.LineBreak)) }
+                    if (-not $parts[$p]) { continue }
+                    $run = New-Object Windows.Documents.Run($parts[$p])
+                    if ($span.Bold) { $run.FontWeight = 'SemiBold' }
+                    if ($span.Italic) { $run.FontStyle = 'Italic' }
+                    [void]$Inlines.Add($run)
+                }
+            }
+        }
+    }
+}
+
+function New-AUPGuiMarkdownParagraph {
+    param([AllowEmptyString()][string]$Text, [string]$Margin = '0,0,0,8')
+    $paragraph = New-Object Windows.Documents.Paragraph
+    $paragraph.Margin = $Margin
+    Add-AUPGuiMarkdownInlines -Inlines $paragraph.Inlines -Text $Text
+    return $paragraph
+}
+
+function ConvertTo-AUPGuiFlowDocument {
+    # Renders Markdown blocks as a FlowDocument in the theme's colours. -Anchors receives each
+    # heading's anchor -> paragraph, for links within the document.
+    param([object[]]$Blocks, [hashtable]$Anchors = @{})
+    $doc = New-Object Windows.Documents.FlowDocument
+    $doc.FontFamily = 'Segoe UI'
+    $doc.FontSize = 13
+    $doc.PagePadding = '4,0,24,16'
+    $doc.TextAlignment = 'Left'
+    $doc.SetResourceReference([Windows.Documents.FlowDocument]::ForegroundProperty, 'MahApps.Brushes.ThemeForeground')
+    $headingSizes = @{ 1 = 24; 2 = 19; 3 = 15.5; 4 = 14; 5 = 13; 6 = 13 }
+
+    foreach ($block in $Blocks) {
+        switch ($block.Type) {
+            'Heading' {
+                $margin = switch ($block.Level) { 1 { '0,2,0,10' } 2 { '0,20,0,8' } default { '0,14,0,4' } }
+                $paragraph = New-AUPGuiMarkdownParagraph -Text $block.Text -Margin $margin
+                $paragraph.FontSize = $headingSizes[[int]$block.Level]
+                $paragraph.FontWeight = 'SemiBold'
+                if ($block.Level -le 2) {
+                    $paragraph.BorderThickness = '0,0,0,1'
+                    $paragraph.Padding = '0,0,0,3'
+                    $paragraph.SetResourceReference([Windows.Documents.Block]::BorderBrushProperty, 'MahApps.Brushes.Gray8')
+                }
+                $Anchors[$block.Anchor] = $paragraph
+                $doc.Blocks.Add($paragraph)
+            }
+            'Paragraph' { $doc.Blocks.Add((New-AUPGuiMarkdownParagraph -Text $block.Text)) }
+            'Quote' {
+                $section = New-Object Windows.Documents.Section
+                $section.BorderThickness = '3,0,0,0'
+                $section.Padding = '10,2,0,2'
+                $section.Margin = '0,0,0,10'
+                $section.SetResourceReference([Windows.Documents.Block]::BorderBrushProperty, 'MahApps.Brushes.Accent')
+                $section.Blocks.Add((New-AUPGuiMarkdownParagraph -Text $block.Text -Margin '0'))
+                $doc.Blocks.Add($section)
+            }
+            'Rule' {
+                $rule = New-Object Windows.Documents.Paragraph
+                $rule.Margin = '0,4,0,12'
+                $rule.FontSize = 2
+                $rule.BorderThickness = '0,0,0,1'
+                $rule.SetResourceReference([Windows.Documents.Block]::BorderBrushProperty, 'MahApps.Brushes.Gray7')
+                $doc.Blocks.Add($rule)
+            }
+            'Code' {
+                $paragraph = New-Object Windows.Documents.Paragraph
+                $paragraph.FontFamily = 'Consolas'
+                $paragraph.FontSize = 12
+                $paragraph.Padding = '10,6'
+                $paragraph.Margin = '0,0,0,10'
+                $paragraph.SetResourceReference([Windows.Documents.TextElement]::BackgroundProperty, 'AUP.Brushes.Code')
+                $codeLines = $block.Text -split "`n"
+                for ($l = 0; $l -lt $codeLines.Count; $l++) {
+                    if ($l -gt 0) { [void]$paragraph.Inlines.Add((New-Object Windows.Documents.LineBreak)) }
+                    [void]$paragraph.Inlines.Add((New-Object Windows.Documents.Run($codeLines[$l])))
+                }
+                $doc.Blocks.Add($paragraph)
+            }
+            'List' {
+                # One List per nesting level; a deeper item opens a List inside the previous item
+                $stack = New-Object Collections.Generic.List[object]
+                $root = $null
+                foreach ($item in $block.Items) {
+                    $level = [Math]::Min([int]$item.Level, $stack.Count)
+                    while ($stack.Count -gt $level + 1) { $stack.RemoveAt($stack.Count - 1) }
+                    if ($stack.Count -eq $level) {
+                        $list = New-Object Windows.Documents.List
+                        $list.MarkerStyle = if ($item.Ordered) { 'Decimal' } else { 'Disc' }
+                        $list.Margin = if ($level -eq 0) { '0,0,0,8' } else { '0,2,0,0' }
+                        $list.Padding = '22,0,0,0'
+                        if ($level -eq 0) { $root = $list }
+                        else {
+                            $parent = $stack[$level - 1]
+                            $parent.ListItems.LastListItem.Blocks.Add($list)
+                        }
+                        $stack.Add($list)
+                    }
+                    $listItem = New-Object Windows.Documents.ListItem
+                    $listItem.Blocks.Add((New-AUPGuiMarkdownParagraph -Text $item.Text -Margin '0,0,0,3'))
+                    $stack[$level].ListItems.Add($listItem)
+                }
+                if ($root) { $doc.Blocks.Add($root) }
+            }
+            'Table' {
+                $table = New-Object Windows.Documents.Table
+                $table.CellSpacing = 0
+                $table.Margin = '0,0,0,12'
+                $table.BorderThickness = '1'
+                $table.SetResourceReference([Windows.Documents.Block]::BorderBrushProperty, 'MahApps.Brushes.Gray8')
+                # Column widths follow the longest text in each column (within 1 to 5 parts)
+                for ($col = 0; $col -lt $block.Header.Count; $col++) {
+                    $longest = @(@($block.Header[$col]) + @($block.Rows | ForEach-Object { $_[$col] }) | ForEach-Object { ([string]$_).Length } | Measure-Object -Maximum).Maximum
+                    $column = New-Object Windows.Documents.TableColumn
+                    $column.Width = [Windows.GridLength]::new([Math]::Max(1, [Math]::Min(5, $longest / 14)), 'Star')
+                    $table.Columns.Add($column)
+                }
+                $group = New-Object Windows.Documents.TableRowGroup
+                $table.RowGroups.Add($group)
+                $all = @(, @($block.Header)) + @($block.Rows)
+                for ($r = 0; $r -lt $all.Count; $r++) {
+                    $tableRow = New-Object Windows.Documents.TableRow
+                    if ($r -eq 0) {
+                        $tableRow.FontWeight = 'SemiBold'
+                        $tableRow.SetResourceReference([Windows.Documents.TextElement]::BackgroundProperty, 'AUP.Brushes.GridHeader')
+                    }
+                    elseif ($r % 2 -eq 0) { $tableRow.SetResourceReference([Windows.Documents.TextElement]::BackgroundProperty, 'AUP.Brushes.RowAlt') }
+                    foreach ($cellText in $all[$r]) {
+                        $cell = New-Object Windows.Documents.TableCell
+                        $cell.Padding = '6,3'
+                        $cell.BorderThickness = '0,0,0,1'
+                        $cell.SetResourceReference([Windows.Documents.TableCell]::BorderBrushProperty, 'MahApps.Brushes.Gray8')
+                        $cell.Blocks.Add((New-AUPGuiMarkdownParagraph -Text ([string]$cellText) -Margin '0'))
+                        $tableRow.Cells.Add($cell)
+                    }
+                    $group.Rows.Add($tableRow)
+                }
+                $doc.Blocks.Add($table)
+            }
+        }
+    }
+    return $doc
+}
+
+#endregion
+
+#region Help, FAQ and questions (UI-5)
+
+$script:InstructionsPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\INSTRUCTIONS.md'))
+
+# Example questions; the full guide is INSTRUCTIONS.md
+$script:FaqEntries = @(
+    @{ Q = 'Why is a button greyed out?'
+       A = 'Hover over it to see why. A button is disabled when your role does not allow it (Viewer, Operator, Admin), while a run is in progress, or when it needs exactly one selected app.' }
+    @{ Q = 'What is the difference between Check and Check to Package?'
+       A = 'Check only looks up the latest version of each app. Check to Package runs Check, Download, Scan, Analyze and Package in one go. Publishing to ConfigMgr is always a separate step (Deliver > Publish).' }
+    @{ Q = 'An app shows "No source found" or "Source broken". What now?'
+       A = 'No version source knows the app under its name. Select it and fill in the Web source in the Recipe box (a download link or a page with the version), then run Check again. Test internet access on the Settings tab shows whether a website is blocked.' }
+    @{ Q = 'What does Exclude do, and how do I undo it?'
+       A = 'An excluded app stays in the catalog but is hidden, skipped by every stage and not added again by imports. Tick Show excluded, select the app and click Exclude selected again to include it.' }
+    @{ Q = 'Where are my keys stored? Can other people see them?'
+       A = 'Under Settings > Your keys, encrypted with Windows DPAPI in your own profile. They are never written to the shared data folder, and nobody else can read them.' }
+    @{ Q = 'The status bar says the catalog is in use. What should I do?'
+       A = 'Someone else is running a stage on the same data folder. Wait for it to finish; your window reloads the catalog by itself. A lock older than the stale-lock time in Shared mode settings can be taken over.' }
+)
+
+function Get-AUPGuiFaq { $script:FaqEntries | ForEach-Object { [pscustomobject]@{ Question = $_.Q; Answer = $_.A } } }
+
+function Update-AUPGuiHelp {
+    # Fills the FAQ, About and the submitted questions
+    $state = $script:State
+    $c = $state.Controls
+    $info = Get-AUPAppInfo
+    $c.AboutName.Text = $info.Name
+    $c.AboutAuthor.Text = $info.Author
+    $c.AboutVersion.Text = $info.Version
+    $c.AboutDate.Text = $info.Date
+    $c.InstructionsPath.Text = $script:InstructionsPath
+    $c.FaqPanel.Children.Clear()
+    foreach ($entry in Get-AUPGuiFaq) {
+        $question = New-Object Windows.Controls.TextBlock
+        $question.Text = $entry.Question
+        $question.FontWeight = 'SemiBold'
+        $question.TextWrapping = 'Wrap'
+        $question.Margin = '0,8,0,2'
+        $answer = New-Object Windows.Controls.TextBlock
+        $answer.Text = $entry.Answer
+        $answer.TextWrapping = 'Wrap'
+        $answer.Opacity = 0.85
+        $answer.MaxWidth = 760
+        $answer.HorizontalAlignment = 'Left'
+        [void]$c.FaqPanel.Children.Add($question)
+        [void]$c.FaqPanel.Children.Add($answer)
+    }
+    Update-AUPGuiQuestions
+}
+
+function Format-AUPGuiQuestionsHeader {
+    # "Submitted questions (2 open, 1 answered)"
+    param([object[]]$Questions)
+    $open = @($Questions | Where-Object { $_.Status -eq 'Open' }).Count
+    $answered = @($Questions | Where-Object { $_.Status -eq 'Answered' }).Count
+    if (-not ($open + $answered)) { return 'Submitted questions (none yet)' }
+    return "Submitted questions ($open open, $answered answered)"
+}
+
+function Update-AUPGuiQuestions {
+    # Lists the submitted questions, newest first; Admins get "Mark answered" on open ones
+    $state = $script:State
+    $c = $state.Controls
+    $panel = $c.QuestionsPanel
+    $panel.Children.Clear()
+    $all = @()
+    try { $all = @(Get-AUPQuestions -DataPath $state.DataPath) }
+    catch { $c.QuestionsHeader.Text = "Submitted questions (cannot read: $($_.Exception.Message))"; return }
+    $c.QuestionsHeader.Text = Format-AUPGuiQuestionsHeader -Questions $all
+    $shown = @($all | Where-Object { $_.Status -eq 'Open' -or $c.ChkShowAnswered.IsChecked })
+    [array]::Reverse($shown)
+    $isAdmin = $state.Role -and (Test-AUPRoleAllows -Role $state.Role.Role -Stage 'AnswerQuestion')
+    if (-not $shown.Count) {
+        $none = New-Object Windows.Controls.TextBlock
+        $none.Text = if ($all.Count) { 'No open questions.' } else { 'No questions yet.' }
+        $none.Opacity = 0.7
+        [void]$panel.Children.Add($none)
+        return
+    }
+    foreach ($question in $shown) {
+        $card = New-Object Windows.Controls.Border
+        $card.BorderThickness = '1'
+        $card.Padding = '10,6'
+        $card.Margin = '0,0,0,6'
+        $card.MaxWidth = 760
+        $card.HorizontalAlignment = 'Left'
+        $card.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'MahApps.Brushes.Gray8')
+        $card.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $(if ($question.Status -eq 'Open') { 'AUP.Brushes.RowAlt' } else { 'AUP.Brushes.Row' }))
+        $stack = New-Object Windows.Controls.StackPanel
+        $text = New-Object Windows.Controls.TextBlock
+        $text.Text = $question.Text
+        $text.TextWrapping = 'Wrap'
+        [void]$stack.Children.Add($text)
+        $meta = New-Object Windows.Controls.TextBlock
+        $meta.Text = "$($question.Status)  $([char]0x00B7)  asked by $($question.User), $($question.Time)"
+        $meta.FontSize = 11.5
+        $meta.Opacity = 0.7
+        $meta.Margin = '0,3,0,0'
+        if ($question.Status -eq 'Open') { $meta.FontWeight = 'SemiBold' }
+        [void]$stack.Children.Add($meta)
+        if ($question.Status -eq 'Answered') {
+            $answer = New-Object Windows.Controls.TextBlock
+            $answer.TextWrapping = 'Wrap'
+            $answer.Margin = '0,4,0,0'
+            $answer.Text = if ($question.Answer) { "Answer from $($question.AnsweredBy) ($($question.AnsweredTime)): $($question.Answer)" } else { "Marked answered by $($question.AnsweredBy) ($($question.AnsweredTime))." }
+            [void]$stack.Children.Add($answer)
+        }
+        elseif ($isAdmin) {
+            $button = New-Object Windows.Controls.Button
+            $button.Content = 'Mark answered...'
+            $button.Style = $state.Window.FindResource('SmallButton')
+            $button.Margin = '0,6,0,0'
+            $button.HorizontalAlignment = 'Left'
+            $button.Tag = $question.Id
+            $button.ToolTip = 'Close the question, with an optional answer everyone can read here'
+            [Windows.Automation.AutomationProperties]::SetName($button, "Mark answered: $($question.Text)")
+            $button.Add_Click({ param($sender) Invoke-AUPGuiSafely { Set-AUPGuiQuestionAnswered -Id ([string]$sender.Tag) } })
+            [void]$stack.Children.Add($button)
+        }
+        $card.Child = $stack
+        [void]$panel.Children.Add($card)
+    }
+}
+
+function Submit-AUPGuiQuestion {
+    # Saves the typed question for an Admin to review
+    $state = $script:State
+    $c = $state.Controls
+    Assert-AUPGuiRole 'Question'
+    $question = Add-AUPQuestion -DataPath $state.DataPath -Text $c.QuestionBox.Text
+    $c.QuestionBox.Clear()
+    $c.QuestionStatus.Text = "Sent ($($question.Time)). An Admin will see it below."
+    Add-AUPGuiLog "Question submitted for review ($($question.Id))."
+    Update-AUPGuiQuestions
+}
+
+function Set-AUPGuiQuestionAnswered {
+    param([Parameter(Mandatory)][string]$Id)
+    $state = $script:State
+    Assert-AUPGuiRole 'AnswerQuestion'
+    $question = Get-AUPQuestions -DataPath $state.DataPath | Where-Object { $_.Id -eq $Id } | Select-Object -First 1
+    if (-not $question) { throw 'That question is no longer in the list.' }
+    $answer = Read-AUPGuiInput -Title 'Mark answered' -Message "Question from $($question.User):`n`n$($question.Text)`n`nAnswer (optional; everyone using this data folder can read it under Help):"
+    if ($null -eq $answer) { return }
+    Set-AUPQuestionAnswered -DataPath $state.DataPath -Id $Id -Answer $answer
+    Add-AUPGuiLog "Question $Id marked answered."
+    Update-AUPGuiQuestions
+}
+
+function Show-AUPGuiHelpDocument {
+    # Shows a Markdown file (INSTRUCTIONS.md by default) formatted in the Help pane
+    param([string]$Path = $script:InstructionsPath, [string]$Anchor)
+    $state = $script:State
+    $c = $state.Controls
+    if (-not (Test-Path -LiteralPath $Path)) { throw "$Path not found." }
+    $anchors = @{}
+    $c.HelpViewer.Document = ConvertTo-AUPGuiFlowDocument -Blocks @(ConvertFrom-AUPMarkdown -Text ([IO.File]::ReadAllText($Path))) -Anchors $anchors
+    $state.HelpAnchors = $anchors
+    $state.HelpPath = $Path
+    $c.HelpDocTitle.Text = $Path
+    $c.HelpOverview.Visibility = 'Collapsed'
+    $c.HelpDocument.Visibility = 'Visible'
+    if ($Anchor -and $anchors.ContainsKey($Anchor)) { $anchors[$Anchor].BringIntoView() }
+}
+
+function Hide-AUPGuiHelpDocument {
+    $c = $script:State.Controls
+    $c.HelpDocument.Visibility = 'Collapsed'
+    $c.HelpOverview.Visibility = 'Visible'
+}
+
+function Invoke-AUPGuiHelpLink {
+    # A link in a help document: #anchor scrolls to the heading, http(s) opens the browser, and a
+    # relative .md file (for example OPERATIONS.md) is shown in the Help pane. Nothing else opens.
+    param([Parameter(Mandatory)][string]$Target)
+    $state = $script:State
+    if ($Target.StartsWith('#')) {
+        $paragraph = $state.HelpAnchors[$Target.Substring(1)]
+        if ($paragraph) { $paragraph.BringIntoView() }
+        return
+    }
+    if ($Target -match '^https?://') { Start-Process $Target; return }
+    $file, $anchor = $Target -split '#', 2
+    if ($file -match '\.md$' -and $file -notmatch '^[a-z][\w+.-]*:') {
+        $base = Split-Path -Parent $(if ($state.HelpPath) { $state.HelpPath } else { $script:InstructionsPath })
+        $path = [IO.Path]::GetFullPath((Join-Path $base ($file -replace '/', '\')))
+        Show-AUPGuiHelpDocument -Path $path -Anchor $anchor
+        return
+    }
+    throw "Only web links and Markdown files open from the help: $Target"
+}
+
+#endregion
+
+#region Theme, filter help and shortcuts (UI-5)
+
+# Our own brushes per theme (see the AUP.Brushes.* resources in MainWindow.xaml). Text on a fill
+# keeps a contrast of at least 4.5:1 (Get-AUPContrastRatio, tested).
+$script:ThemeBrushes = @{
+    Light = [ordered]@{
+        'AUP.Brushes.Button' = '#D6DDE6'; 'AUP.Brushes.ButtonBorder' = '#A9B4C2'; 'AUP.Brushes.ButtonHover' = '#C3CEDB'
+        'AUP.Brushes.ButtonPressed' = '#AEBCCC'; 'AUP.Brushes.ButtonText' = '#1B1F24'
+        'AUP.Brushes.ButtonDisabled' = '#ECEFF3'; 'AUP.Brushes.ButtonDisabledText' = '#8D96A1'; 'AUP.Brushes.ButtonDisabledBorder' = '#D3D9E0'
+        'AUP.Brushes.Accent' = '#0063B1'; 'AUP.Brushes.AccentHover' = '#004E8C'; 'AUP.Brushes.AccentPressed' = '#003D6E'; 'AUP.Brushes.AccentText' = '#FFFFFF'
+        'AUP.Brushes.Row' = '#FFFFFF'; 'AUP.Brushes.RowAlt' = '#EDF2F9'; 'AUP.Brushes.GridHeader' = '#D9E3F0'; 'AUP.Brushes.GridHeaderText' = '#1B1F24'
+        'AUP.Brushes.Code' = '#EEF1F5'
+        'AUP.Brushes.Fail' = '#C42B2F'; 'AUP.Brushes.Warn' = '#A14F00'; 'AUP.Brushes.Done' = '#2B7A2E'
+    }
+    Dark = [ordered]@{
+        'AUP.Brushes.Button' = '#3A424D'; 'AUP.Brushes.ButtonBorder' = '#596473'; 'AUP.Brushes.ButtonHover' = '#47515E'
+        'AUP.Brushes.ButtonPressed' = '#54606F'; 'AUP.Brushes.ButtonText' = '#F2F2F2'
+        'AUP.Brushes.ButtonDisabled' = '#2D3137'; 'AUP.Brushes.ButtonDisabledText' = '#737C87'; 'AUP.Brushes.ButtonDisabledBorder' = '#3A3F46'
+        'AUP.Brushes.Accent' = '#0063B1'; 'AUP.Brushes.AccentHover' = '#1C77C3'; 'AUP.Brushes.AccentPressed' = '#004E8C'; 'AUP.Brushes.AccentText' = '#FFFFFF'
+        'AUP.Brushes.Row' = '#252525'; 'AUP.Brushes.RowAlt' = '#2E343C'; 'AUP.Brushes.GridHeader' = '#353D48'; 'AUP.Brushes.GridHeaderText' = '#F2F2F2'
+        'AUP.Brushes.Code' = '#30353C'
+        'AUP.Brushes.Fail' = '#FF7377'; 'AUP.Brushes.Warn' = '#F5A55A'; 'AUP.Brushes.Done' = '#6FCF73'
+    }
+}
+
+function Get-AUPContrastRatio {
+    # WCAG contrast ratio of two #RRGGBB colours (1 to 21)
+    param([Parameter(Mandatory)][string]$Foreground, [Parameter(Mandatory)][string]$Background)
+    $luminance = {
+        param($hex)
+        $hex = $hex.TrimStart('#')
+        $channels = foreach ($offset in 0, 2, 4) {
+            $value = [Convert]::ToInt32($hex.Substring($offset, 2), 16) / 255
+            if ($value -le 0.03928) { $value / 12.92 } else { [Math]::Pow(($value + 0.055) / 1.055, 2.4) }
+        }
+        0.2126 * $channels[0] + 0.7152 * $channels[1] + 0.0722 * $channels[2]
+    }
+    $a = & $luminance $Foreground
+    $b = & $luminance $Background
+    return ([Math]::Max($a, $b) + 0.05) / ([Math]::Min($a, $b) + 0.05)
+}
+
+function Set-AUPGuiThemeBrushes {
+    # Swaps our AUP.Brushes.* resources for the theme; DynamicResource users update at once
+    param([bool]$Dark)
+    $resources = $script:State.Window.Resources
+    $palette = $script:ThemeBrushes[$(if ($Dark) { 'Dark' } else { 'Light' })]
+    foreach ($key in $palette.Keys) {
+        # [type]::new, not New-Object: a PSObject wrapper in the resource dictionary is not a Brush
+        $brush = [Windows.Media.SolidColorBrush]::new([Windows.Media.ColorConverter]::ConvertFromString($palette[$key]))
+        $brush.Freeze()
+        $resources[$key] = $brush
+    }
+}
+
+$script:FilterBoxHelp = "Shows only the apps whose name, id, publisher, status or pipeline step contains this text. " +
+    "Not case-sensitive; it works together with the column filters (the funnel in each column header).`n`n" +
+    "Type part of a name (fire for Firefox), a publisher, or a status such as update or to publish. * and ? work as wildcards.`n`n" +
+    "Esc or the x empties it; Clear filters also removes the column filters. Ctrl+F jumps here."
+
+function ConvertTo-AUPGuiFilterPattern {
+    # The -like pattern for the filter box: the text anywhere, with [ and ] taken literally
+    param([Parameter(Mandatory)][string]$Text)
+    return '*' + ($Text -replace '([\[\]`])', '`$1') + '*'
+}
+
+function Get-AUPGuiShortcut {
+    # The window command for a key press: Refresh (F5), Find (Ctrl+F), Cancel (Esc), or ''
+    param([Parameter(Mandatory)][string]$Key, [string]$Modifiers = 'None')
+    $mods = @($Modifiers -split ',\s*' | Where-Object { $_ -and $_ -ne 'None' })
+    if ($Key -eq 'F5' -and -not $mods) { return 'Refresh' }
+    if ($Key -eq 'F' -and $mods.Count -eq 1 -and $mods[0] -eq 'Control') { return 'Find' }
+    if ($Key -eq 'Escape' -and -not $mods) { return 'Cancel' }
+    return ''
+}
+
+function Invoke-AUPGuiShortcut {
+    # F5 refreshes, Ctrl+F goes to the filter box, Esc empties the filter box or asks to cancel the run.
+    # Returns $true when the key was used.
+    param([Parameter(Mandatory)][string]$Command)
+    $state = $script:State
+    $c = $state.Controls
+    switch ($Command) {
+        'Refresh' { Update-AUPGuiCatalog; return $true }
+        'Find' {
+            $c.Tabs.SelectedIndex = 0
+            [void]$c.FilterBox.Focus()
+            $c.FilterBox.SelectAll()
+            return $true
+        }
+        'Cancel' {
+            if ($c.FilterBox.IsKeyboardFocusWithin -and $c.FilterBox.Text) { $c.FilterBox.Clear(); return $true }
+            if ($state.Job) {
+                if (Show-AUPGuiMessage -Title 'Cancel run' -Message "Cancel the running $($state.Job.Label)? Apps already done keep their results." -Ask) {
+                    Stop-AUPGuiJob $state.Job
+                    $c.StatusText.Text = 'Cancelling...'
+                }
+                return $true
+            }
+        }
+    }
+    return $false
+}
+
+#endregion
+
 #region Window
 
 function Import-AUPGuiLibraries {
@@ -974,7 +1612,7 @@ function Update-AUPGuiSummary {
     foreach ($name in $script:Chips.Keys) {
         $count = $summary.$name
         $active = Test-AUPGuiChipActive -Name $name -Filters $state.ColumnFilters
-        $c[$name].Content = "$($script:Chips[$name].Label)  $count"
+        $c[$name].Content = if ($active) { "$([char]0x2713) $($script:Chips[$name].Label)  $count" } else { "$($script:Chips[$name].Label)  $count" }
         $c[$name].IsChecked = $active
         # A chip with nothing to show is hidden, unless its filter is on (so it can be turned off)
         $c[$name].Visibility = if ($count -gt 0 -or $active) { 'Visible' } else { 'Collapsed' }
@@ -1110,7 +1748,8 @@ function Select-AUPGuiRows {
     if ($Unfiltered) { return $rows }
     $filter = $state.Controls.FilterBox.Text
     if ($filter) {
-        $rows = @($rows | Where-Object { $_.Id -like "*$filter*" -or $_.AppName -like "*$filter*" -or $_.StatusText -like "*$filter*" -or $_.Publisher -like "*$filter*" -or $_.Stage -like "*$filter*" })
+        $pattern = ConvertTo-AUPGuiFilterPattern $filter
+        $rows = @($rows | Where-Object { $_.Id -like $pattern -or $_.AppName -like $pattern -or $_.StatusText -like $pattern -or $_.Publisher -like $pattern -or $_.Stage -like $pattern })
     }
     if ($state.ColumnFilters.Count) {
         $filters = $state.ColumnFilters
@@ -1148,6 +1787,7 @@ function Initialize-AUPGuiColumnFilters {
         $glyph.Opacity = 0.45
         $button.Content = $glyph
         $button.Tag = @{ Property = $property; Title = $title }
+        [Windows.Automation.AutomationProperties]::SetName($button, "Filter the $title column")
         $button.Add_Click({ param($sender, $eventArgs) $eventArgs.Handled = $true; Invoke-AUPGuiSafely { Show-AUPGuiColumnFilter -Button $sender } })
         [void]$panel.Children.Add($label)
         [void]$panel.Children.Add($button)
@@ -1295,7 +1935,8 @@ function Update-AUPGuiGrid {
 }
 
 # Colours of a detail value's level (the same as the grid's status colours)
-$script:LevelColours = @{ Fail = '#E0484B'; Warn = '#E0782A'; Done = '#3BA33B' }
+# Level -> theme brush (AUP.Brushes.Fail / Warn / Done), so the colours follow the theme
+$script:LevelBrushes = @{ Fail = 'AUP.Brushes.Fail'; Warn = 'AUP.Brushes.Warn'; Done = 'AUP.Brushes.Done' }
 
 function New-AUPGuiDetailValue {
     # One value cell of the detail pane: selectable text, monospaced for Code, with Copy and
@@ -1313,13 +1954,13 @@ function New-AUPGuiDetailValue {
         $link.Add_RequestNavigate({ param($sender, $eventArgs) Invoke-AUPGuiSafely { Start-Process $eventArgs.Uri.AbsoluteUri }; $eventArgs.Handled = $true })
         $block.Inlines.Add($link)
         $detail = New-Object Windows.Documents.Run("  $($Row.Detail)")
-        if ($Row.Severity -in 'CRITICAL', 'HIGH') { $detail.Foreground = $script:LevelColours.Fail }
-        elseif ($Row.Severity -eq 'MEDIUM') { $detail.Foreground = $script:LevelColours.Warn }
+        if ($Row.Severity -in 'CRITICAL', 'HIGH') { $detail.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, $script:LevelBrushes.Fail) }
+        elseif ($Row.Severity -eq 'MEDIUM') { $detail.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, $script:LevelBrushes.Warn) }
         $block.Inlines.Add($detail)
         if ($Row.Kev) {
             $kev = New-Object Windows.Documents.Run('  KEV')
             $kev.FontWeight = 'Bold'
-            $kev.Foreground = $script:LevelColours.Fail
+            $kev.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, $script:LevelBrushes.Fail)
             $block.Inlines.Add($kev)
         }
         return $block
@@ -1337,8 +1978,8 @@ function New-AUPGuiDetailValue {
     $box.Margin = '0,1,0,1'
     $box.VerticalAlignment = 'Center'
     if ($Row.Kind -eq 'Code') { $box.FontFamily = 'Consolas'; $box.FontSize = 11.5 }
-    if ($script:LevelColours.ContainsKey([string]$Row.Level)) {
-        $box.Foreground = $script:LevelColours[$Row.Level]
+    if ($script:LevelBrushes.ContainsKey([string]$Row.Level)) {
+        $box.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, $script:LevelBrushes[[string]$Row.Level])
         if ($Row.Level -ne 'Done') { $box.FontWeight = 'SemiBold' }
     }
     if ($Row.Kind -ne 'Path') { return $box }
@@ -1348,11 +1989,13 @@ function New-AUPGuiDetailValue {
     $copy.Content = 'Copy'
     $copy.Tag = $Row.Value
     $copy.ToolTip = 'Copy the path'
+    [Windows.Automation.AutomationProperties]::SetName($copy, "Copy $(([string]$Row.Label).Trim())")
     $copy.Add_Click({ param($sender) Invoke-AUPGuiSafely { [Windows.Clipboard]::SetText([string]$sender.Tag) } })
     $open = New-Object Windows.Controls.Button
     $open.Content = 'Open'
     $open.Tag = $Row.Value
     $open.ToolTip = 'Open the folder in File Explorer'
+    [Windows.Automation.AutomationProperties]::SetName($open, "Open $(([string]$Row.Label).Trim()) in File Explorer")
     $open.Add_Click({ param($sender) Invoke-AUPGuiSafely { Open-AUPGuiFolder -Path ([string]$sender.Tag) } })
     foreach ($button in $open, $copy) {
         $button.Style = $script:State.Window.FindResource('SmallButton')
@@ -1383,7 +2026,7 @@ function Update-AUPGuiDetailPanel {
         $heading.FontSize = 13.5
         $heading.FontWeight = 'SemiBold'
         $heading.Margin = '0,12,0,4'
-        if ($section.Level -eq 'Fail') { $heading.Foreground = $script:LevelColours.Fail }
+        if ($section.Level -eq 'Fail') { $heading.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $script:LevelBrushes.Fail) }
         $rule = New-Object Windows.Controls.Border
         $rule.BorderThickness = '0,0,0,1'
         $rule.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'MahApps.Brushes.Gray8')
@@ -1665,8 +2308,13 @@ function Add-AUPGuiSettingsNavItem {
 function Show-AUPGuiSettingsSection {
     # Shows the section picked in the settings navigation and hides the others
     $state = $script:State
-    $item = $state.Controls.SettingsNav.SelectedItem
+    $c = $state.Controls
+    $item = $c.SettingsNav.SelectedItem
     if (-not $item) { return }
+    $help = [string]$item.Tag -eq 'Help'
+    $c.HelpHost.Visibility = if ($help) { 'Visible' } else { 'Collapsed' }
+    $c.SettingsScroll.Visibility = if ($help) { 'Collapsed' } else { 'Visible' }
+    if ($help) { Hide-AUPGuiHelpDocument; Update-AUPGuiQuestions; return }
     foreach ($name in @($state.SettingSections.Keys)) {
         $state.SettingSections[$name].Visibility = if ($name -eq [string]$item.Tag) { 'Visible' } else { 'Collapsed' }
     }
@@ -1703,6 +2351,8 @@ function Update-AUPGuiSettingsForm {
         # Your keys are per user and saved on their own, so they come last, set apart
         $state.SettingSections['Your keys'] = $c.KeysSection
         Add-AUPGuiSettingsNavItem -Name 'Your keys' -Margin '0,14,0,0'
+        # Help is not a settings section: it has its own pane (Instructions, FAQ, About)
+        Add-AUPGuiSettingsNavItem -Name 'Help' -Margin '0,14,0,0'
 
         $select = @($c.SettingsNav.Items | Where-Object { [string]$_.Tag -eq $previous }) + @($c.SettingsNav.Items) | Select-Object -First 1
         $c.SettingsNav.SelectedItem = $select
@@ -1808,7 +2458,7 @@ function Set-AUPGuiBusy {
     $state = $script:State
     $c = $state.Controls
     $role = if ($state.Role) { $state.Role.Role } else { 'Viewer' }
-    foreach ($name in @($c.Keys | Where-Object { ($_ -like 'Btn*' -or $_ -like 'Mnu*') -and $_ -notin 'BtnCancel', 'BtnClearLog', 'BtnRefresh', 'BtnClearFilters', 'BtnReloadSettings', 'BtnDataFolder', 'BtnSaveKeys', 'BtnRemoveKeys' })) {
+    foreach ($name in @($c.Keys | Where-Object { ($_ -like 'Btn*' -or $_ -like 'Mnu*') -and $_ -notin 'BtnCancel', 'BtnClearLog', 'BtnRefresh', 'BtnClearFilters', 'BtnReloadSettings', 'BtnDataFolder', 'BtnSaveKeys', 'BtnRemoveKeys', 'BtnShowInstructions', 'BtnHelpBack', 'BtnSubmitQuestion' })) {
         $allowed = switch ($name) {
             'BtnSaveSettings' { Test-AUPRoleAllows -Role $role -Stage 'Settings' }
             'BtnSaveRecipe'   { Test-AUPRoleAllows -Role $role -Stage 'Recipe' }
@@ -1890,7 +2540,7 @@ function Update-AUPGuiKeys {
         $text = New-Object Windows.Controls.TextBlock
         if ($key.Stored) {
             $text.Text = "$([char]0x2713) Stored"
-            $text.Foreground = $script:LevelColours.Done
+            $text.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $script:LevelBrushes.Done)
         }
         else {
             $text.Text = 'Not stored'
@@ -1904,6 +2554,7 @@ function Update-AUPGuiKeys {
             $remove.Margin = '10,0,0,0'
             $remove.Tag = $key.Name
             $remove.ToolTip = "Remove your stored $($key.Label)"
+            [Windows.Automation.AutomationProperties]::SetName($remove, "Remove $($key.Label)")
             $remove.Add_Click({ param($sender) Invoke-AUPGuiSafely { Remove-AUPGuiKey -Names @([string]$sender.Tag) } })
             [void]$status.Children.Add($remove)
         }
@@ -2120,20 +2771,24 @@ function Update-AUPGuiJob {
 }
 
 function Set-AUPGuiTheme {
-    param([bool]$Dark)
+    # -NoSave applies a theme without remembering it (the starting theme, or -Dark for one session)
+    param([bool]$Dark, [switch]$NoSave)
     $theme = if ($Dark) { 'Dark.Blue' } else { 'Light.Blue' }
     [void][ControlzEx.Theming.ThemeManager]::Current.ChangeTheme($script:State.Window, $theme)
+    Set-AUPGuiThemeBrushes -Dark $Dark
     # A per-user preference, kept out of the shared settings
-    try { Set-AUPUserPreference -Name 'Theme' -Value $theme } catch { }
+    if (-not $NoSave) { try { Set-AUPUserPreference -Name 'Theme' -Value $theme } catch { } }
 }
 
 function Save-AUPGuiScreenshot {
     # Renders the window to a PNG
-    param([Parameter(Mandatory)][string]$Path)
+    # -Dpi renders as a display at that scaling would (120 for 125%, 144 for 150%)
+    param([Parameter(Mandatory)][string]$Path, [int]$Dpi = 96)
     $window = $script:State.Window
     $window.UpdateLayout()
     [void]$window.Dispatcher.Invoke([Action] { }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
-    $bitmap = New-Object Windows.Media.Imaging.RenderTargetBitmap([int]$window.ActualWidth, [int]$window.ActualHeight, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
+    $scale = $Dpi / 96
+    $bitmap = New-Object Windows.Media.Imaging.RenderTargetBitmap([int]($window.ActualWidth * $scale), [int]($window.ActualHeight * $scale), $Dpi, $Dpi, [Windows.Media.PixelFormats]::Pbgra32)
     $bitmap.Render($window)
     $encoder = New-Object Windows.Media.Imaging.PngBitmapEncoder
     $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
@@ -2157,6 +2812,9 @@ function Show-AUPMainWindow {
         $state.Window.Close()
         return
     }
+    $area = [Windows.SystemParameters]::WorkArea
+    if ($state.Window.Width -gt $area.Width) { $state.Window.Width = $area.Width }
+    if ($state.Window.Height -gt $area.Height) { $state.Window.Height = $area.Height }
     $state.Timer.Start()
     [void]$state.Window.ShowDialog()
     $state.Timer.Stop()
@@ -2202,6 +2860,8 @@ function Initialize-AUPMainWindow {
         LogHeight       = 220
         LogVisible      = $false
         Preset          = 'Overview'
+        HelpAnchors     = @{}
+        HelpPath        = ''
         SettingPreset   = $false
     }
     $state = $script:State
@@ -2252,7 +2912,18 @@ function Initialize-AUPMainWindow {
         Invoke-AUPGuiSafely { Update-AUPGuiGrid -SelectIds @(Get-AUPGuiSelectedIds) }
     })
     $c.FilterBox.Add_TextChanged({ Invoke-AUPGuiSafely { Update-AUPGuiGrid -SelectIds @(Get-AUPGuiSelectedIds) } })
-    $c.ThemeSwitch.Add_Toggled({ Set-AUPGuiTheme -Dark ([bool]$script:State.Controls.ThemeSwitch.IsOn) })
+    $c.FilterBox.ToolTip = $script:FilterBoxHelp
+    [Windows.Automation.AutomationProperties]::SetHelpText($c.FilterBox, $script:FilterBoxHelp)
+    $c.BtnShowInstructions.Add_Click({ Invoke-AUPGuiSafely { Show-AUPGuiHelpDocument } })
+    $c.BtnHelpBack.Add_Click({ Invoke-AUPGuiSafely { Hide-AUPGuiHelpDocument } })
+    $c.BtnSubmitQuestion.Add_Click({ Invoke-AUPGuiSafely { Submit-AUPGuiQuestion } })
+    $c.ChkShowAnswered.Add_Click({ Invoke-AUPGuiSafely { Update-AUPGuiQuestions } })
+    # Shortcuts: KeyDown bubbles, so an open drop-down or popup handles Esc first
+    $window.Add_KeyDown({
+        param($sender, $eventArgs)
+        $command = Get-AUPGuiShortcut -Key ([string]$eventArgs.Key) -Modifiers ([string][Windows.Input.Keyboard]::Modifiers)
+        if ($command) { Invoke-AUPGuiSafely { if (Invoke-AUPGuiShortcut -Command $command) { $eventArgs.Handled = $true } } }
+    })
 
     $window.Add_Closing({
         param($sender, $eventArgs)
@@ -2270,13 +2941,18 @@ function Initialize-AUPMainWindow {
     $timer.Add_Tick({ Invoke-AUPGuiSafely { Update-AUPGuiJob } })
     $state.Timer = $timer
 
+    # The starting theme is applied before the switch is wired, so starting with -Dark (one
+    # session, e.g. a screenshot) does not save Dark as the user's theme; only a toggle saves
     $savedTheme = (Get-ItemProperty -Path 'HKCU:\Software\AppUpdatePipeline' -Name Theme -ErrorAction SilentlyContinue).Theme
-    $c.ThemeSwitch.IsOn = [bool]($Dark -or $savedTheme -eq 'Dark.Blue')
-    if ($c.ThemeSwitch.IsOn) { [void][ControlzEx.Theming.ThemeManager]::Current.ChangeTheme($window, 'Dark.Blue') }
+    $startDark = [bool]($Dark -or $savedTheme -eq 'Dark.Blue')
+    Set-AUPGuiTheme -Dark $startDark -NoSave
+    $c.ThemeSwitch.IsOn = $startDark
+    $c.ThemeSwitch.Add_Toggled({ Set-AUPGuiTheme -Dark ([bool]$script:State.Controls.ThemeSwitch.IsOn) })
 
     Update-AUPGuiCatalog
     Update-AUPGuiSettingsForm
     Update-AUPGuiKeys
+    Update-AUPGuiHelp
     Update-AUPGuiSharedState
     Add-AUPGuiLog "Data folder: $($state.DataPath) ($($state.Catalog.Apps.Count) app(s)). Signed in as $($state.Role.User) with the $($state.Role.Role) role."
 }

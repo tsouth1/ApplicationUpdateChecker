@@ -258,3 +258,19 @@ Describe 'Per-user preferences' {
         Remove-Item -Path $testKey -Recurse -ErrorAction SilentlyContinue
     }
 }
+
+Describe 'Help questions permissions' {
+    It 'lets Viewers append to questions.jsonl only when Viewer groups are given' {
+        $commands = Get-AUPDataFolderAclCommands -DataPath '\fs\AUP\Data' -AdminGroups 'CORP\AUP-Admins' -ViewerGroups 'CORP\AUP-Viewers'
+        $line = $commands | Where-Object { $_ -like 'icacls*questions.jsonl*' }
+        $line | Should Match ([regex]::Escape('/grant "CORP\AUP-Viewers:(RX,AD)"'))
+        $line | Should Not Match 'inheritance'
+        $commands | Where-Object { $_ -like 'if (-not (Test-Path*questions.jsonl*New-Item -ItemType File*' } | Should Not BeNullOrEmpty
+        @(Get-AUPDataFolderAclCommands -DataPath '\fs\AUP\Data' -AdminGroups 'CORP\AUP-Admins' | Where-Object { $_ -like '*questions.jsonl*' }).Count | Should Be 0
+    }
+    It 'lets every role ask and only Admins answer' {
+        Test-AUPRoleAllows -Role Viewer -Stage Question | Should Be $true
+        Test-AUPRoleAllows -Role Operator -Stage AnswerQuestion | Should Be $false
+        Test-AUPRoleAllows -Role Admin -Stage AnswerQuestion | Should Be $true
+    }
+}

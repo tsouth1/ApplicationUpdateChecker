@@ -485,3 +485,143 @@ Describe 'Settings (UI-4)' {
         (& $gui { param($k) Format-AUPGuiRemoveKeys -Keys $k } @($keys | Where-Object Name -eq 'GITHUB_TOKEN')) | Should Match '^Remove your stored key \(GitHub token\)\?'
     }
 }
+
+Describe 'Help, theme and shortcuts (UI-5)' {
+    $gui = Get-Module AUP.Gui
+
+    It 'reads headings with GitHub anchors, paragraphs, line breaks, rules, quotes and code' {
+        $md = "# Title`n`nOne line`nsame paragraph.  `nNew line.`n`n## Run on, Force`n## Run on, Force`n---`n> A note`n``````powershell`nGet-Item x`n  indented`n``````"
+        $blocks = @(& $gui { param($t) ConvertFrom-AUPMarkdown -Text $t } $md)
+        ($blocks | ForEach-Object { $_.Type }) -join ',' | Should BeExactly 'Heading,Paragraph,Heading,Heading,Rule,Quote,Code'
+        $blocks[0].Level | Should Be 1
+        $blocks[1].Text | Should BeExactly "One line same paragraph.`nNew line."
+        $blocks[2].Anchor | Should BeExactly 'run-on-force'
+        $blocks[3].Anchor | Should BeExactly 'run-on-force-1'
+        $blocks[5].Text | Should BeExactly 'A note'
+        $blocks[6].Language | Should BeExactly 'powershell'
+        $blocks[6].Text | Should BeExactly "Get-Item x`n  indented"
+    }
+    It 'reads nested bullet and numbered lists with their text' {
+        $md = "1. **Import** first`n2. Then check`n   - nested item`n     continued`n3. Last`n`n- other list"
+        $blocks = @(& $gui { param($t) ConvertFrom-AUPMarkdown -Text $t } $md)
+        $blocks.Count | Should Be 1   # a blank line followed by another item continues the list
+        $items = @($blocks[0].Items)
+        $items.Count | Should Be 5
+        $items[0].Text | Should BeExactly '**Import** first'
+        $items[0].Ordered | Should Be $true
+        $items[2].Level | Should Be 1
+        $items[2].Text | Should BeExactly 'nested item continued'
+        $items[2].Ordered | Should Be $false
+        $items[3].Level | Should Be 0
+    }
+    It 'reads tables, padding short rows and keeping escaped pipes' {
+        $md = "| Key | Action |`n|---|:---:|`n| **F5** | Refresh |`n| a \| b |`n`nAfter"
+        $blocks = @(& $gui { param($t) ConvertFrom-AUPMarkdown -Text $t } $md)
+        $blocks[0].Type | Should BeExactly 'Table'
+        ($blocks[0].Header -join '/') | Should BeExactly 'Key/Action'
+        $blocks[0].Rows.Count | Should Be 2
+        ($blocks[0].Rows[1] -join '/') | Should BeExactly 'a | b/'
+        $blocks[1].Text | Should BeExactly 'After'
+    }
+    It 'splits inline bold, italic, code and links, and leaves underscores inside words alone' {
+        $spans = @(& $gui { ConvertFrom-AUPMarkdownInline -Text 'Set **GITHUB_TOKEN** in `secrets.json`, see [Roles](#roles) or *this* snake_case_word \*not\*' })
+        ($spans | ForEach-Object { "$($_.Kind):$($_.Text):$([int]$_.Bold)$([int]$_.Italic)" }) -join '|' |
+            Should BeExactly 'Text:Set :00|Text:GITHUB_TOKEN:10|Text: in :00|Code:secrets.json:00|Text:, see :00|Link:Roles:00|Text: or :00|Text:this:01|Text: snake_case_word :00|Text:*:00|Text:not:00|Text:*:00'
+        ($spans | Where-Object Kind -eq 'Link').Url | Should BeExactly '#roles'
+        (& $gui { Get-AUPMarkdownAnchor -Text 'Run on, Force and [filters](x)' }) | Should BeExactly 'run-on-force-and-filters'
+    }
+    It 'reads every block of INSTRUCTIONS.md, and every link in it has a target' {
+        $path = Join-Path $PSScriptRoot '..\INSTRUCTIONS.md'
+        $blocks = @(& $gui { param($p) ConvertFrom-AUPMarkdown -Text ([IO.File]::ReadAllText($p)) } $path)
+        @($blocks | Where-Object Type -eq 'Heading').Count | Should BeGreaterThan 15
+        @($blocks | Where-Object Type -eq 'Table').Count | Should BeGreaterThan 5
+        $anchors = @($blocks | Where-Object Type -eq 'Heading' | ForEach-Object { $_.Anchor })
+        $texts = @($blocks | ForEach-Object { $_.Text; $_.Header; @($_.Rows | ForEach-Object { $_ }); @($_.Items | ForEach-Object { $_.Text }) } | Where-Object { $_ })
+        $links = @($texts | ForEach-Object { & $gui { param($t) ConvertFrom-AUPMarkdownInline -Text $t } $_ } | Where-Object Kind -eq 'Link')
+        $links.Count | Should BeGreaterThan 10
+        foreach ($link in $links) {
+            if ($link.Url.StartsWith('#')) { $anchors -contains $link.Url.Substring(1) | Should Be $true }
+            else { Test-Path (Join-Path (Split-Path $path) $link.Url) | Should Be $true }
+        }
+        # ASCII only, as the other repository files
+        [IO.File]::ReadAllText($path) -match '[^\x00-\x7F]' | Should Be $false
+    }
+    It 'keeps button, header, status and row text readable (contrast 4.5:1) in both themes' {
+        $palettes = & $gui { $script:ThemeBrushes }
+        foreach ($theme in 'Light', 'Dark') {
+            $p = $palettes[$theme]
+            foreach ($pair in @('ButtonText/Button', 'ButtonText/ButtonHover', 'ButtonText/ButtonPressed', 'AccentText/Accent', 'AccentText/AccentHover',
+                                'AccentText/AccentPressed', 'GridHeaderText/GridHeader', 'Fail/Row', 'Fail/RowAlt', 'Warn/Row', 'Warn/RowAlt', 'Done/Row', 'Done/RowAlt')) {
+                $fg, $bg = $pair -split '/'
+                $ratio = & $gui { param($a, $b) Get-AUPContrastRatio $a $b } $p["AUP.Brushes.$fg"] $p["AUP.Brushes.$bg"]
+                if ($ratio -lt 4.5) { throw "$theme $pair contrast $ratio" }
+            }
+            # Both palettes set the same brushes
+            (@($p.Keys) -join ',') | Should BeExactly (@($palettes.Light.Keys) -join ',')
+        }
+        (& $gui { Get-AUPContrastRatio '#000000' '#FFFFFF' }) | Should Be 21
+    }
+    It 'maps F5, Ctrl+F and Esc and ignores other keys' {
+        (& $gui { Get-AUPGuiShortcut -Key F5 }) | Should BeExactly 'Refresh'
+        (& $gui { Get-AUPGuiShortcut -Key F -Modifiers Control }) | Should BeExactly 'Find'
+        (& $gui { Get-AUPGuiShortcut -Key Escape }) | Should BeExactly 'Cancel'
+        (& $gui { Get-AUPGuiShortcut -Key F }) | Should BeExactly ''
+        (& $gui { Get-AUPGuiShortcut -Key F -Modifiers 'Control, Shift' }) | Should BeExactly ''
+        (& $gui { Get-AUPGuiShortcut -Key F5 -Modifiers Control }) | Should BeExactly ''
+    }
+    It 'treats [ and ] in the filter box as text and explains the box' {
+        $pattern = & $gui { ConvertTo-AUPGuiFilterPattern -Text 'App [x64]' }
+        'My App [x64] tool' -like $pattern | Should Be $true
+        'My App x tool' -like $pattern | Should Be $false
+        $help = & $gui { $script:FilterBoxHelp }
+        foreach ($word in 'name', 'publisher', 'status', 'column filters', 'Ctrl+F', 'Clear filters') { $help | Should Match ([regex]::Escape($word)) }
+    }
+    It 'has example FAQ entries and the About details from one place' {
+        @(& $gui { Get-AUPGuiFaq }).Count | Should BeGreaterThan 3
+        $info = Get-AUPAppInfo
+        "$($info.Name)|$($info.Author)|$($info.Version)" | Should BeExactly 'AppUpdatePipeline|TSouth|1.0'
+        $info.Date | Should Match '^\d{4}-\d{2}-\d{2}$'
+        (& $gui { Format-AUPGuiQuestionsHeader -Questions @() }) | Should BeExactly 'Submitted questions (none yet)'
+        (& $gui { Format-AUPGuiQuestionsHeader -Questions @([pscustomobject]@{ Status = 'Open' }, [pscustomobject]@{ Status = 'Answered' }, [pscustomobject]@{ Status = 'Open' }) }) |
+            Should BeExactly 'Submitted questions (2 open, 1 answered)'
+    }
+    It 'in the window: -Dark does not save the theme, a toggle does; Help and the instructions render' {
+        $data = Join-Path $TestDrive 'ui5data'
+        New-Item -ItemType Directory -Path $data | Out-Null
+        $check = Join-Path $TestDrive 'ui5-check.ps1'
+        Set-Content -Path $check -Encoding ASCII -Value @"
+foreach (`$name in 'AUP.Shared', 'AUP.Catalog', 'AUP.Gui') { Import-Module "$moduleRoot\`$name\`$name.psd1" -Force }
+& (Get-Module AUP.Gui) {
+    # Record theme saves instead of writing HKCU
+    `$script:Saved = New-Object Collections.Generic.List[string]
+    function script:Set-AUPUserPreference { param(`$Name, `$Value) `$script:Saved.Add("`$Name=`$Value") }
+    Initialize-AUPMainWindow -DataPath '$data' -Dark
+    `$c = `$script:State.Controls
+    "dark=`$(`$c.ThemeSwitch.IsOn) savedAfterStart=`$(`$script:Saved.Count) button=`$(`$script:State.Window.Resources['AUP.Brushes.Button'].Color)"
+    `$c.ThemeSwitch.IsOn = `$false
+    "savedAfterToggle=`$(`$script:Saved -join ',') button=`$(`$script:State.Window.Resources['AUP.Brushes.Button'].Color)"
+    "nav=`$(@(`$c.SettingsNav.Items | ForEach-Object { `$_.Tag })[-2..-1] -join ',')"
+    `$c.SettingsNav.SelectedItem = @(`$c.SettingsNav.Items | Where-Object { `$_.Tag -eq 'Help' })[0]
+    "help=`$(`$c.HelpHost.Visibility) settings=`$(`$c.SettingsScroll.Visibility) about=`$(`$c.AboutName.Text)/`$(`$c.AboutVersion.Text) faq=`$(`$c.FaqPanel.Children.Count)"
+    Show-AUPGuiHelpDocument
+    `$doc = `$c.HelpViewer.Document
+    "doc=`$(`$doc.Blocks.Count) anchors=`$(`$script:State.HelpAnchors.ContainsKey('keyboard-shortcuts')) shown=`$(`$c.HelpDocument.Visibility)"
+    Invoke-AUPGuiHelpLink -Target '#roles'
+    try { Invoke-AUPGuiHelpLink -Target 'file:///c:/windows/notepad.exe' } catch { "refused=`$(`$_.Exception.Message -like 'Only web links*')" }
+    `$script:State.Role = [pscustomobject]@{ Role = 'Viewer'; User = 'CORP\v' }
+    `$c.QuestionBox.Text = 'Where is the log?'
+    Submit-AUPGuiQuestion
+    "questions=`$(@(Get-AUPQuestions -DataPath '$data').Count) header=`$(`$c.QuestionsHeader.Text) box='`$(`$c.QuestionBox.Text)'"
+}
+"@
+        $output = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -STA -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $check 2>&1
+        $text = $output -join "`n"
+        $text | Should Match 'dark=True savedAfterStart=0 button=#FF3A424D'
+        $text | Should Match 'savedAfterToggle=Theme=Light\.Blue button=#FFD6DDE6'
+        $text | Should Match 'nav=Your keys,Help'
+        $text | Should Match 'help=Visible settings=Collapsed about=AppUpdatePipeline/1\.0 faq=12'
+        $text | Should Match 'doc=\d{2,} anchors=True shown=Visible'
+        $text | Should Match 'refused=True'
+        $text | Should Match "questions=1 header=Submitted questions \(1 open, 0 answered\) box=''"
+    }
+}
