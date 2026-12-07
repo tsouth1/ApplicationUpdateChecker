@@ -26,6 +26,7 @@
         'Import-AUPSecrets'
         'Get-AUPDefaultDataPath'
         'Set-AUPDefaultDataPath'
+        'Set-AUPUserPreference'
     )
     CmdletsToExport   = @()
     VariablesToExport = @()

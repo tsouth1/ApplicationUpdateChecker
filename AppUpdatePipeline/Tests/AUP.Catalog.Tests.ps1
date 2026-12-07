@@ -898,3 +898,46 @@ Describe 'Exclude column in CSV export and import' {
         (Get-AUPIgnoreList -DataPath $catalog.DataPath).Keys.Contains('inhouse') | Should Be $true
     }
 }
+
+Describe 'Help questions (questions.jsonl)' {
+    It 'stores a question, lists it as open, and closes it with an answer' {
+        $data = Join-Path $TestDrive 'q1'
+        New-Item -ItemType Directory -Path $data | Out-Null
+        $question = Add-AUPQuestion -DataPath $data -Text '  How do I add a Web source?  '
+        $question.Text | Should BeExactly 'How do I add a Web source?'
+        $question.User | Should BeExactly "$env:USERDOMAIN\$env:USERNAME"
+        $open = @(Get-AUPQuestions -DataPath $data -Open)
+        $open.Count | Should Be 1
+        $open[0].Status | Should BeExactly 'Open'
+
+        Set-AUPQuestionAnswered -DataPath $data -Id $question.Id -Answer 'Recipe box, Web URL.'
+        @(Get-AUPQuestions -DataPath $data -Open).Count | Should Be 0
+        $all = @(Get-AUPQuestions -DataPath $data)
+        $all[0].Status | Should BeExactly 'Answered'
+        $all[0].Answer | Should BeExactly 'Recipe box, Web URL.'
+        # Two lines, appended; the audit log names the question only
+        @(Get-Content (Join-Path $data 'questions.jsonl')).Count | Should Be 2
+        (Get-AUPAuditLog -DataPath $data | ForEach-Object { $_.Action }) -join ',' | Should BeExactly 'Question,QuestionAnswered'
+    }
+    It 'refuses empty and over-long questions and unknown ids' {
+        $data = Join-Path $TestDrive 'q2'
+        New-Item -ItemType Directory -Path $data | Out-Null
+        { Add-AUPQuestion -DataPath $data -Text '   ' } | Should Throw 'Type a question first'
+        { Add-AUPQuestion -DataPath $data -Text ('x' * 2001) } | Should Throw 'at most 2000'
+        { Set-AUPQuestionAnswered -DataPath $data -Id 'nope' } | Should Throw 'not found'
+        Test-Path (Join-Path $data 'questions.jsonl') | Should Be $false
+    }
+    It 'skips broken lines and answers to unknown questions' {
+        $data = Join-Path $TestDrive 'q3'
+        New-Item -ItemType Directory -Path $data | Out-Null
+        Set-Content -Path (Join-Path $data 'questions.jsonl') -Encoding UTF8 -Value @(
+            ([ordered]@{ Type = 'Question'; Id = 'a1'; Time = 't'; User = 'CORP\user1'; Text = 'One' } | ConvertTo-Json -Compress)
+            'not json'
+            ([ordered]@{ Type = 'Answer'; Id = 'zz'; Time = 't'; User = 'CORP\admin'; Text = 'lost' } | ConvertTo-Json -Compress)
+        )
+        $all = @(Get-AUPQuestions -DataPath $data)
+        $all.Count | Should Be 1
+        $all[0].Status | Should BeExactly 'Open'
+        $all[0].User | Should BeExactly 'CORP\user1'
+    }
+}

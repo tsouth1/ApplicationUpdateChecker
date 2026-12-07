@@ -234,3 +234,43 @@ Describe 'Data folder order' {
         Get-AUPDataPath | Should Match 'AppUpdatePipeline\\Data$'
     }
 }
+
+Describe 'Per-user preferences' {
+    $shared = Get-Module AUP.Shared
+    $original = & $shared { $script:RegistryKey }
+    $testKey = 'HKCU:\Software\AUPPesterPreferences'
+    & $shared { param($k) $script:RegistryKey = $k } $testKey
+    try {
+        It 'keeps the other values when one is written (theme, grid view and data folder share a key)' {
+            Remove-Item -Path $testKey -Recurse -ErrorAction SilentlyContinue
+            Set-AUPUserPreference -Name 'Theme' -Value 'Dark.Blue'
+            Set-AUPUserPreference -Name 'GridPreset' -Value 'Security'
+            Set-AUPDefaultDataPath -DataPath $TestDrive
+            Set-AUPUserPreference -Name 'Theme' -Value 'Light.Blue'
+            $values = Get-ItemProperty -Path $testKey
+            $values.Theme | Should BeExactly 'Light.Blue'
+            $values.GridPreset | Should BeExactly 'Security'
+            Get-AUPDefaultDataPath | Should BeExactly "$TestDrive"
+        }
+    }
+    finally {
+        & $shared { param($k) $script:RegistryKey = $k } $original
+        Remove-Item -Path $testKey -Recurse -ErrorAction SilentlyContinue
+    }
+}
+
+Describe 'Help questions permissions' {
+    It 'lets Viewers append to questions.jsonl only when Viewer groups are given' {
+        $commands = Get-AUPDataFolderAclCommands -DataPath '\fs\AUP\Data' -AdminGroups 'CORP\AUP-Admins' -ViewerGroups 'CORP\AUP-Viewers'
+        $line = $commands | Where-Object { $_ -like 'icacls*questions.jsonl*' }
+        $line | Should Match ([regex]::Escape('/grant "CORP\AUP-Viewers:(RX,AD)"'))
+        $line | Should Not Match 'inheritance'
+        $commands | Where-Object { $_ -like 'if (-not (Test-Path*questions.jsonl*New-Item -ItemType File*' } | Should Not BeNullOrEmpty
+        @(Get-AUPDataFolderAclCommands -DataPath '\fs\AUP\Data' -AdminGroups 'CORP\AUP-Admins' | Where-Object { $_ -like '*questions.jsonl*' }).Count | Should Be 0
+    }
+    It 'lets every role ask and only Admins answer' {
+        Test-AUPRoleAllows -Role Viewer -Stage Question | Should Be $true
+        Test-AUPRoleAllows -Role Operator -Stage AnswerQuestion | Should Be $false
+        Test-AUPRoleAllows -Role Admin -Stage AnswerQuestion | Should Be $true
+    }
+}

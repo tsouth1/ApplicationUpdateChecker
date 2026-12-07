@@ -22,6 +22,7 @@ Import-Module (Join-Path $PSScriptRoot '..\AUP.Catalog\AUP.Catalog.psd1')
 $script:State = $null
 $script:CliPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\Invoke-AppUpdatePipeline.ps1'))
 $script:MaxLogLines = 5000
+$script:ProgressId = Get-AUPProgressId   # Write-Progress Id of the per-app stage progress
 
 # One value in a column filter's list; tells the list when (Select all) changes its tick
 if (-not ('AUPFilterItem' -as [type])) {
@@ -192,6 +193,8 @@ function Start-AUPGuiJob {
         OutputRead  = 0
         ErrorRead   = 0
         WarningRead = 0
+        ProgressRead = 0
+        Progress    = $null   # the latest Write-AUPProgress record
         Completed   = $false
         Failed      = $false
         Stopped     = $false
@@ -221,6 +224,14 @@ function Receive-AUPGuiJob {
     $count = $streams.Warning.Count
     for ($i = $Job.WarningRead; $i -lt $count; $i++) { $lines.Add("WARNING: $($streams.Warning[$i].Message)") }
     $Job.WarningRead = $count
+
+    # Per-app progress: only the stage records of Write-AUPProgress, not e.g. web-request progress
+    $count = $streams.Progress.Count
+    for ($i = $Job.ProgressRead; $i -lt $count; $i++) {
+        $record = $streams.Progress[$i]
+        if ($record.ActivityId -eq $script:ProgressId) { $Job.Progress = $record }
+    }
+    $Job.ProgressRead = $count
 
     $count = $streams.Error.Count
     for ($i = $Job.ErrorRead; $i -lt $count; $i++) { $lines.Add("ERROR: $($streams.Error[$i].Exception.Message)"); $Job.Failed = $true }
@@ -259,58 +270,81 @@ function Close-AUPGuiJob {
 
 # How each setting is shown. Kinds: Text, Number, Bool, Choice, List (comma separated), Json.
 $script:SettingFields = @(
-    @{ Key = 'DefaultArchitecture'; Group = 'General'; Kind = 'Choice'; Choices = @('x64', 'x86', 'arm64'); Help = 'Architecture of installers to look up and download.' }
-    @{ Key = 'SearchMode'; Group = 'General'; Kind = 'Choice'; Choices = @('FirstMatch', 'Highest'); Help = 'FirstMatch stops at the first source that answers; Highest asks every source.' }
-    @{ Key = 'Sources'; Group = 'General'; Kind = 'List'; Help = 'Version sources to use, comma separated (blank: all). Evergreen, Nevergreen, WinGet, MSStore, WinGetRepo, Chocolatey, GitHub, Scoop.' }
-    @{ Key = 'NoIdLookup'; Group = 'General'; Kind = 'Bool'; Help = 'Skip the automatic WinGet, Evergreen and Chocolatey id lookup.' }
-    @{ Key = 'Scope'; Group = 'General'; Kind = 'Choice'; Choices = @('machine', 'user'); Help = 'Installer scope preferred from winget manifests.' }
-    @{ Key = 'SkipHashCheck'; Group = 'General'; Kind = 'Bool'; Help = 'Keep downloads whose SHA256 does not match the manifest (not recommended).' }
-    @{ Key = 'ReviewEveryDays'; Group = 'General'; Kind = 'Number'; Help = 'An update pending this many days is overdue.' }
-    @{ Key = 'RetryCount'; Group = 'General'; Kind = 'Number'; Help = 'Retries after a timeout, a dropped connection, HTTP 429 or a 5xx error (0 turns retries off). Interrupted downloads continue where they stopped.' }
-    @{ Key = 'RetryDelaySeconds'; Group = 'General'; Kind = 'Number'; Help = 'First wait before a retry; each further wait doubles. A server''s Retry-After is honoured.' }
-    @{ Key = 'DownloadRoot'; Group = 'Folders'; Kind = 'Text'; Help = 'Where installers are downloaded.' }
-    @{ Key = 'PackageRoot'; Group = 'Folders'; Kind = 'Text'; Help = 'Where packages are built. Keep it short: PSADT nests files 96 characters deep.' }
-    @{ Key = 'ReportRoot'; Group = 'Folders'; Kind = 'Text'; Help = 'Where reports and logs are written.' }
-    @{ Key = 'SevenZipPath'; Group = 'Folders'; Kind = 'Text'; Help = '7z.exe; blank finds it in Program Files or on PATH.' }
-    @{ Key = 'SiteCode'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Site code, e.g. PS1.' }
-    @{ Key = 'SiteServer'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'SMS Provider server, e.g. cm01.contoso.local.' }
-    @{ Key = 'ContentShare'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'UNC path ConfigMgr reads content from, e.g. \\server\Sources.' }
-    @{ Key = 'ContentLocalPath'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Optional: the same share as a local path, used when running on the share host.' }
-    @{ Key = 'ContentFolderPattern'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Folder below the share. Tokens: {Publisher} {Name} {Version} {Arch} {AppId}.' }
-    @{ Key = 'DistributionPointGroup'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'DP group the content is distributed to.' }
-    @{ Key = 'AppNameTemplate'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Application name. Tokens: {Name} {Arch} {Version} {Publisher}.' }
-    @{ Key = 'SupersedenceMode'; Group = 'ConfigMgr'; Kind = 'Choice'; Choices = @('Manual', 'Automatic'); Help = 'Manual: supersede per app with the Supersede button.' }
-    @{ Key = 'CMApplicationFolder'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Optional console folder under Application for new applications.' }
-    @{ Key = 'EstimatedRuntimeMins'; Group = 'ConfigMgr'; Kind = 'Number'; Help = 'Estimated installation time of new deployment types.' }
-    @{ Key = 'MaximumRuntimeMins'; Group = 'ConfigMgr'; Kind = 'Number'; Help = 'Maximum allowed run time of new deployment types (also the lab test timeout).' }
-    @{ Key = 'TestCollection'; Group = 'Testing'; Kind = 'Text'; Help = 'Collection the Test stage deploys to.' }
-    @{ Key = 'PromoteCollection'; Group = 'Testing'; Kind = 'Text'; Help = 'Collection tested apps are promoted to.' }
-    @{ Key = 'PromotePurpose'; Group = 'Testing'; Kind = 'Choice'; Choices = @('Available', 'Required'); Help = 'Deployment purpose used when promoting.' }
-    @{ Key = 'TestWaitMinutes'; Group = 'Testing'; Kind = 'Number'; Help = 'How long one Test run waits; a test still running continues at the next run.' }
-    @{ Key = 'TestPollSeconds'; Group = 'Testing'; Kind = 'Number'; Help = 'Seconds between status checks during a test.' }
-    @{ Key = 'TestPhaseTimeoutMinutes'; Group = 'Testing'; Kind = 'Number'; Help = 'An install or uninstall phase that takes longer fails the test.' }
-    @{ Key = 'UseClientChannel'; Group = 'Testing'; Kind = 'Bool'; Help = 'Read and nudge test devices over WinRM when they answer (faster results).' }
-    @{ Key = 'LabVms'; Group = 'Testing'; Kind = 'Json'; Help = 'Lab VMs for the Lab test, as JSON: [ { "Name": "VM1", "Transport": "WinRM" }, { "Name": "VM2", "Transport": "SSH", "User": "CORP\\op" } ]' }
-    @{ Key = 'AdminGroups'; Group = 'Shared mode'; Kind = 'List'; Help = 'AD groups whose members are Admins (publish, promote, approve, override, settings), e.g. CORP\AUP-Admins. With no Admin or Operator groups set, everyone is Admin.' }
-    @{ Key = 'OperatorGroups'; Group = 'Shared mode'; Kind = 'List'; Help = 'AD groups whose members are Operators (check, download, package, lab test, test, recipes). Everyone else is a Viewer.' }
-    @{ Key = 'SmtpServer'; Group = 'Reminders (optional)'; Kind = 'Text'; Help = 'SMTP relay for reminder mails. Blank: reminders are skipped and nothing else is affected.' }
-    @{ Key = 'SmtpPort'; Group = 'Reminders (optional)'; Kind = 'Number'; Help = '25 for an internal relay, 587 for submission with TLS.' }
-    @{ Key = 'SmtpUseSsl'; Group = 'Reminders (optional)'; Kind = 'Bool'; Help = 'Use TLS (STARTTLS) to the relay.' }
-    @{ Key = 'SmtpFrom'; Group = 'Reminders (optional)'; Kind = 'Text'; Help = 'Sender address, e.g. appupdates@contoso.com.' }
-    @{ Key = 'SmtpUser'; Group = 'Reminders (optional)'; Kind = 'Text'; Help = 'Only for a relay that needs a login; the password is your SMTP_PASSWORD key above.' }
-    @{ Key = 'ReminderTo'; Group = 'Reminders (optional)'; Kind = 'List'; Help = 'Recipients, comma separated, e.g. a team mailbox.' }
-    @{ Key = 'ReminderIncludeKev'; Group = 'Reminders (optional)'; Kind = 'Bool'; Help = 'List apps with a known exploited CVE in the deployed version at once, not only when overdue.' }
-    @{ Key = 'CveCacheHours'; Group = 'CVE'; Kind = 'Number'; Help = 'How long NVD, EPSS and KEV answers are reused before asking again. Your NVD_API_KEY (Your keys, above) makes lookups about ten times faster.' }
-    @{ Key = 'LockStaleMinutes'; Group = 'Shared mode'; Kind = 'Number'; Help = 'A catalog lock without a heartbeat for this long belongs to a run that died, and is taken over.' }
-    @{ Key = 'DriverOs'; Group = 'Drivers hub'; Kind = 'Choice'; Choices = @('Windows11', 'Windows10'); Help = 'Windows version whose driver packs the drivers hub tracks.' }
-    @{ Key = 'DriverOsRelease'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'Release, e.g. 24H2. Blank: the newest release a vendor has a pack for.' }
-    @{ Key = 'DriverSourceShare'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'UNC folder for extracted driver packs, e.g. \\server\Sources\DriverSources.' }
-    @{ Key = 'DriverPackageShare'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'UNC folder for driver package content (DriverPackage mode).' }
-    @{ Key = 'DriverPackageMode'; Group = 'Drivers hub'; Kind = 'Choice'; Choices = @('DriverPackage', 'Package'); Help = 'DriverPackage imports the drivers into the driver catalog; Package makes a standard package for DISM in a task sequence.' }
-    @{ Key = 'DriverPackageNameTemplate'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'Package name; {Make} {Model} {Os} {OsRelease} {ReleaseId}.' }
-    @{ Key = 'BiosPackageShare'; Group = 'BIOS hub'; Kind = 'Text'; Help = 'UNC folder for BIOS package content, e.g. \\server\Sources\BiosPackages.' }
-    @{ Key = 'BiosPackageNameTemplate'; Group = 'BIOS hub'; Kind = 'Text'; Help = 'Package name; {Vendor} {Name} {Version} {Id}.' }
-    @{ Key = 'BiosPasswordCollection'; Group = 'BIOS hub'; Kind = 'Text'; Help = 'Device collection that gets the masked variables AUPBiosPassword / AUPBiosNewPassword from your BIOS_PASSWORD / BIOS_NEW_PASSWORD keys.' }
+    @{ Key = 'DefaultArchitecture'; Label = 'Architecture'; Group = 'General'; Kind = 'Choice'; Choices = @('x64', 'x86', 'arm64'); Help = 'Architecture of installers to look up and download.' }
+    @{ Key = 'SearchMode'; Label = 'Search mode'; Group = 'General'; Kind = 'Choice'; Choices = @('FirstMatch', 'Highest'); Help = 'FirstMatch stops at the first source that answers; Highest asks every source.' }
+    @{ Key = 'Sources'; Label = 'Version sources'; Group = 'General'; Kind = 'List'; Help = 'Version sources to use, comma separated (blank: all). Evergreen, Nevergreen, WinGet, MSStore, WinGetRepo, Chocolatey, GitHub, Scoop.' }
+    @{ Key = 'NoIdLookup'; Label = 'Skip id lookup'; Group = 'General'; Kind = 'Bool'; Help = 'Skip the automatic WinGet, Evergreen and Chocolatey id lookup.' }
+    @{ Key = 'Scope'; Label = 'Installer scope'; Group = 'General'; Kind = 'Choice'; Choices = @('machine', 'user'); Help = 'Installer scope preferred from winget manifests.' }
+    @{ Key = 'SkipHashCheck'; Label = 'Skip hash check'; Group = 'General'; Kind = 'Bool'; Help = 'Keep downloads whose SHA256 does not match the manifest (not recommended).' }
+    @{ Key = 'ReviewEveryDays'; Label = 'Overdue after (days)'; Group = 'General'; Kind = 'Number'; Help = 'An update pending this many days is overdue.' }
+    @{ Key = 'RetryCount'; Label = 'Retries'; Group = 'General'; Kind = 'Number'; Help = 'Retries after a timeout, a dropped connection, HTTP 429 or a 5xx error (0 turns retries off). Interrupted downloads continue where they stopped.' }
+    @{ Key = 'RetryDelaySeconds'; Label = 'First retry wait (s)'; Group = 'General'; Kind = 'Number'; Help = 'First wait before a retry; each further wait doubles. A server''s Retry-After is honoured.' }
+    @{ Key = 'DownloadRoot'; Label = 'Downloads'; Group = 'Folders'; Kind = 'Text'; Help = 'Where installers are downloaded.' }
+    @{ Key = 'PackageRoot'; Label = 'Packages'; Group = 'Folders'; Kind = 'Text'; Help = 'Where packages are built. Keep it short: PSADT nests files 96 characters deep.' }
+    @{ Key = 'ReportRoot'; Label = 'Reports and logs'; Group = 'Folders'; Kind = 'Text'; Help = 'Where reports and logs are written.' }
+    @{ Key = 'SevenZipPath'; Label = '7-Zip (7z.exe)'; Group = 'Folders'; Kind = 'Text'; Help = '7z.exe; blank finds it in Program Files or on PATH.' }
+    @{ Key = 'SiteCode'; Label = 'Site code'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Site code, e.g. PS1.' }
+    @{ Key = 'SiteServer'; Label = 'SMS Provider'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'SMS Provider server, e.g. cm01.contoso.local.' }
+    @{ Key = 'ContentShare'; Label = 'Content share'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'UNC path ConfigMgr reads content from, e.g. \\server\Sources.' }
+    @{ Key = 'ContentLocalPath'; Label = 'Content share, local path'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Optional: the same share as a local path, used when running on the share host.' }
+    @{ Key = 'ContentFolderPattern'; Label = 'Content folder'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Folder below the share. Tokens: {Publisher} {Name} {Version} {Arch} {AppId}.' }
+    @{ Key = 'DistributionPointGroup'; Label = 'DP group'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'DP group the content is distributed to.' }
+    @{ Key = 'AppNameTemplate'; Label = 'Application name'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Application name. Tokens: {Name} {Arch} {Version} {Publisher}.' }
+    @{ Key = 'SupersedenceMode'; Label = 'Supersedence'; Group = 'ConfigMgr'; Kind = 'Choice'; Choices = @('Manual', 'Automatic'); Help = 'Manual: supersede per app with the Supersede button.' }
+    @{ Key = 'CMApplicationFolder'; Label = 'Console folder'; Group = 'ConfigMgr'; Kind = 'Text'; Help = 'Optional console folder under Application for new applications.' }
+    @{ Key = 'EstimatedRuntimeMins'; Label = 'Estimated run time (min)'; Group = 'ConfigMgr'; Kind = 'Number'; Help = 'Estimated installation time of new deployment types.' }
+    @{ Key = 'MaximumRuntimeMins'; Label = 'Maximum run time (min)'; Group = 'ConfigMgr'; Kind = 'Number'; Help = 'Maximum allowed run time of new deployment types (also the lab test timeout).' }
+    @{ Key = 'TestCollection'; Label = 'Test collection'; Group = 'Testing'; Kind = 'Text'; Help = 'Collection the Test stage deploys to.' }
+    @{ Key = 'PromoteCollection'; Label = 'Promote collection'; Group = 'Testing'; Kind = 'Text'; Help = 'Collection tested apps are promoted to.' }
+    @{ Key = 'PromotePurpose'; Label = 'Promote purpose'; Group = 'Testing'; Kind = 'Choice'; Choices = @('Available', 'Required'); Help = 'Deployment purpose used when promoting.' }
+    @{ Key = 'TestWaitMinutes'; Label = 'Test wait (min)'; Group = 'Testing'; Kind = 'Number'; Help = 'How long one Test run waits; a test still running continues at the next run.' }
+    @{ Key = 'TestPollSeconds'; Label = 'Status check every (s)'; Group = 'Testing'; Kind = 'Number'; Help = 'Seconds between status checks during a test.' }
+    @{ Key = 'TestPhaseTimeoutMinutes'; Label = 'Phase timeout (min)'; Group = 'Testing'; Kind = 'Number'; Help = 'An install or uninstall phase that takes longer fails the test.' }
+    @{ Key = 'UseClientChannel'; Label = 'Use WinRM to clients'; Group = 'Testing'; Kind = 'Bool'; Help = 'Read and nudge test devices over WinRM when they answer (faster results).' }
+    @{ Key = 'LabVms'; Label = 'Lab VMs'; Group = 'Testing'; Kind = 'Json'; Help = 'Lab VMs for the Lab test, as JSON: [ { "Name": "VM1", "Transport": "WinRM" }, { "Name": "VM2", "Transport": "SSH", "User": "CORP\\op" } ]' }
+    @{ Key = 'AdminGroups'; Label = 'Admin groups'; Group = 'Shared mode'; Kind = 'List'; Help = 'AD groups whose members are Admins (publish, promote, approve, override, settings), e.g. CORP\AUP-Admins. With no Admin or Operator groups set, everyone is Admin.' }
+    @{ Key = 'OperatorGroups'; Label = 'Operator groups'; Group = 'Shared mode'; Kind = 'List'; Help = 'AD groups whose members are Operators (check, download, package, lab test, test, recipes). Everyone else is a Viewer.' }
+    @{ Key = 'LockStaleMinutes'; Label = 'Stale lock after (min)'; Group = 'Shared mode'; Kind = 'Number'; Help = 'A catalog lock without a heartbeat for this long belongs to a run that died, and is taken over.' }
+    @{ Key = 'SmtpServer'; Label = 'SMTP relay'; Group = 'Reminders (optional)'; Kind = 'Text'; Help = 'SMTP relay for reminder mails. Blank: reminders are skipped and nothing else is affected.' }
+    @{ Key = 'SmtpPort'; Label = 'SMTP port'; Group = 'Reminders (optional)'; Kind = 'Number'; Help = '25 for an internal relay, 587 for submission with TLS.' }
+    @{ Key = 'SmtpUseSsl'; Label = 'Use TLS'; Group = 'Reminders (optional)'; Kind = 'Bool'; Help = 'Use TLS (STARTTLS) to the relay.' }
+    @{ Key = 'SmtpFrom'; Label = 'Sender'; Group = 'Reminders (optional)'; Kind = 'Text'; Help = 'Sender address, e.g. appupdates@contoso.com.' }
+    @{ Key = 'SmtpUser'; Label = 'SMTP user'; Group = 'Reminders (optional)'; Kind = 'Text'; Help = 'Only for a relay that needs a login; the password is your SMTP password in Your keys.' }
+    @{ Key = 'ReminderTo'; Label = 'Recipients'; Group = 'Reminders (optional)'; Kind = 'List'; Help = 'Recipients, comma separated, e.g. a team mailbox.' }
+    @{ Key = 'ReminderIncludeKev'; Label = 'Always list KEV apps'; Group = 'Reminders (optional)'; Kind = 'Bool'; Help = 'List apps with a known exploited CVE in the deployed version at once, not only when overdue.' }
+    @{ Key = 'CveCacheHours'; Label = 'Reuse answers for (h)'; Group = 'CVE'; Kind = 'Number'; Help = 'How long NVD, EPSS and KEV answers are reused before asking again. An NVD API key in Your keys makes lookups about ten times faster.' }
+    @{ Key = 'DriverOs'; Label = 'Windows version'; Group = 'Drivers hub'; Kind = 'Choice'; Choices = @('Windows11', 'Windows10'); Help = 'Windows version whose driver packs the drivers hub tracks.' }
+    @{ Key = 'DriverOsRelease'; Label = 'Windows release'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'Release, e.g. 24H2. Blank: the newest release a vendor has a pack for.' }
+    @{ Key = 'DriverSourceShare'; Label = 'Driver source share'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'UNC folder for extracted driver packs, e.g. \\server\Sources\DriverSources.' }
+    @{ Key = 'DriverPackageShare'; Label = 'Driver package share'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'UNC folder for driver package content (DriverPackage mode).' }
+    @{ Key = 'DriverPackageMode'; Label = 'Package mode'; Group = 'Drivers hub'; Kind = 'Choice'; Choices = @('DriverPackage', 'Package'); Help = 'DriverPackage imports the drivers into the driver catalog; Package makes a standard package for DISM in a task sequence.' }
+    @{ Key = 'DriverPackageNameTemplate'; Label = 'Package name'; Group = 'Drivers hub'; Kind = 'Text'; Help = 'Package name; {Make} {Model} {Os} {OsRelease} {ReleaseId}.' }
+    @{ Key = 'BiosPackageShare'; Label = 'BIOS package share'; Group = 'BIOS hub'; Kind = 'Text'; Help = 'UNC folder for BIOS package content, e.g. \\server\Sources\BiosPackages.' }
+    @{ Key = 'BiosPackageNameTemplate'; Label = 'Package name'; Group = 'BIOS hub'; Kind = 'Text'; Help = 'Package name; {Vendor} {Name} {Version} {Id}.' }
+    @{ Key = 'BiosPasswordCollection'; Label = 'Password collection'; Group = 'BIOS hub'; Kind = 'Text'; Help = 'Device collection that gets the masked variables AUPBiosPassword / AUPBiosNewPassword from your BIOS password keys (Your keys).' }
+)
+
+# Settings sections in navigation order, with a one-line description
+$script:SettingGroups = [ordered]@{
+    'General'              = 'How versions are looked up, retried, and when a pending update is overdue.'
+    'Folders'              = 'Where installers, packages and reports are written.'
+    'ConfigMgr'            = 'The site, content share and naming that Publish uses.'
+    'Testing'              = 'The test and promote collections, and the lab VMs.'
+    'Shared mode'          = 'Roles and locking when several people use one data folder.'
+    'Reminders (optional)' = 'Mail the digest of overdue and known-exploited apps through an SMTP relay.'
+    'CVE'                  = 'CVE lookups from NVD, EPSS and the CISA KEV list.'
+    'Drivers hub'          = 'Driver packs the drivers hub tracks and packages.'
+    'BIOS hub'             = 'BIOS updates and the BIOS password variables.'
+    'Other'                = 'Settings this version of the window has no field for, shown as text.'
+}
+
+# Per-user keys (DPAPI, never in the shared settings). Name is the secret name.
+$script:KeyFields = @(
+    @{ Name = 'GITHUB_TOKEN'; Label = 'GitHub token'; Help = 'Raises the GitHub API limit for version checks.' }
+    @{ Name = 'NVD_API_KEY'; Label = 'NVD API key'; Help = 'About ten times faster CVE lookups.' }
+    @{ Name = 'SMTP_PASSWORD'; Label = 'SMTP password'; Help = 'Only for an SMTP relay that needs a login (SMTP user in Reminders).' }
+    @{ Name = 'BIOS_PASSWORD'; Label = 'BIOS password'; Help = 'The current BIOS admin password, sent to the BIOS password collection as a masked variable.' }
+    @{ Name = 'BIOS_NEW_PASSWORD'; Label = 'New BIOS password'; Help = 'Only while changing the BIOS password; remove it once every device has the new one.' }
 )
 
 # Web source fields edited in the recipe box (catalog Lookup fields), shown as Recipe<Field>
@@ -324,6 +358,24 @@ $script:ActionStages = @{
     Remind = 'Remind'
 }
 
+# The window control that runs each action: Btn* buttons, and Mnu* items of the Catalog and
+# Single steps menus (Dd*). Approve to Promote are in the detail pane.
+$script:ActionControls = [ordered]@{
+    MnuImportCsv = 'ImportCsv'; MnuImportSccm = 'ImportSccm'; MnuExport = 'Export'; MnuRemind = 'Remind'
+    BtnCheck = 'Check'; BtnCve = 'Cve'; BtnPipeline = 'Pipeline'
+    MnuDownload = 'Download'; MnuScan = 'Scan'; MnuAnalyze = 'Analyze'; MnuPackage = 'Package'
+    BtnLabTest = 'LabTest'; BtnPublish = 'Publish'; BtnTest = 'Test'
+    BtnTestSite = 'TestSite'; BtnConnectivity = 'Connectivity'
+    BtnApprove = 'Approve'; BtnOverride = 'Override'; BtnSupersede = 'Supersede'; BtnPromote = 'Promote'
+}
+
+function Get-AUPGuiActionControls {
+    # Control name -> action name, for every control that runs an action (a copy)
+    $copy = [ordered]@{}
+    foreach ($key in $script:ActionControls.Keys) { $copy[$key] = $script:ActionControls[$key] }
+    return $copy
+}
+
 function Test-AUPGuiActionAllowed {
     # $true when -Role may run the GUI action -Name
     param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Role)
@@ -331,8 +383,8 @@ function Test-AUPGuiActionAllowed {
 }
 
 function Get-AUPSettingsFields {
-    # One field per setting: Key, Group, Kind, Choices, Help and Value (text, or bool for Bool).
-    # Settings without a field definition are shown as Text under Other.
+    # One field per setting: Key, Label, Group, Kind, Choices, Help and Value (text, or bool for
+    # Bool). Settings without a field definition are shown as Text under Other, labelled by key.
     param([Parameter(Mandatory)]$Settings)
 
     $known = @{}
@@ -351,6 +403,7 @@ function Get-AUPSettingsFields {
         }
         [pscustomobject][ordered]@{
             Key     = $key
+            Label   = $(if ($definition.Label) { [string]$definition.Label } else { $key })
             Group   = $definition.Group
             Kind    = $definition.Kind
             Choices = @($definition.Choices)
@@ -370,17 +423,18 @@ function ConvertFrom-AUPSettingsFields {
     foreach ($field in Get-AUPSettingsFields -Settings $Settings) {
         if (-not $Values.ContainsKey($field.Key)) { continue }
         $raw = $Values[$field.Key]
+        $name = if ($field.Label -ne $field.Key) { "$($field.Label) ($($field.Key))" } else { $field.Key }
         switch ($field.Kind) {
             'Bool' { $copy.($field.Key) = [bool]$raw }
             'Number' {
                 $number = 0
                 if ([int]::TryParse(([string]$raw).Trim(), [ref]$number) -and $number -ge 0) { $copy.($field.Key) = $number }
-                else { $errors += "$($field.Key) must be a whole number of 0 or more." }
+                else { $errors += "$name must be a whole number of 0 or more." }
             }
             'Choice' {
                 $text = ([string]$raw).Trim()
                 $match = $field.Choices | Where-Object { $_ -eq $text } | Select-Object -First 1
-                if ($match) { $copy.($field.Key) = $match } else { $errors += "$($field.Key) must be one of: $($field.Choices -join ', ')." }
+                if ($match) { $copy.($field.Key) = $match } else { $errors += "$name must be one of: $($field.Choices -join ', ')." }
             }
             'List' { $copy.($field.Key) = @(([string]$raw) -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
             'Json' {
@@ -393,7 +447,7 @@ function ConvertFrom-AUPSettingsFields {
                     foreach ($item in $items) { [void](ConvertTo-AUPLabVm $item) }
                     $copy.($field.Key) = $items
                 }
-                catch { $errors += "$($field.Key) is not valid: $($_.Exception.Message)" }
+                catch { $errors += "$name is not valid: $($_.Exception.Message)" }
             }
             default { $copy.($field.Key) = ([string]$raw).Trim() }
         }
@@ -401,62 +455,140 @@ function ConvertFrom-AUPSettingsFields {
     [pscustomobject]@{ Settings = $copy; Errors = $errors }
 }
 
+function ConvertTo-AUPSettingsCompare {
+    # A form value in a form that ignores spacing the save would drop anyway
+    param([string]$Kind, $Value)
+    switch ($Kind) {
+        'Bool' { return [string][bool]$Value }
+        'List' { return ((([string]$Value) -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join ',') }
+        'Json' { return (([string]$Value) -replace '\s', '') }
+        default { return ([string]$Value).Trim() }
+    }
+}
+
+function Get-AUPSettingsChanges {
+    # The settings fields whose form value (-Values: Key -> text, or bool) differs from -Settings,
+    # as Key, Label and Group. Used for the unsaved-changes marker.
+    param([Parameter(Mandatory)]$Settings, [Parameter(Mandatory)][hashtable]$Values)
+    foreach ($field in Get-AUPSettingsFields -Settings $Settings) {
+        if (-not $Values.ContainsKey($field.Key)) { continue }
+        if ((ConvertTo-AUPSettingsCompare $field.Kind $field.Value) -cne (ConvertTo-AUPSettingsCompare $field.Kind $Values[$field.Key])) {
+            [pscustomobject]@{ Key = $field.Key; Label = $field.Label; Group = $field.Group }
+        }
+    }
+}
+
+function Get-AUPGuiSettingGroups {
+    # The settings sections that have fields, in navigation order, as Name and Description
+    param([Parameter(Mandatory)][object[]]$Fields)
+    $present = @($Fields | ForEach-Object { $_.Group } | Select-Object -Unique)
+    $names = @($script:SettingGroups.Keys | Where-Object { $present -contains $_ }) + @($present | Where-Object { -not $script:SettingGroups.Contains($_) })
+    foreach ($name in $names) {
+        [pscustomobject]@{ Name = $name; Description = $(if ($script:SettingGroups.Contains($name)) { $script:SettingGroups[$name] } else { '' }) }
+    }
+}
+
+function Get-AUPGuiKeyFields {
+    # The per-user keys the window offers, with whether this user has stored each
+    $stored = @{}
+    foreach ($entry in Get-AUPSecretNames) { $stored[$entry.Name] = $entry.Stored }
+    foreach ($key in $script:KeyFields) {
+        [pscustomobject]@{ Name = $key.Name; Label = $key.Label; Help = $key.Help; Stored = [bool]$stored[$key.Name] }
+    }
+}
+
+function Format-AUPGuiNameList {
+    # "A", "A and B", "A, B and C"
+    param([string[]]$Names)
+    $Names = @($Names | Where-Object { $_ })
+    if ($Names.Count -le 1) { return ($Names -join '') }
+    return (($Names[0..($Names.Count - 2)] -join ', ') + ' and ' + $Names[-1])
+}
+
 #endregion
 
 #region App details
 
-function Get-AUPAppDetailText {
-    # A readable summary of one catalog app for the detail pane
+function Get-AUPAppDetailSections {
+    # The detail pane's content for one catalog app, as sections of rows. Section: Title, Level
+    # ('Fail' for problems), Rows. Row: Label, Value, Kind (Text, Code, Path, Cve) and Level
+    # (Fail, Warn, Done or ''); a Cve row also has Url, Severity and Kev. Empty values are left out.
     param([Parameter(Mandatory)]$App)
 
-    $lines = New-Object System.Collections.Generic.List[string]
-    $add = { param($label, $value) if ($null -ne $value -and "$value" -ne '') { $lines.Add(('{0,-16} {1}' -f "$label`:", $value)) } }
-    $section = { param($title) if ($lines.Count) { $lines.Add('') }; $lines.Add("-- $title") }
+    $sections = New-Object System.Collections.Generic.List[object]
+    $current = @{ Rows = $null }   # the rows of the section being filled
+    $section = {
+        param($title, $level = '')
+        $current.Rows = New-Object System.Collections.Generic.List[object]
+        $sections.Add([pscustomobject]@{ Title = $title; Level = $level; Rows = $current.Rows })
+    }
+    $add = {
+        param($label, $value, $kind = 'Text', $level = '')
+        if ($null -eq $value -or "$value" -eq '') { return }
+        $current.Rows.Add([pscustomobject]@{ Label = $label; Value = [string]$value; Kind = $kind; Level = $level; Url = ''; Severity = ''; Kev = $false })
+    }
 
-    & $section 'App'
-    & $add 'Id' $App.Id
-    & $add 'Publisher' $App.Publisher
-    & $add 'Enabled' $App.Enabled
-    & $add 'ConfigMgr app' $App.ConfigMgr.ApplicationName
-    & $add 'Deployed' $App.ConfigMgr.DeployedVersion
+    # Problems first, so they are seen without scrolling
+    # (Objects, not pairs of strings: one pair alone would be unrolled into its two strings)
+    # A check error while a version was still found (another source answered) is only a note
+    $checkFound = [string]$App.State.Status -in 'UpdateAvailable', 'UpToDate'
+    $problems = @(
+        [pscustomobject]@{ Stage = 'Check'; Error = $(if (-not $checkFound) { $App.State.LastError }) }
+        [pscustomobject]@{ Stage = 'Download'; Error = $App.State.DownloadError }
+        [pscustomobject]@{ Stage = 'Package'; Error = $App.State.PackageError }
+        [pscustomobject]@{ Stage = 'Publish'; Error = $App.State.PublishError }
+    ) | Where-Object { $_.Error }
+    if ($problems) {
+        & $section 'Last errors' 'Fail'
+        foreach ($problem in $problems) { & $add $problem.Stage $problem.Error 'Text' 'Fail' }
+    }
 
     & $section 'Version'
-    & $add 'Status' $App.State.Status
+    $statusLevel = switch ([string]$App.State.Status) { 'SourceBroken' { 'Fail' } 'NoSourceFound' { 'Warn' } 'Unknown' { 'Warn' } 'UpToDate' { 'Done' } default { '' } }
+    $statusText = if ($script:StatusText.ContainsKey([string]$App.State.Status)) { $script:StatusText[[string]$App.State.Status] } else { $App.State.Status }
+    & $add 'Status' $statusText 'Text' $statusLevel
+    & $add 'Deployed' $App.ConfigMgr.DeployedVersion
     & $add 'Latest' $(if ($App.State.LatestVersion) { "$($App.State.LatestVersion) from $($App.State.LatestSource)" })
     if ($App.State.LatestSource -eq 'Web') { & $add 'Web source' "$(Get-AUPWebMode $App.Lookup) mode, found with this app's own Web settings (no published hash: the installer must be signed)" }
     & $add 'First seen' $App.State.LatestFirstSeen
     & $add 'Last checked' $App.State.LastChecked
-    $lookup = @($App.Lookup.PSObject.Properties | Where-Object { $_.Value } | ForEach-Object { "$($_.Name)=$($_.Value)" })
-    & $add 'Lookup' ($lookup -join '; ')
+    if ($checkFound) { & $add 'Lookup notes' $App.State.LastError 'Text' 'Warn' }
 
     $vulnerability = $App.Vulnerability
     if ($vulnerability -and ($vulnerability.Cpe -or $vulnerability.Status)) {
         & $section 'CVEs'
-        & $add 'CPE' $(if ($vulnerability.Cpe) { "$($vulnerability.Cpe)$(if ($vulnerability.CpeSource) { "  ($($vulnerability.CpeSource))" })" })
         if ($vulnerability.Status -eq 'Checked') {
             & $add 'Deployed' "$($vulnerability.DeployedVersion): $($vulnerability.DeployedCount) CVE(s), max CVSS $($vulnerability.MaxCvss), max EPSS $($vulnerability.MaxEpss)"
             & $add 'Update' "$($vulnerability.LatestVersion) fixes $($vulnerability.FixedCount), leaves $($vulnerability.LatestCount)"
-            & $add 'Known exploited' $(if ($vulnerability.Kev) { "YES: $(@($vulnerability.KevIds) -join ', ')" } else { 'no' })
+            & $add 'Known exploited' $(if ($vulnerability.Kev) { "YES: $(@($vulnerability.KevIds) -join ', ')" } else { 'no' }) 'Text' $(if ($vulnerability.Kev) { 'Fail' } else { '' })
             foreach ($cve in @($vulnerability.Top) | Select-Object -First 8) {
-                if ($cve) { & $add "  $($cve.Id)" ("CVSS $($cve.Cvss) $($cve.Severity), EPSS $($cve.Epss)" + $(if ($cve.Kev) { ', KEV' })) }
+                if (-not $cve) { continue }
+                $current.Rows.Add([pscustomobject]@{
+                    Label = ''; Kind = 'Cve'; Level = ''
+                    Value = "$($cve.Id): CVSS $($cve.Cvss) $($cve.Severity), EPSS $($cve.Epss)$(if ($cve.Kev) { ', KEV' })"
+                    Url = "https://nvd.nist.gov/vuln/detail/$($cve.Id)"; Severity = [string]$cve.Severity; Kev = [bool]$cve.Kev
+                    Id = $cve.Id; Detail = "CVSS $($cve.Cvss) $($cve.Severity), EPSS $($cve.Epss)"
+                })
             }
             & $add 'Checked' "$($vulnerability.CheckedAt) ($($vulnerability.Source))"
         }
-        elseif ($vulnerability.Status) { & $add 'Status' "$($vulnerability.Status): $($vulnerability.Error)" }
+        elseif ($vulnerability.Status) { & $add 'Status' "$($vulnerability.Status): $($vulnerability.Error)" 'Text' 'Warn' }
+        & $add 'CPE' $(if ($vulnerability.Cpe) { "$($vulnerability.Cpe)$(if ($vulnerability.CpeSource) { "  ($($vulnerability.CpeSource))" })" }) 'Code'
     }
 
     & $section 'Download'
     & $add 'Version' $App.State.DownloadedVersion
-    & $add 'File' $App.State.DownloadedFile
+    & $add 'File' $App.State.DownloadedFile 'Path'
     & $add 'Method' $(if ($App.State.DownloadMethod) { "$($App.State.DownloadMethod), hash checked: $($App.State.DownloadHashChecked)" })
 
     & $section 'Scan'
-    & $add 'Verdict' $App.Security.Verdict
+    $verdictLevel = switch ([string]$App.Security.Verdict) { 'Blocked' { 'Fail' } 'Review' { 'Warn' } 'Pass' { 'Done' } default { '' } }
+    & $add 'Verdict' $App.Security.Verdict 'Text' $verdictLevel
     & $add 'Reason' $App.Security.Reason
     & $add 'Signer' $App.Security.Signer
     & $add 'Trusted signer' $App.Security.TrustedSigner
-    & $add 'SHA256' $App.Security.Sha256
-    if ($App.Security.Override) { & $add 'Override' "$($App.Security.Override.By) at $($App.Security.Override.At): $($App.Security.Override.Reason)" }
+    & $add 'SHA256' $App.Security.Sha256 'Code'
+    if ($App.Security.Override) { & $add 'Override' "$($App.Security.Override.By) at $($App.Security.Override.At): $($App.Security.Override.Reason)" 'Text' 'Warn' }
 
     if ($App.Analysis) {
         $spec = $null
@@ -464,47 +596,737 @@ function Get-AUPAppDetailText {
         & $section 'Analysis'
         & $add 'Installer' $(if ($App.Analysis.PayloadMode -eq 'Extract') { "$($App.Analysis.InstallerType), runs $($App.Analysis.InnerInstaller) ($($App.Analysis.InnerType))" } else { $App.Analysis.InstallerType })
         & $add 'Product' (("$($App.Analysis.ProductName) $($App.Analysis.ProductVersion)").Trim())
-        & $add 'Product code' $App.Analysis.ProductCode
+        & $add 'Product code' $App.Analysis.ProductCode 'Code'
         & $add 'Scope' $App.Analysis.Scope
         if ($spec) {
             & $add 'Format' $spec.Format
-            & $add 'Install args' $(if ($spec.InstallArgs) { "$($spec.InstallArgs)  ($($App.Analysis.SwitchSource))" } else { '(none)' })
-            & $add 'Uninstall' (("$($spec.UninstallMethod) $($spec.UninstallArgs) $($spec.UninstallCommand)").Trim())
-            & $add 'Detection' ($spec.Detection | ConvertTo-Json -Compress -Depth 4)
-            & $add 'Approved' $(if (-not $spec.NeedsConfirmation) { 'not needed (MSI)' }
-                                 elseif ($App.Approvals.SwitchesConfirmed -and $App.Approvals.SwitchKey -eq $spec.SwitchKey) { "yes, by $($App.Approvals.ConfirmedBy) at $($App.Approvals.ConfirmedAt)" }
-                                 else { 'NO - review the switches, then Approve' })
+            & $add 'Install args' $(if ($spec.InstallArgs) { "$($spec.InstallArgs)  ($($App.Analysis.SwitchSource))" } else { '(none)' }) 'Code'
+            & $add 'Uninstall' (("$($spec.UninstallMethod) $($spec.UninstallArgs) $($spec.UninstallCommand)").Trim()) 'Code'
+            & $add 'Detection' ($spec.Detection | ConvertTo-Json -Compress -Depth 4) 'Code'
+            if (-not $spec.NeedsConfirmation) { & $add 'Approved' 'not needed (MSI)' 'Text' 'Done' }
+            elseif ($App.Approvals.SwitchesConfirmed -and $App.Approvals.SwitchKey -eq $spec.SwitchKey) { & $add 'Approved' "yes, by $($App.Approvals.ConfirmedBy) at $($App.Approvals.ConfirmedAt)" 'Text' 'Done' }
+            else { & $add 'Approved' 'NO - review the switches, then Approve' 'Text' 'Warn' }
         }
         & $add 'Notes' $App.Analysis.Notes
     }
 
     & $section 'Package and publish'
     & $add 'Packaged' $(if ($App.State.PackagedVersion) { "$($App.State.PackagedVersion) ($($App.State.PackageFormat))" })
-    & $add 'Package path' $App.State.PackagePath
+    & $add 'Package path' $App.State.PackagePath 'Path'
     & $add 'Published' $(if ($App.State.PublishedName) { "$($App.State.PublishedName) at $($App.State.LastPublished)" })
-    & $add 'Content' $App.State.PublishedContent
+    & $add 'Content' $App.State.PublishedContent 'Path'
     & $add 'Supersedes' $App.State.SupersededName
 
     & $section 'Testing'
-    & $add 'Lab test' $(if ($App.Test.LabStatus) { "$($App.Test.LabStatus) ($($App.Test.LabForVersion))" })
-    foreach ($result in @($App.Test.LabResults)) { if ($result) { & $add '  VM' "$($result.Vm) [$($result.Transport)] $($result.Status)$(if ($result.Reason) { ': ' + $result.Reason })" } }
-    & $add 'Collection test' $(if ($App.Test.Status) { "$($App.Test.Status) on $($App.Test.Collection) ($($App.Test.ForVersion))" })
+    $resultLevel = { param($status) switch ([string]$status) { 'Passed' { 'Done' } 'Failed' { 'Fail' } 'Inconclusive' { 'Warn' } default { '' } } }
+    & $add 'Lab test' $(if ($App.Test.LabStatus) { "$($App.Test.LabStatus) ($($App.Test.LabForVersion))" }) 'Text' (& $resultLevel $App.Test.LabStatus)
+    foreach ($result in @($App.Test.LabResults)) { if ($result) { & $add '  VM' "$($result.Vm) [$($result.Transport)] $($result.Status)$(if ($result.Reason) { ': ' + $result.Reason })" 'Text' (& $resultLevel $result.Status) } }
+    & $add 'Collection test' $(if ($App.Test.Status) { "$($App.Test.Status) on $($App.Test.Collection) ($($App.Test.ForVersion))" }) 'Text' (& $resultLevel $App.Test.Status)
     foreach ($device in @($App.Test.Devices)) { if ($device) { & $add '  Device' "$($device.Device): install $($device.Install), uninstall $($device.Uninstall)" } }
     & $add 'Reason' $App.Test.Reason
-    & $add 'Promoted' $(if ($App.Test.PromotedVersion) { "$($App.Test.PromotedVersion) to $($App.Test.PromotedTo) at $($App.Test.PromotedAt)" })
+    & $add 'Promoted' $(if ($App.Test.PromotedVersion) { "$($App.Test.PromotedVersion) to $($App.Test.PromotedTo) at $($App.Test.PromotedAt)" }) 'Text' 'Done'
     if ($App.PSObject.Properties['Reminder'] -and $App.Reminder.LastSentAt) {
         & $add 'Last reminder' "$($App.Reminder.LastSentAt) for $($App.Reminder.LastSentVersion): $($App.Reminder.LastReason)"
     }
 
-    $problems = @(
-        @('Check', $App.State.LastError), @('Download', $App.State.DownloadError),
-        @('Package', $App.State.PackageError), @('Publish', $App.State.PublishError)
-    ) | Where-Object { $_[1] }
-    if ($problems) {
-        & $section 'Last errors'
-        foreach ($problem in $problems) { & $add $problem[0] $problem[1] }
+    & $section 'App'
+    & $add 'Id' $App.Id 'Code'
+    & $add 'Publisher' $App.Publisher
+    & $add 'Enabled' $App.Enabled
+    & $add 'ConfigMgr app' $App.ConfigMgr.ApplicationName
+    $lookup = @($App.Lookup.PSObject.Properties | Where-Object { $_.Value } | ForEach-Object { "$($_.Name)=$($_.Value)" })
+    & $add 'Lookup' ($lookup -join '; ')
+
+    # Sections with no rows are left out
+    @($sections | Where-Object { $_.Rows.Count })
+}
+
+function Get-AUPAppDetailText {
+    # The detail pane as plain text (Copy details, and for checks)
+    param([Parameter(Mandatory)]$App)
+
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add("$($App.AppName)")
+    foreach ($section in Get-AUPAppDetailSections -App $App) {
+        $lines.Add('')
+        $lines.Add("-- $($section.Title)")
+        foreach ($row in $section.Rows) {
+            $label = if ($row.Kind -eq 'Cve') { "  $($row.Id)" } else { $row.Label }
+            $value = if ($row.Kind -eq 'Cve') { $row.Detail + $(if ($row.Kev) { ', KEV' }) } else { $row.Value }
+            $lines.Add(('{0,-16} {1}' -f "$label`:", $value))
+        }
     }
     return ($lines -join [Environment]::NewLine)
+}
+
+function Get-AUPGuiAppActions {
+    # Whether each detail-pane action fits the app: Enabled, Highlight (the app is waiting for
+    # it) and Why (shown on the button). Selection count and role are checked by the caller.
+    param([Parameter(Mandatory)]$App)
+
+    $spec = $null
+    if ($App.Analysis) { try { $spec = Resolve-AUPPackageSpec -Analysis $App.Analysis -Recipe $App.Recipe } catch { } }
+    $needsApproval = $spec -and $spec.NeedsConfirmation -and -not ($App.Approvals.SwitchesConfirmed -and $App.Approvals.SwitchKey -eq $spec.SwitchKey)
+    $verdict = [string]$App.Security.Verdict
+    @{
+        Approve   = [pscustomobject]@{
+            Enabled = [bool]($spec -and $spec.NeedsConfirmation); Highlight = [bool]$needsApproval
+            Why = if (-not $App.Analysis) { 'Run Analyze first: there are no switches to approve yet.' } elseif (-not $spec) { 'The analysis cannot be used; see the Analysis section.' }
+                  elseif ($needsApproval) { 'The switches, uninstall and detection of this EXE installer wait for your approval.' }
+                  elseif ($spec.NeedsConfirmation) { 'Already approved; approve again after changing the recipe.' } else { 'An MSI needs no approval.' }
+        }
+        Override  = [pscustomobject]@{
+            Enabled = $verdict -in 'Blocked', 'Review'; Highlight = $verdict -in 'Blocked', 'Review'
+            Why = if (-not $App.Security.Sha256) { 'Run Scan first.' } elseif ($verdict -eq 'Blocked') { 'The scan blocked this installer. Check it, then accept it with a reason.' }
+                  elseif ($verdict -eq 'Review') { 'The scan wants a review of this installer.' } else { 'The scan passed: there is nothing to override.' }
+        }
+        Supersede = [pscustomobject]@{
+            Enabled = [bool]$App.State.PublishedName; Highlight = $false
+            Why = if ($App.State.PublishedName) { 'Make the published version supersede the previous one.' } else { 'Publish the app first.' }
+        }
+        Promote   = [pscustomobject]@{
+            Enabled = [bool]$App.State.PublishedName; Highlight = [string]$App.Test.Status -eq 'Passed' -and $App.Test.PromotedVersion -ne $App.State.PublishedVersion
+            Why = if (-not $App.State.PublishedName) { 'Publish the app first.' } elseif ([string]$App.Test.Status -eq 'Passed') { 'Tested: deploy it to the promote collection.' } else { 'Deploy the selected apps to the promote collection (best after a passed test).' }
+        }
+    }
+}
+
+#endregion
+
+#region Markdown (Help > Instructions)
+
+# A small Markdown reader for the help documents, so they are shown formatted without another
+# DLL. It covers what INSTRUCTIONS.md uses: headings, paragraphs, bold and italic, inline code,
+# code blocks, bullet and numbered lists (nested), tables, links, block quotes and rules.
+# ConvertFrom-AUPMarkdown makes plain block objects (tested without WPF); the renderer turns them
+# into a WPF FlowDocument.
+
+$script:MdInlinePattern = '\\([\\`*_\[\]()#+\-.!|>])' +           # 1: an escaped character
+    '|`([^`]+)`' +                                                # 2: inline code
+    '|\[([^\]]+)\]\(([^)\s]+)\)' +                                # 3, 4: link text and target
+    '|\*\*(.+?)\*\*' +                                            # 5: bold
+    '|(?<![\w])__(.+?)__(?![\w])' +                               # 6: bold
+    '|\*(?![\s*])(.+?)(?<![\s*])\*' +                             # 7: italic
+    '|(?<![\w])_(?![\s_])(.+?)(?<![\s_])_(?![\w])'                # 8: italic (not inside words such as GITHUB_TOKEN)
+
+function ConvertFrom-AUPMarkdownInline {
+    # Splits a line of Markdown into spans: Kind Text, Code or Link, with Text, Url, Bold, Italic
+    param([AllowEmptyString()][string]$Text, [bool]$Bold = $false, [bool]$Italic = $false)
+    $span = { param($kind, $value, $url) [pscustomobject]@{ Kind = $kind; Text = $value; Url = $url; Bold = $Bold; Italic = $Italic } }
+    $position = 0
+    foreach ($match in [regex]::Matches($Text, $script:MdInlinePattern)) {
+        if ($match.Index -gt $position) { & $span 'Text' $Text.Substring($position, $match.Index - $position) '' }
+        $g = $match.Groups
+        if ($g[1].Success) { & $span 'Text' $g[1].Value '' }
+        elseif ($g[2].Success) { & $span 'Code' $g[2].Value '' }
+        elseif ($g[3].Success) { & $span 'Link' $g[3].Value $g[4].Value }
+        elseif ($g[5].Success -or $g[6].Success) {
+            $inner = if ($g[5].Success) { $g[5].Value } else { $g[6].Value }
+            ConvertFrom-AUPMarkdownInline -Text $inner -Bold $true -Italic $Italic
+        }
+        else {
+            $inner = if ($g[7].Success) { $g[7].Value } else { $g[8].Value }
+            ConvertFrom-AUPMarkdownInline -Text $inner -Bold $Bold -Italic $true
+        }
+        $position = $match.Index + $match.Length
+    }
+    if ($position -lt $Text.Length) { & $span 'Text' $Text.Substring($position) '' }
+}
+
+function Get-AUPMarkdownAnchor {
+    # The anchor of a heading as GitHub makes it: "Run on and Force" -> "run-on-and-force"
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Text)
+    $plain = $Text -replace '\[([^\]]+)\]\([^)]*\)', '$1'
+    $plain = $plain.ToLowerInvariant() -replace '[^\w\- ]', ''
+    return ($plain.Trim() -replace ' ', '-')
+}
+
+function Split-AUPMarkdownRow {
+    # The cells of a table row: | a | b | -> a, b
+    param([Parameter(Mandatory)][string]$Line)
+    $trimmed = $Line.Trim()
+    if ($trimmed.StartsWith('|')) { $trimmed = $trimmed.Substring(1) }
+    if ($trimmed.EndsWith('|') -and -not $trimmed.EndsWith('\|')) { $trimmed = $trimmed.Substring(0, $trimmed.Length - 1) }
+    @($trimmed -split '(?<!\\)\|' | ForEach-Object { $_.Trim() -replace '\\\|', '|' })
+}
+
+$script:MdListItem = '^(\s*)([-*+]|\d+[.)])\s+(.*)$'
+$script:MdHeading = '^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$'
+$script:MdRule = '^\s{0,3}([-*_])(\s*\1){2,}\s*$'
+$script:MdFence = '^\s*(```|~~~)\s*([\w+-]*)\s*$'
+$script:MdTableSeparator = '^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$'
+
+function Test-AUPMarkdownBlockStart {
+    # $true when line $Index starts a block other than a paragraph (ends a paragraph)
+    param([string[]]$Lines, [int]$Index)
+    $line = $Lines[$Index]
+    if ($line -match $script:MdHeading -or $line -match $script:MdFence -or $line -match $script:MdRule -or $line -match '^\s*>') { return $true }
+    if ($line -match $script:MdListItem) { return $true }
+    return ($line -match '^\s*\|' -and $Index + 1 -lt $Lines.Count -and $Lines[$Index + 1] -match $script:MdTableSeparator)
+}
+
+function ConvertFrom-AUPMarkdown {
+    # Reads Markdown into blocks: Heading (Level, Text, Anchor), Paragraph (Text), List (Items with
+    # Level, Ordered, Text), Code (Text, Language), Table (Header, Rows), Quote (Text) and Rule.
+    # Text keeps the inline Markdown (ConvertFrom-AUPMarkdownInline); "`n" marks a hard line break.
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Text)
+    $lines = @($Text -split '\r?\n')
+    $count = $lines.Count
+    $anchors = @{}
+    $i = 0
+    while ($i -lt $count) {
+        $line = $lines[$i]
+        if (-not $line.Trim()) { $i++; continue }
+
+        if ($line -match $script:MdFence) {
+            $fence = $Matches[1]; $language = $Matches[2]
+            $code = New-Object Collections.Generic.List[string]
+            $i++
+            while ($i -lt $count -and $lines[$i] -notmatch "^\s*$([regex]::Escape($fence))\s*$") { $code.Add($lines[$i]); $i++ }
+            $i++   # the closing fence
+            [pscustomobject]@{ Type = 'Code'; Text = ($code -join "`n"); Language = $language }
+            continue
+        }
+        if ($line -match $script:MdHeading) {
+            $title = $Matches[2]
+            $anchor = Get-AUPMarkdownAnchor $title
+            # Repeated headings get -1, -2 ... as on GitHub
+            if ($anchors.ContainsKey($anchor)) { $anchors[$anchor]++; $anchor = "$anchor-$($anchors[$anchor])" } else { $anchors[$anchor] = 0 }
+            [pscustomobject]@{ Type = 'Heading'; Level = $Matches[1].Length; Text = $title; Anchor = $anchor }
+            $i++; continue
+        }
+        if ($line -match $script:MdRule) { [pscustomobject]@{ Type = 'Rule' }; $i++; continue }
+        if ($line -match '^\s*\|' -and $i + 1 -lt $count -and $lines[$i + 1] -match $script:MdTableSeparator) {
+            $header = @(Split-AUPMarkdownRow $line)
+            $rows = New-Object Collections.Generic.List[object]
+            $i += 2
+            while ($i -lt $count -and $lines[$i] -match '^\s*\|') {
+                $cells = @(Split-AUPMarkdownRow $lines[$i])
+                # Every row gets the header's number of cells
+                $rows.Add(@(0..($header.Count - 1) | ForEach-Object { if ($_ -lt $cells.Count) { $cells[$_] } else { '' } }))
+                $i++
+            }
+            [pscustomobject]@{ Type = 'Table'; Header = $header; Rows = $rows.ToArray() }
+            continue
+        }
+        if ($line -match $script:MdListItem) {
+            $items = New-Object Collections.Generic.List[object]
+            $indents = New-Object Collections.Generic.List[int]
+            while ($i -lt $count) {
+                $current = $lines[$i]
+                if ($current -match $script:MdListItem) {
+                    $indent = $Matches[1].Replace("`t", '    ').Length
+                    while ($indents.Count -and $indent -lt $indents[$indents.Count - 1]) { $indents.RemoveAt($indents.Count - 1) }
+                    if (-not $indents.Count -or $indent -gt $indents[$indents.Count - 1]) { $indents.Add($indent) }
+                    # Read the groups first: -match below replaces $Matches
+                    $marker = $Matches[2]; $itemText = $Matches[3]
+                    $items.Add([pscustomobject]@{ Level = $indents.Count - 1; Ordered = $marker -match '\d'; Text = $itemText })
+                    $i++
+                }
+                elseif (-not $current.Trim()) {
+                    # A blank line inside a list: the list goes on when the next line is an item
+                    $next = $i + 1
+                    while ($next -lt $count -and -not $lines[$next].Trim()) { $next++ }
+                    if ($next -lt $count -and $lines[$next] -match $script:MdListItem) { $i = $next } else { break }
+                }
+                elseif ($current -match '^\s+\S' -and -not (Test-AUPMarkdownBlockStart -Lines $lines -Index $i)) {
+                    $items[$items.Count - 1].Text += ' ' + $current.Trim()   # continuation line
+                    $i++
+                }
+                else { break }
+            }
+            [pscustomobject]@{ Type = 'List'; Items = $items.ToArray() }
+            continue
+        }
+        if ($line -match '^\s*>') {
+            $quote = New-Object Collections.Generic.List[string]
+            while ($i -lt $count -and $lines[$i] -match '^\s*>\s?(.*)$') { if ($Matches[1].Trim()) { $quote.Add($Matches[1].Trim()) }; $i++ }
+            [pscustomobject]@{ Type = 'Quote'; Text = ($quote -join ' ') }
+            continue
+        }
+
+        # A paragraph runs to a blank line or the start of another block. A line ending in two
+        # spaces or a backslash breaks the line.
+        $text = ''
+        while ($i -lt $count -and $lines[$i].Trim()) {
+            if ($text -and (Test-AUPMarkdownBlockStart -Lines $lines -Index $i)) { break }
+            $part = $lines[$i]
+            $break = $part.EndsWith('  ') -or $part.TrimEnd().EndsWith('\')
+            $part = $part.Trim().TrimEnd('\').TrimEnd()
+            $text += $part + $(if ($break) { "`n" } else { ' ' })
+            $i++
+        }
+        [pscustomobject]@{ Type = 'Paragraph'; Text = $text.TrimEnd() }
+    }
+}
+
+function Add-AUPGuiMarkdownInlines {
+    # Adds the spans of a Markdown line to a FlowDocument inline collection
+    param([Parameter(Mandatory)]$Inlines, [AllowEmptyString()][string]$Text)
+    foreach ($span in @(ConvertFrom-AUPMarkdownInline -Text $Text)) {
+        switch ($span.Kind) {
+            'Code' {
+                $run = New-Object Windows.Documents.Run($span.Text)
+                $run.FontFamily = 'Consolas'
+                $run.FontSize = 12
+                $run.SetResourceReference([Windows.Documents.TextElement]::BackgroundProperty, 'AUP.Brushes.Code')
+                [void]$Inlines.Add($run)
+            }
+            'Link' {
+                $link = New-Object Windows.Documents.Hyperlink
+                [void]$link.Inlines.Add((New-Object Windows.Documents.Run($span.Text)))
+                $link.Tag = $span.Url
+                $link.ToolTip = $span.Url
+                $link.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'MahApps.Brushes.Accent')
+                $link.Add_Click({ param($sender) Invoke-AUPGuiSafely { Invoke-AUPGuiHelpLink -Target ([string]$sender.Tag) } })
+                [void]$Inlines.Add($link)
+            }
+            default {
+                $parts = $span.Text -split "`n"
+                for ($p = 0; $p -lt $parts.Count; $p++) {
+                    if ($p -gt 0) { [void]$Inlines.Add((New-Object Windows.Documents.LineBreak)) }
+                    if (-not $parts[$p]) { continue }
+                    $run = New-Object Windows.Documents.Run($parts[$p])
+                    if ($span.Bold) { $run.FontWeight = 'SemiBold' }
+                    if ($span.Italic) { $run.FontStyle = 'Italic' }
+                    [void]$Inlines.Add($run)
+                }
+            }
+        }
+    }
+}
+
+function New-AUPGuiMarkdownParagraph {
+    param([AllowEmptyString()][string]$Text, [string]$Margin = '0,0,0,8')
+    $paragraph = New-Object Windows.Documents.Paragraph
+    $paragraph.Margin = $Margin
+    Add-AUPGuiMarkdownInlines -Inlines $paragraph.Inlines -Text $Text
+    return $paragraph
+}
+
+function ConvertTo-AUPGuiFlowDocument {
+    # Renders Markdown blocks as a FlowDocument in the theme's colours. -Anchors receives each
+    # heading's anchor -> paragraph, for links within the document.
+    param([object[]]$Blocks, [hashtable]$Anchors = @{})
+    $doc = New-Object Windows.Documents.FlowDocument
+    $doc.FontFamily = 'Segoe UI'
+    $doc.FontSize = 13
+    $doc.PagePadding = '4,0,24,16'
+    $doc.TextAlignment = 'Left'
+    $doc.SetResourceReference([Windows.Documents.FlowDocument]::ForegroundProperty, 'MahApps.Brushes.ThemeForeground')
+    $headingSizes = @{ 1 = 24; 2 = 19; 3 = 15.5; 4 = 14; 5 = 13; 6 = 13 }
+
+    foreach ($block in $Blocks) {
+        switch ($block.Type) {
+            'Heading' {
+                $margin = switch ($block.Level) { 1 { '0,2,0,10' } 2 { '0,20,0,8' } default { '0,14,0,4' } }
+                $paragraph = New-AUPGuiMarkdownParagraph -Text $block.Text -Margin $margin
+                $paragraph.FontSize = $headingSizes[[int]$block.Level]
+                $paragraph.FontWeight = 'SemiBold'
+                if ($block.Level -le 2) {
+                    $paragraph.BorderThickness = '0,0,0,1'
+                    $paragraph.Padding = '0,0,0,3'
+                    $paragraph.SetResourceReference([Windows.Documents.Block]::BorderBrushProperty, 'MahApps.Brushes.Gray8')
+                }
+                $Anchors[$block.Anchor] = $paragraph
+                $doc.Blocks.Add($paragraph)
+            }
+            'Paragraph' { $doc.Blocks.Add((New-AUPGuiMarkdownParagraph -Text $block.Text)) }
+            'Quote' {
+                $section = New-Object Windows.Documents.Section
+                $section.BorderThickness = '3,0,0,0'
+                $section.Padding = '10,2,0,2'
+                $section.Margin = '0,0,0,10'
+                $section.SetResourceReference([Windows.Documents.Block]::BorderBrushProperty, 'MahApps.Brushes.Accent')
+                $section.Blocks.Add((New-AUPGuiMarkdownParagraph -Text $block.Text -Margin '0'))
+                $doc.Blocks.Add($section)
+            }
+            'Rule' {
+                $rule = New-Object Windows.Documents.Paragraph
+                $rule.Margin = '0,4,0,12'
+                $rule.FontSize = 2
+                $rule.BorderThickness = '0,0,0,1'
+                $rule.SetResourceReference([Windows.Documents.Block]::BorderBrushProperty, 'MahApps.Brushes.Gray7')
+                $doc.Blocks.Add($rule)
+            }
+            'Code' {
+                $paragraph = New-Object Windows.Documents.Paragraph
+                $paragraph.FontFamily = 'Consolas'
+                $paragraph.FontSize = 12
+                $paragraph.Padding = '10,6'
+                $paragraph.Margin = '0,0,0,10'
+                $paragraph.SetResourceReference([Windows.Documents.TextElement]::BackgroundProperty, 'AUP.Brushes.Code')
+                $codeLines = $block.Text -split "`n"
+                for ($l = 0; $l -lt $codeLines.Count; $l++) {
+                    if ($l -gt 0) { [void]$paragraph.Inlines.Add((New-Object Windows.Documents.LineBreak)) }
+                    [void]$paragraph.Inlines.Add((New-Object Windows.Documents.Run($codeLines[$l])))
+                }
+                $doc.Blocks.Add($paragraph)
+            }
+            'List' {
+                # One List per nesting level; a deeper item opens a List inside the previous item
+                $stack = New-Object Collections.Generic.List[object]
+                $root = $null
+                foreach ($item in $block.Items) {
+                    $level = [Math]::Min([int]$item.Level, $stack.Count)
+                    while ($stack.Count -gt $level + 1) { $stack.RemoveAt($stack.Count - 1) }
+                    if ($stack.Count -eq $level) {
+                        $list = New-Object Windows.Documents.List
+                        $list.MarkerStyle = if ($item.Ordered) { 'Decimal' } else { 'Disc' }
+                        $list.Margin = if ($level -eq 0) { '0,0,0,8' } else { '0,2,0,0' }
+                        $list.Padding = '22,0,0,0'
+                        if ($level -eq 0) { $root = $list }
+                        else {
+                            $parent = $stack[$level - 1]
+                            $parent.ListItems.LastListItem.Blocks.Add($list)
+                        }
+                        $stack.Add($list)
+                    }
+                    $listItem = New-Object Windows.Documents.ListItem
+                    $listItem.Blocks.Add((New-AUPGuiMarkdownParagraph -Text $item.Text -Margin '0,0,0,3'))
+                    $stack[$level].ListItems.Add($listItem)
+                }
+                if ($root) { $doc.Blocks.Add($root) }
+            }
+            'Table' {
+                $table = New-Object Windows.Documents.Table
+                $table.CellSpacing = 0
+                $table.Margin = '0,0,0,12'
+                $table.BorderThickness = '1'
+                $table.SetResourceReference([Windows.Documents.Block]::BorderBrushProperty, 'MahApps.Brushes.Gray8')
+                # Column widths follow the longest text in each column (within 1 to 5 parts)
+                for ($col = 0; $col -lt $block.Header.Count; $col++) {
+                    $longest = @(@($block.Header[$col]) + @($block.Rows | ForEach-Object { $_[$col] }) | ForEach-Object { ([string]$_).Length } | Measure-Object -Maximum).Maximum
+                    $column = New-Object Windows.Documents.TableColumn
+                    $column.Width = [Windows.GridLength]::new([Math]::Max(1, [Math]::Min(5, $longest / 14)), 'Star')
+                    $table.Columns.Add($column)
+                }
+                $group = New-Object Windows.Documents.TableRowGroup
+                $table.RowGroups.Add($group)
+                $all = @(, @($block.Header)) + @($block.Rows)
+                for ($r = 0; $r -lt $all.Count; $r++) {
+                    $tableRow = New-Object Windows.Documents.TableRow
+                    if ($r -eq 0) {
+                        $tableRow.FontWeight = 'SemiBold'
+                        $tableRow.SetResourceReference([Windows.Documents.TextElement]::BackgroundProperty, 'AUP.Brushes.GridHeader')
+                    }
+                    elseif ($r % 2 -eq 0) { $tableRow.SetResourceReference([Windows.Documents.TextElement]::BackgroundProperty, 'AUP.Brushes.RowAlt') }
+                    foreach ($cellText in $all[$r]) {
+                        $cell = New-Object Windows.Documents.TableCell
+                        $cell.Padding = '6,3'
+                        $cell.BorderThickness = '0,0,0,1'
+                        $cell.SetResourceReference([Windows.Documents.TableCell]::BorderBrushProperty, 'MahApps.Brushes.Gray8')
+                        $cell.Blocks.Add((New-AUPGuiMarkdownParagraph -Text ([string]$cellText) -Margin '0'))
+                        $tableRow.Cells.Add($cell)
+                    }
+                    $group.Rows.Add($tableRow)
+                }
+                $doc.Blocks.Add($table)
+            }
+        }
+    }
+    return $doc
+}
+
+#endregion
+
+#region Help, FAQ and questions (UI-5)
+
+$script:InstructionsPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\INSTRUCTIONS.md'))
+
+# Example questions; the full guide is INSTRUCTIONS.md
+$script:FaqEntries = @(
+    @{ Q = 'Why is a button greyed out?'
+       A = 'Hover over it to see why. A button is disabled when your role does not allow it (Viewer, Operator, Admin), while a run is in progress, or when it needs exactly one selected app.' }
+    @{ Q = 'What is the difference between Check and Check to Package?'
+       A = 'Check only looks up the latest version of each app. Check to Package runs Check, Download, Scan, Analyze and Package in one go. Publishing to ConfigMgr is always a separate step (Deliver > Publish).' }
+    @{ Q = 'An app shows "No source found" or "Source broken". What now?'
+       A = 'No version source knows the app under its name. Select it and fill in the Web source in the Recipe box (a download link or a page with the version), then run Check again. Test internet access on the Settings tab shows whether a website is blocked.' }
+    @{ Q = 'What does Exclude do, and how do I undo it?'
+       A = 'An excluded app stays in the catalog but is hidden, skipped by every stage and not added again by imports. Tick Show excluded, select the app and click Exclude selected again to include it.' }
+    @{ Q = 'Where are my keys stored? Can other people see them?'
+       A = 'Under Settings > Your keys, encrypted with Windows DPAPI in your own profile. They are never written to the shared data folder, and nobody else can read them.' }
+    @{ Q = 'The status bar says the catalog is in use. What should I do?'
+       A = 'Someone else is running a stage on the same data folder. Wait for it to finish; your window reloads the catalog by itself. A lock older than the stale-lock time in Shared mode settings can be taken over.' }
+)
+
+function Get-AUPGuiFaq { $script:FaqEntries | ForEach-Object { [pscustomobject]@{ Question = $_.Q; Answer = $_.A } } }
+
+function Update-AUPGuiHelp {
+    # Fills the FAQ, About and the submitted questions
+    $state = $script:State
+    $c = $state.Controls
+    $info = Get-AUPAppInfo
+    $c.AboutName.Text = $info.Name
+    $c.AboutAuthor.Text = $info.Author
+    $c.AboutVersion.Text = $info.Version
+    $c.AboutDate.Text = $info.Date
+    $c.InstructionsPath.Text = $script:InstructionsPath
+    $c.FaqPanel.Children.Clear()
+    foreach ($entry in Get-AUPGuiFaq) {
+        $question = New-Object Windows.Controls.TextBlock
+        $question.Text = $entry.Question
+        $question.FontWeight = 'SemiBold'
+        $question.TextWrapping = 'Wrap'
+        $question.Margin = '0,8,0,2'
+        $answer = New-Object Windows.Controls.TextBlock
+        $answer.Text = $entry.Answer
+        $answer.TextWrapping = 'Wrap'
+        $answer.Opacity = 0.85
+        $answer.MaxWidth = 760
+        $answer.HorizontalAlignment = 'Left'
+        [void]$c.FaqPanel.Children.Add($question)
+        [void]$c.FaqPanel.Children.Add($answer)
+    }
+    Update-AUPGuiQuestions
+}
+
+function Format-AUPGuiQuestionsHeader {
+    # "Submitted questions (2 open, 1 answered)"
+    param([object[]]$Questions)
+    $open = @($Questions | Where-Object { $_.Status -eq 'Open' }).Count
+    $answered = @($Questions | Where-Object { $_.Status -eq 'Answered' }).Count
+    if (-not ($open + $answered)) { return 'Submitted questions (none yet)' }
+    return "Submitted questions ($open open, $answered answered)"
+}
+
+function Update-AUPGuiQuestions {
+    # Lists the submitted questions, newest first; Admins get "Mark answered" on open ones
+    $state = $script:State
+    $c = $state.Controls
+    $panel = $c.QuestionsPanel
+    $panel.Children.Clear()
+    $all = @()
+    try { $all = @(Get-AUPQuestions -DataPath $state.DataPath) }
+    catch { $c.QuestionsHeader.Text = "Submitted questions (cannot read: $($_.Exception.Message))"; return }
+    $c.QuestionsHeader.Text = Format-AUPGuiQuestionsHeader -Questions $all
+    $shown = @($all | Where-Object { $_.Status -eq 'Open' -or $c.ChkShowAnswered.IsChecked })
+    [array]::Reverse($shown)
+    $isAdmin = $state.Role -and (Test-AUPRoleAllows -Role $state.Role.Role -Stage 'AnswerQuestion')
+    if (-not $shown.Count) {
+        $none = New-Object Windows.Controls.TextBlock
+        $none.Text = if ($all.Count) { 'No open questions.' } else { 'No questions yet.' }
+        $none.Opacity = 0.7
+        [void]$panel.Children.Add($none)
+        return
+    }
+    foreach ($question in $shown) {
+        $card = New-Object Windows.Controls.Border
+        $card.BorderThickness = '1'
+        $card.Padding = '10,6'
+        $card.Margin = '0,0,0,6'
+        $card.MaxWidth = 760
+        $card.HorizontalAlignment = 'Left'
+        $card.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'MahApps.Brushes.Gray8')
+        $card.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $(if ($question.Status -eq 'Open') { 'AUP.Brushes.RowAlt' } else { 'AUP.Brushes.Row' }))
+        $stack = New-Object Windows.Controls.StackPanel
+        $text = New-Object Windows.Controls.TextBlock
+        $text.Text = $question.Text
+        $text.TextWrapping = 'Wrap'
+        [void]$stack.Children.Add($text)
+        $meta = New-Object Windows.Controls.TextBlock
+        $meta.Text = "$($question.Status)  $([char]0x00B7)  asked by $($question.User), $($question.Time)"
+        $meta.FontSize = 11.5
+        $meta.Opacity = 0.7
+        $meta.Margin = '0,3,0,0'
+        if ($question.Status -eq 'Open') { $meta.FontWeight = 'SemiBold' }
+        [void]$stack.Children.Add($meta)
+        if ($question.Status -eq 'Answered') {
+            $answer = New-Object Windows.Controls.TextBlock
+            $answer.TextWrapping = 'Wrap'
+            $answer.Margin = '0,4,0,0'
+            $answer.Text = if ($question.Answer) { "Answer from $($question.AnsweredBy) ($($question.AnsweredTime)): $($question.Answer)" } else { "Marked answered by $($question.AnsweredBy) ($($question.AnsweredTime))." }
+            [void]$stack.Children.Add($answer)
+        }
+        elseif ($isAdmin) {
+            $button = New-Object Windows.Controls.Button
+            $button.Content = 'Mark answered...'
+            $button.Style = $state.Window.FindResource('SmallButton')
+            $button.Margin = '0,6,0,0'
+            $button.HorizontalAlignment = 'Left'
+            $button.Tag = $question.Id
+            $button.ToolTip = 'Close the question, with an optional answer everyone can read here'
+            [Windows.Automation.AutomationProperties]::SetName($button, "Mark answered: $($question.Text)")
+            $button.Add_Click({ param($sender) Invoke-AUPGuiSafely { Set-AUPGuiQuestionAnswered -Id ([string]$sender.Tag) } })
+            [void]$stack.Children.Add($button)
+        }
+        $card.Child = $stack
+        [void]$panel.Children.Add($card)
+    }
+}
+
+function Submit-AUPGuiQuestion {
+    # Saves the typed question for an Admin to review
+    $state = $script:State
+    $c = $state.Controls
+    Assert-AUPGuiRole 'Question'
+    $question = Add-AUPQuestion -DataPath $state.DataPath -Text $c.QuestionBox.Text
+    $c.QuestionBox.Clear()
+    $c.QuestionStatus.Text = "Sent ($($question.Time)). An Admin will see it below."
+    Add-AUPGuiLog "Question submitted for review ($($question.Id))."
+    Update-AUPGuiQuestions
+}
+
+function Set-AUPGuiQuestionAnswered {
+    param([Parameter(Mandatory)][string]$Id)
+    $state = $script:State
+    Assert-AUPGuiRole 'AnswerQuestion'
+    $question = Get-AUPQuestions -DataPath $state.DataPath | Where-Object { $_.Id -eq $Id } | Select-Object -First 1
+    if (-not $question) { throw 'That question is no longer in the list.' }
+    $answer = Read-AUPGuiInput -Title 'Mark answered' -Message "Question from $($question.User):`n`n$($question.Text)`n`nAnswer (optional; everyone using this data folder can read it under Help):"
+    if ($null -eq $answer) { return }
+    Set-AUPQuestionAnswered -DataPath $state.DataPath -Id $Id -Answer $answer
+    Add-AUPGuiLog "Question $Id marked answered."
+    Update-AUPGuiQuestions
+}
+
+function Show-AUPGuiHelpDocument {
+    # Shows a Markdown file (INSTRUCTIONS.md by default) formatted in the Help pane
+    param([string]$Path = $script:InstructionsPath, [string]$Anchor)
+    $state = $script:State
+    $c = $state.Controls
+    if (-not (Test-Path -LiteralPath $Path)) { throw "$Path not found." }
+    $anchors = @{}
+    $c.HelpViewer.Document = ConvertTo-AUPGuiFlowDocument -Blocks @(ConvertFrom-AUPMarkdown -Text ([IO.File]::ReadAllText($Path))) -Anchors $anchors
+    $state.HelpAnchors = $anchors
+    $state.HelpPath = $Path
+    $c.HelpDocTitle.Text = $Path
+    $c.HelpOverview.Visibility = 'Collapsed'
+    $c.HelpDocument.Visibility = 'Visible'
+    if ($Anchor -and $anchors.ContainsKey($Anchor)) { $anchors[$Anchor].BringIntoView() }
+}
+
+function Hide-AUPGuiHelpDocument {
+    $c = $script:State.Controls
+    $c.HelpDocument.Visibility = 'Collapsed'
+    $c.HelpOverview.Visibility = 'Visible'
+}
+
+function Invoke-AUPGuiHelpLink {
+    # A link in a help document: #anchor scrolls to the heading, http(s) opens the browser, and a
+    # relative .md file (for example OPERATIONS.md) is shown in the Help pane. Nothing else opens.
+    param([Parameter(Mandatory)][string]$Target)
+    $state = $script:State
+    if ($Target.StartsWith('#')) {
+        $paragraph = $state.HelpAnchors[$Target.Substring(1)]
+        if ($paragraph) { $paragraph.BringIntoView() }
+        return
+    }
+    if ($Target -match '^https?://') { Start-Process $Target; return }
+    $file, $anchor = $Target -split '#', 2
+    if ($file -match '\.md$' -and $file -notmatch '^[a-z][\w+.-]*:') {
+        $base = Split-Path -Parent $(if ($state.HelpPath) { $state.HelpPath } else { $script:InstructionsPath })
+        $path = [IO.Path]::GetFullPath((Join-Path $base ($file -replace '/', '\')))
+        Show-AUPGuiHelpDocument -Path $path -Anchor $anchor
+        return
+    }
+    throw "Only web links and Markdown files open from the help: $Target"
+}
+
+#endregion
+
+#region Theme, filter help and shortcuts (UI-5)
+
+# Our own brushes per theme (see the AUP.Brushes.* resources in MainWindow.xaml). Text on a fill
+# keeps a contrast of at least 4.5:1 (Get-AUPContrastRatio, tested).
+$script:ThemeBrushes = @{
+    Light = [ordered]@{
+        'AUP.Brushes.Button' = '#D6DDE6'; 'AUP.Brushes.ButtonBorder' = '#A9B4C2'; 'AUP.Brushes.ButtonHover' = '#C3CEDB'
+        'AUP.Brushes.ButtonPressed' = '#AEBCCC'; 'AUP.Brushes.ButtonText' = '#1B1F24'
+        'AUP.Brushes.ButtonDisabled' = '#ECEFF3'; 'AUP.Brushes.ButtonDisabledText' = '#8D96A1'; 'AUP.Brushes.ButtonDisabledBorder' = '#D3D9E0'
+        'AUP.Brushes.Accent' = '#0063B1'; 'AUP.Brushes.AccentHover' = '#004E8C'; 'AUP.Brushes.AccentPressed' = '#003D6E'; 'AUP.Brushes.AccentText' = '#FFFFFF'
+        'AUP.Brushes.Row' = '#FFFFFF'; 'AUP.Brushes.RowAlt' = '#EDF2F9'; 'AUP.Brushes.GridHeader' = '#D9E3F0'; 'AUP.Brushes.GridHeaderText' = '#1B1F24'
+        'AUP.Brushes.Code' = '#EEF1F5'
+        'AUP.Brushes.Fail' = '#C42B2F'; 'AUP.Brushes.Warn' = '#A14F00'; 'AUP.Brushes.Done' = '#2B7A2E'
+    }
+    Dark = [ordered]@{
+        'AUP.Brushes.Button' = '#3A424D'; 'AUP.Brushes.ButtonBorder' = '#596473'; 'AUP.Brushes.ButtonHover' = '#47515E'
+        'AUP.Brushes.ButtonPressed' = '#54606F'; 'AUP.Brushes.ButtonText' = '#F2F2F2'
+        'AUP.Brushes.ButtonDisabled' = '#2D3137'; 'AUP.Brushes.ButtonDisabledText' = '#737C87'; 'AUP.Brushes.ButtonDisabledBorder' = '#3A3F46'
+        'AUP.Brushes.Accent' = '#0063B1'; 'AUP.Brushes.AccentHover' = '#1C77C3'; 'AUP.Brushes.AccentPressed' = '#004E8C'; 'AUP.Brushes.AccentText' = '#FFFFFF'
+        'AUP.Brushes.Row' = '#252525'; 'AUP.Brushes.RowAlt' = '#2E343C'; 'AUP.Brushes.GridHeader' = '#353D48'; 'AUP.Brushes.GridHeaderText' = '#F2F2F2'
+        'AUP.Brushes.Code' = '#30353C'
+        'AUP.Brushes.Fail' = '#FF7377'; 'AUP.Brushes.Warn' = '#F5A55A'; 'AUP.Brushes.Done' = '#6FCF73'
+    }
+}
+
+function Get-AUPContrastRatio {
+    # WCAG contrast ratio of two #RRGGBB colours (1 to 21)
+    param([Parameter(Mandatory)][string]$Foreground, [Parameter(Mandatory)][string]$Background)
+    $luminance = {
+        param($hex)
+        $hex = $hex.TrimStart('#')
+        $channels = foreach ($offset in 0, 2, 4) {
+            $value = [Convert]::ToInt32($hex.Substring($offset, 2), 16) / 255
+            if ($value -le 0.03928) { $value / 12.92 } else { [Math]::Pow(($value + 0.055) / 1.055, 2.4) }
+        }
+        0.2126 * $channels[0] + 0.7152 * $channels[1] + 0.0722 * $channels[2]
+    }
+    $a = & $luminance $Foreground
+    $b = & $luminance $Background
+    return ([Math]::Max($a, $b) + 0.05) / ([Math]::Min($a, $b) + 0.05)
+}
+
+function Set-AUPGuiThemeBrushes {
+    # Swaps our AUP.Brushes.* resources for the theme; DynamicResource users update at once
+    param([bool]$Dark)
+    $resources = $script:State.Window.Resources
+    $palette = $script:ThemeBrushes[$(if ($Dark) { 'Dark' } else { 'Light' })]
+    foreach ($key in $palette.Keys) {
+        # [type]::new, not New-Object: a PSObject wrapper in the resource dictionary is not a Brush
+        $brush = [Windows.Media.SolidColorBrush]::new([Windows.Media.ColorConverter]::ConvertFromString($palette[$key]))
+        $brush.Freeze()
+        $resources[$key] = $brush
+    }
+}
+
+$script:FilterBoxHelp = "Shows only the apps whose name, id, publisher, status or pipeline step contains this text. " +
+    "Not case-sensitive; it works together with the column filters (the funnel in each column header).`n`n" +
+    "Type part of a name (fire for Firefox), a publisher, or a status such as update or to publish. * and ? work as wildcards.`n`n" +
+    "Esc or the x empties it; Clear filters also removes the column filters. Ctrl+F jumps here."
+
+function ConvertTo-AUPGuiFilterPattern {
+    # The -like pattern for the filter box: the text anywhere, with [ and ] taken literally
+    param([Parameter(Mandatory)][string]$Text)
+    return '*' + ($Text -replace '([\[\]`])', '`$1') + '*'
+}
+
+function Get-AUPGuiShortcut {
+    # The window command for a key press: Refresh (F5), Find (Ctrl+F), Cancel (Esc), or ''
+    param([Parameter(Mandatory)][string]$Key, [string]$Modifiers = 'None')
+    $mods = @($Modifiers -split ',\s*' | Where-Object { $_ -and $_ -ne 'None' })
+    if ($Key -eq 'F5' -and -not $mods) { return 'Refresh' }
+    if ($Key -eq 'F' -and $mods.Count -eq 1 -and $mods[0] -eq 'Control') { return 'Find' }
+    if ($Key -eq 'Escape' -and -not $mods) { return 'Cancel' }
+    return ''
+}
+
+function Invoke-AUPGuiShortcut {
+    # F5 refreshes, Ctrl+F goes to the filter box, Esc empties the filter box or asks to cancel the run.
+    # Returns $true when the key was used.
+    param([Parameter(Mandatory)][string]$Command)
+    $state = $script:State
+    $c = $state.Controls
+    switch ($Command) {
+        'Refresh' { Update-AUPGuiCatalog; return $true }
+        'Find' {
+            $c.Tabs.SelectedIndex = 0
+            [void]$c.FilterBox.Focus()
+            $c.FilterBox.SelectAll()
+            return $true
+        }
+        'Cancel' {
+            if ($c.FilterBox.IsKeyboardFocusWithin -and $c.FilterBox.Text) { $c.FilterBox.Clear(); return $true }
+            if ($state.Job) {
+                if (Show-AUPGuiMessage -Title 'Cancel run' -Message "Cancel the running $($state.Job.Label)? Apps already done keep their results." -Ask) {
+                    Stop-AUPGuiJob $state.Job
+                    $c.StatusText.Text = 'Cancelling...'
+                }
+                return $true
+            }
+        }
+    }
+    return $false
 }
 
 #endregion
@@ -597,7 +1419,7 @@ function Update-AUPGuiCatalog {
     $state.Settings = Get-AUPSettings -DataPath $state.DataPath
     $state.Catalog = Get-AUPCatalog -DataPath $state.DataPath
     $state.CatalogStamp = Get-AUPGuiCatalogStamp
-    $state.Rows = @(Get-AUPCatalogStatus -Catalog $state.Catalog -ReviewEveryDays $state.Settings.ReviewEveryDays)
+    $state.Rows = @(Get-AUPCatalogStatus -Catalog $state.Catalog -ReviewEveryDays $state.Settings.ReviewEveryDays | ConvertTo-AUPGuiRow)
     $state.Role = Get-AUPUserRole -Settings $state.Settings
     $state.Controls.RoleText.Text = "$($state.Role.User): $($state.Role.Role)" + $(if (-not $state.Role.Configured) { ' (no role groups set)' } elseif ($state.Role.Group) { " via $($state.Role.Group)" })
     if (-not $state.Job) { Set-AUPGuiBusy -Busy $false }
@@ -615,6 +1437,272 @@ function Update-AUPGuiTitle {
     $shown = if (Test-AUPGuiFiltered) { ", $(@($state.VisibleRows).Count) shown by the filters" } else { '' }
     $state.Window.Title = "AppUpdatePipeline - $($state.Catalog.Apps.Count) app(s)$(if ($ignoredCount) { ", $ignoredCount excluded" })$shown - $($state.DataPath)"
 }
+
+#region Grid rows, presets and summary (UI-2)
+
+# Friendly text for the catalog's check status
+$script:StatusText = @{
+    UpdateAvailable = 'Update available'; UpToDate = 'Up to date'; Unknown = 'Unknown version'
+    NoSourceFound = 'No source found'; SourceBroken = 'Source broken'; '' = 'Not checked'
+}
+
+# The pipeline steps of an update, in order, with the Stage text when a step is still to do
+$script:PipelineSteps = @(
+    @{ Name = 'Download'; Todo = 'To download' }
+    @{ Name = 'Scan';     Todo = 'To scan' }
+    @{ Name = 'Approve';  Todo = 'To analyze' }
+    @{ Name = 'Package';  Todo = 'To package' }
+    @{ Name = 'Publish';  Todo = 'To publish' }
+    @{ Name = 'Test';     Todo = 'To test' }
+    @{ Name = 'Promote';  Todo = 'To promote' }
+)
+
+function Get-AUPGuiPipelineSteps {
+    # The state of each pipeline step for the row's latest version: Done, Warn, Fail, Run or Todo.
+    # A step's result only counts when it is for the latest version (a scan of the downloaded
+    # latest installer, a test of the published latest version), so old results never look done.
+    param([Parameter(Mandatory)]$Row)
+
+    $latest = [string]$Row.Latest
+    $downloaded = $latest -and [string]$Row.Downloaded -eq $latest
+    $packaged = $latest -and [string]$Row.Packaged -eq $latest
+    $published = $latest -and [string]$Row.Published -eq $latest
+
+    $states = [ordered]@{}
+    $states.Download = if ($downloaded) { 'Done' } else { 'Todo' }
+    $states.Scan = if (-not $downloaded) { 'Todo' } else {
+        switch ([string]$Row.Scan) { 'Pass' { 'Done' } 'Review' { 'Warn' } 'Blocked' { 'Fail' } default { 'Todo' } }
+    }
+    $states.Approve = if (-not $downloaded) { 'Todo' } else {
+        switch ([string]$Row.Approval) { 'Approved' { 'Done' } 'Not needed' { 'Done' } 'Needed' { 'Warn' } default { 'Todo' } }
+    }
+    $states.Package = if ($packaged) { 'Done' } else { 'Todo' }
+    $states.Publish = if ($published) { 'Done' } else { 'Todo' }
+    $test = [string]$Row.Test
+    $states.Test = if ($published -and $test -eq 'Passed') { 'Done' }
+        elseif ($published -and $test -eq 'Failed') { 'Fail' }
+        elseif ($published -and $test -like 'Running*') { 'Run' }
+        elseif ($published -and $test -eq 'Inconclusive') { 'Warn' }
+        elseif ($packaged -and [string]$Row.Lab -eq 'Failed') { 'Fail' }
+        else { 'Todo' }
+    $states.Promote = if ($latest -and [string]$Row.Promoted -eq $latest) { 'Done' } else { 'Todo' }
+
+    foreach ($step in $script:PipelineSteps) {
+        $state = $states[$step.Name]
+        $word = @{ Done = 'done'; Warn = 'needs a look'; Fail = 'failed'; Run = 'running'; Todo = 'not done' }[$state]
+        [pscustomobject]@{ Name = $step.Name; State = $state; Tip = "$($step.Name): $word" }
+    }
+}
+
+function Get-AUPGuiStage {
+    # One line for the Pipeline column: the first step that is not done, as a problem
+    # ("Scan blocked") or as what comes next ("To package"); "Promoted" when every step is done.
+    # Level: Fail, Warn, Run, Todo or Done. Blank for apps without an update.
+    param([Parameter(Mandatory)]$Row, [Parameter(Mandatory)]$Steps)
+
+    if ($Row.Status -ne 'UpdateAvailable') { return [pscustomobject]@{ Text = ''; Level = '' } }
+    foreach ($step in $Steps) {
+        if ($step.State -eq 'Done') { continue }
+        $text = switch ("$($step.Name)/$($step.State)") {
+            'Scan/Fail'    { 'Scan blocked' }
+            'Scan/Warn'    { 'Scan: review' }
+            'Approve/Warn' { 'Needs approval' }
+            'Test/Fail'    { if ([string]$Row.Test -eq 'Failed') { 'Test failed' } else { 'Lab test failed' } }
+            'Test/Warn'    { 'Test inconclusive' }
+            'Test/Run'     { 'Testing' }
+            default        { ($script:PipelineSteps | Where-Object { $_.Name -eq $step.Name }).Todo }
+        }
+        return [pscustomobject]@{ Text = $text; Level = $step.State }
+    }
+    return [pscustomobject]@{ Text = 'Promoted'; Level = 'Done' }
+}
+
+function ConvertTo-AUPGuiRow {
+    # Adds the grid's display fields to a Get-AUPCatalogStatus row: StatusText, Exploited
+    # (Yes/No/blank when CVEs were not checked), OverdueText, Steps, Stage, StageLevel and
+    # Attention (Yes when a step failed or needs a look). The row itself is returned.
+    param([Parameter(Mandatory, ValueFromPipeline)]$Row)
+    process {
+        $status = [string]$Row.Status
+        $text = if ($script:StatusText.ContainsKey($status)) { $script:StatusText[$status] } else { $status }
+        $steps = @(Get-AUPGuiPipelineSteps -Row $Row)
+        $stage = Get-AUPGuiStage -Row $Row -Steps $steps
+        $exploited = if ($null -eq $Row.KEV) { '' } elseif ($Row.KEV) { 'Yes' } else { 'No' }
+        $fields = [ordered]@{
+            StatusText  = $text
+            Exploited   = $exploited
+            OverdueText = if ($Row.Overdue) { 'Yes' } else { 'No' }
+            Steps       = $steps
+            Stage       = $stage.Text
+            StageLevel  = $stage.Level
+            Attention   = if ($stage.Level -in 'Fail', 'Warn') { 'Yes' } else { 'No' }
+        }
+        foreach ($name in $fields.Keys) { $Row | Add-Member -NotePropertyName $name -NotePropertyValue $fields[$name] -Force }
+        $Row
+    }
+}
+
+# Column sets. Columns are named by their XAML header; Exclude and App are always shown.
+$script:ColumnPresets = [ordered]@{
+    Overview = @('Deployed', 'Latest', 'Status', 'KEV', 'Max CVSS', 'Pipeline', 'Days', 'Overdue')
+    Security = @('Deployed', 'Latest', 'Status', 'CVEs', 'Max CVSS', 'KEV', 'Fixed', 'Days', 'Overdue')
+    Pipeline = @('Latest', 'Status', 'Pipeline', 'Downloaded', 'Scan', 'Installer', 'Approval', 'Packaged', 'Format', 'Published', 'Lab', 'Test', 'Promoted')
+    All      = @('*')
+}
+$script:FixedColumns = @('Exclude', 'App')
+
+function Get-AUPGuiPresetColumns {
+    # The headers a preset shows, out of -All (the grid's column headers, in order)
+    param([Parameter(Mandatory)][string]$Preset, [Parameter(Mandatory)][string[]]$All)
+    if (-not $script:ColumnPresets.Contains($Preset)) { throw "Unknown column preset '$Preset'." }
+    $wanted = $script:ColumnPresets[$Preset]
+    @($All | Where-Object { $_ -in $script:FixedColumns -or $wanted -contains '*' -or $wanted -contains $_ })
+}
+
+# Summary chips: the filter each one sets (property and allowed values)
+$script:Chips = [ordered]@{
+    ChipUpdates = @{ Property = 'StatusText'; Values = @('Update available'); Label = 'Updates available' }
+    ChipKev     = @{ Property = 'Exploited';  Values = @('Yes'); Label = 'Known exploited' }
+    ChipOverdue = @{ Property = 'OverdueText'; Values = @('Yes'); Label = 'Overdue' }
+    ChipAction  = @{ Property = 'Attention';  Values = @('Yes'); Label = 'Needs action' }
+    ChipSource  = @{ Property = 'StatusText'; Values = @('Source broken', 'No source found', 'Unknown version'); Label = 'Source problems' }
+}
+
+function Get-AUPGuiSummary {
+    # Counts for the summary chips, over the rows that are not excluded
+    param([object[]]$Rows)
+    $active = @($Rows | Where-Object { -not $_.Ignored })
+    $counts = [ordered]@{ Apps = $active.Count }
+    foreach ($name in $script:Chips.Keys) {
+        $chip = $script:Chips[$name]
+        $counts[$name] = @($active | Where-Object { $chip.Values -contains [string]$_.($chip.Property) }).Count
+    }
+    [pscustomobject]$counts
+}
+
+function Test-AUPGuiChipActive {
+    # $true when the column filters hold exactly the chip's filter
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][hashtable]$Filters)
+    $chip = $script:Chips[$Name]
+    $filter = $Filters[$chip.Property]
+    if (-not $filter -or $null -eq $filter.Values -or $null -ne $filter.Min -or $null -ne $filter.Max) { return $false }
+    if ($filter.Values.Count -ne $chip.Values.Count) { return $false }
+    foreach ($value in $chip.Values) { if (-not $filter.Values.Contains($value)) { return $false } }
+    return $true
+}
+
+function Set-AUPGuiChipFilter {
+    # Turns a chip's filter on (replacing any filter on the same column) or off
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][bool]$On, [Parameter(Mandatory)][hashtable]$Filters)
+    $chip = $script:Chips[$Name]
+    if ($On) {
+        $set = New-Object 'System.Collections.Generic.HashSet[string]'
+        foreach ($value in $chip.Values) { [void]$set.Add($value) }
+        $Filters[$chip.Property] = @{ Values = $set; Min = $null; Max = $null }
+    }
+    else { [void]$Filters.Remove($chip.Property) }
+}
+
+function Update-AUPGuiSummary {
+    # Fills the chips' counts, marks the active ones, and shows how many rows the filters leave
+    $state = $script:State
+    $c = $state.Controls
+    $summary = Get-AUPGuiSummary -Rows $state.Rows
+    $c.SummaryApps.Text = "$($summary.Apps) app(s)"
+    foreach ($name in $script:Chips.Keys) {
+        $count = $summary.$name
+        $active = Test-AUPGuiChipActive -Name $name -Filters $state.ColumnFilters
+        $c[$name].Content = if ($active) { "$([char]0x2713) $($script:Chips[$name].Label)  $count" } else { "$($script:Chips[$name].Label)  $count" }
+        $c[$name].IsChecked = $active
+        # A chip with nothing to show is hidden, unless its filter is on (so it can be turned off)
+        $c[$name].Visibility = if ($count -gt 0 -or $active) { 'Visible' } else { 'Collapsed' }
+    }
+    $c.SummaryFiltered.Text = if (Test-AUPGuiFiltered) { "Showing $(@($state.VisibleRows).Count) of $(@(Select-AUPGuiRows -Unfiltered).Count)" } else { '' }
+}
+
+function Invoke-AUPGuiChip {
+    # A chip click: toggles its filter and refreshes the grid
+    param([Parameter(Mandatory)][string]$Name)
+    $state = $script:State
+    $on = -not (Test-AUPGuiChipActive -Name $Name -Filters $state.ColumnFilters)
+    Set-AUPGuiChipFilter -Name $Name -On $on -Filters $state.ColumnFilters
+    Update-AUPGuiGrid -SelectIds @(Get-AUPGuiSelectedIds)
+}
+
+function Get-AUPGuiColumnHeader {
+    # A grid column's name: its XAML header (kept in Tag once the filter button replaces it)
+    param([Parameter(Mandatory)]$Column)
+    if ($Column.Header -is [string]) { return $Column.Header }
+    return [string]$Column.Header.Tag
+}
+
+function Set-AUPGuiColumnPreset {
+    # Shows the columns of a preset (or, for Custom, leaves them) and remembers it for the user
+    param([Parameter(Mandatory)][string]$Preset, [switch]$NoSave)
+    $state = $script:State
+    $c = $state.Controls
+    if ($Preset -ne 'Custom') {
+        $all = @($c.AppGrid.Columns | ForEach-Object { Get-AUPGuiColumnHeader $_ })
+        $shown = Get-AUPGuiPresetColumns -Preset $Preset -All $all
+        foreach ($column in $c.AppGrid.Columns) {
+            $column.Visibility = if ((Get-AUPGuiColumnHeader $column) -in $shown) { 'Visible' } else { 'Collapsed' }
+        }
+        if (-not $NoSave) {
+            try { Set-AUPUserPreference -Name 'GridPreset' -Value $Preset } catch { }
+        }
+    }
+    $state.Preset = $Preset
+    $state.SettingPreset = $true
+    try { $c.ColumnPreset.SelectedItem = $Preset } finally { $state.SettingPreset = $false }
+    Update-AUPGuiColumnMenu
+}
+
+function Update-AUPGuiColumnMenu {
+    # Ticks the Columns menu items of the visible columns
+    $c = $script:State.Controls
+    foreach ($item in $c.DdColumns.Items) {
+        $column = $item.Tag
+        $item.IsChecked = $column.Visibility -eq 'Visible'
+    }
+}
+
+function Initialize-AUPGuiColumnChooser {
+    # The Columns menu: one tickable item per column (not Exclude and App, which always show)
+    $state = $script:State
+    $c = $state.Controls
+    foreach ($preset in @($script:ColumnPresets.Keys) + 'Custom') { [void]$c.ColumnPreset.Items.Add($preset) }
+    foreach ($column in $c.AppGrid.Columns) {
+        $header = Get-AUPGuiColumnHeader $column
+        if ($header -in $script:FixedColumns) { continue }
+        $item = New-Object Windows.Controls.MenuItem
+        $item.Header = $header
+        $item.IsCheckable = $true
+        $item.StaysOpenOnClick = $true
+        $item.Tag = $column
+        $item.Add_Click({
+            param($sender)
+            Invoke-AUPGuiSafely {
+                $sender.Tag.Visibility = if ($sender.IsChecked) { 'Visible' } else { 'Collapsed' }
+                Set-AUPGuiColumnPreset -Preset 'Custom'
+            }
+        })
+        [void]$c.DdColumns.Items.Add($item)
+    }
+    $c.ColumnPreset.Add_SelectionChanged({
+        $state = $script:State
+        if ($state.SettingPreset -or -not $state.Controls.ColumnPreset.SelectedItem) { return }
+        Invoke-AUPGuiSafely { Set-AUPGuiColumnPreset -Preset ([string]$script:State.Controls.ColumnPreset.SelectedItem) }
+    })
+    foreach ($name in $script:Chips.Keys) {
+        $c[$name].Tag = $name
+        $c[$name].Add_Click({ param($sender) Invoke-AUPGuiSafely { Invoke-AUPGuiChip -Name $sender.Tag } })
+    }
+    $saved = (Get-ItemProperty -Path 'HKCU:\Software\AppUpdatePipeline' -Name GridPreset -ErrorAction SilentlyContinue).GridPreset
+    $preset = if ($saved -and $script:ColumnPresets.Contains([string]$saved)) { [string]$saved } else { 'Overview' }
+    Set-AUPGuiColumnPreset -Preset $preset -NoSave
+}
+
+#endregion
 
 #region Column filters (Excel-style)
 
@@ -650,15 +1738,18 @@ function Test-AUPGuiRowFilter {
 }
 
 function Select-AUPGuiRows {
-    # The rows the grid shows: Show ignored, the filter box, then the column filters
-    param([string]$Except)
+    # The rows the grid shows: Show ignored, the filter box, then the column filters.
+    # -Unfiltered: only Show ignored (the rows the filters choose from).
+    param([string]$Except, [switch]$Unfiltered)
     $state = $script:State
     $rows = $state.Rows
     # Ignored apps are hidden unless "Show ignored" is ticked
     if (-not $state.Controls.ChkShowIgnored.IsChecked) { $rows = @($rows | Where-Object { -not $_.Ignored }) }
+    if ($Unfiltered) { return $rows }
     $filter = $state.Controls.FilterBox.Text
     if ($filter) {
-        $rows = @($rows | Where-Object { $_.Id -like "*$filter*" -or $_.AppName -like "*$filter*" -or $_.Status -like "*$filter*" -or $_.Publisher -like "*$filter*" })
+        $pattern = ConvertTo-AUPGuiFilterPattern $filter
+        $rows = @($rows | Where-Object { $_.Id -like $pattern -or $_.AppName -like $pattern -or $_.StatusText -like $pattern -or $_.Publisher -like $pattern -or $_.Stage -like $pattern })
     }
     if ($state.ColumnFilters.Count) {
         $filters = $state.ColumnFilters
@@ -684,6 +1775,7 @@ function Initialize-AUPGuiColumnFilters {
         $title = [string]$column.Header
         $panel = New-Object Windows.Controls.StackPanel
         $panel.Orientation = 'Horizontal'
+        $panel.Tag = $title   # the column's name for presets (Get-AUPGuiColumnHeader)
         $label = New-Object Windows.Controls.TextBlock
         $label.Text = $title.ToUpper()
         $label.VerticalAlignment = 'Center'
@@ -695,6 +1787,7 @@ function Initialize-AUPGuiColumnFilters {
         $glyph.Opacity = 0.45
         $button.Content = $glyph
         $button.Tag = @{ Property = $property; Title = $title }
+        [Windows.Automation.AutomationProperties]::SetName($button, "Filter the $title column")
         $button.Add_Click({ param($sender, $eventArgs) $eventArgs.Handled = $true; Invoke-AUPGuiSafely { Show-AUPGuiColumnFilter -Button $sender } })
         [void]$panel.Children.Add($label)
         [void]$panel.Children.Add($button)
@@ -836,24 +1929,183 @@ function Update-AUPGuiGrid {
         foreach ($row in $grid.Items) { if ($SelectIds -contains $row.Id) { [void]$grid.SelectedItems.Add($row) } }
     }
     Update-AUPGuiFilterGlyphs
+    Update-AUPGuiSummary
     if ($state.Catalog) { Update-AUPGuiTitle }
     Show-AUPGuiDetail
 }
 
+# Colours of a detail value's level (the same as the grid's status colours)
+# Level -> theme brush (AUP.Brushes.Fail / Warn / Done), so the colours follow the theme
+$script:LevelBrushes = @{ Fail = 'AUP.Brushes.Fail'; Warn = 'AUP.Brushes.Warn'; Done = 'AUP.Brushes.Done' }
+
+function New-AUPGuiDetailValue {
+    # One value cell of the detail pane: selectable text, monospaced for Code, with Copy and
+    # Open buttons for a Path, or an NVD link with severity and KEV for a Cve
+    param([Parameter(Mandatory)]$Row)
+
+    if ($Row.Kind -eq 'Cve') {
+        $block = New-Object Windows.Controls.TextBlock
+        $block.TextWrapping = 'Wrap'
+        $block.Margin = '0,1,0,1'
+        $link = New-Object Windows.Documents.Hyperlink
+        $link.Inlines.Add($Row.Id)
+        $link.NavigateUri = [Uri]$Row.Url
+        $link.ToolTip = "Open $($Row.Url)"
+        $link.Add_RequestNavigate({ param($sender, $eventArgs) Invoke-AUPGuiSafely { Start-Process $eventArgs.Uri.AbsoluteUri }; $eventArgs.Handled = $true })
+        $block.Inlines.Add($link)
+        $detail = New-Object Windows.Documents.Run("  $($Row.Detail)")
+        if ($Row.Severity -in 'CRITICAL', 'HIGH') { $detail.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, $script:LevelBrushes.Fail) }
+        elseif ($Row.Severity -eq 'MEDIUM') { $detail.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, $script:LevelBrushes.Warn) }
+        $block.Inlines.Add($detail)
+        if ($Row.Kev) {
+            $kev = New-Object Windows.Documents.Run('  KEV')
+            $kev.FontWeight = 'Bold'
+            $kev.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, $script:LevelBrushes.Fail)
+            $block.Inlines.Add($kev)
+        }
+        return $block
+    }
+
+    # A borderless read-only box, so the value can be selected and copied
+    $box = New-Object Windows.Controls.TextBox
+    $box.Text = $Row.Value
+    $box.IsReadOnly = $true
+    $box.TextWrapping = 'Wrap'
+    $box.BorderThickness = 0
+    $box.Background = 'Transparent'
+    $box.Padding = '0'
+    $box.MinHeight = 0
+    $box.Margin = '0,1,0,1'
+    $box.VerticalAlignment = 'Center'
+    if ($Row.Kind -eq 'Code') { $box.FontFamily = 'Consolas'; $box.FontSize = 11.5 }
+    if ($script:LevelBrushes.ContainsKey([string]$Row.Level)) {
+        $box.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, $script:LevelBrushes[[string]$Row.Level])
+        if ($Row.Level -ne 'Done') { $box.FontWeight = 'SemiBold' }
+    }
+    if ($Row.Kind -ne 'Path') { return $box }
+
+    $dock = New-Object Windows.Controls.DockPanel
+    $copy = New-Object Windows.Controls.Button
+    $copy.Content = 'Copy'
+    $copy.Tag = $Row.Value
+    $copy.ToolTip = 'Copy the path'
+    [Windows.Automation.AutomationProperties]::SetName($copy, "Copy $(([string]$Row.Label).Trim())")
+    $copy.Add_Click({ param($sender) Invoke-AUPGuiSafely { [Windows.Clipboard]::SetText([string]$sender.Tag) } })
+    $open = New-Object Windows.Controls.Button
+    $open.Content = 'Open'
+    $open.Tag = $Row.Value
+    $open.ToolTip = 'Open the folder in File Explorer'
+    [Windows.Automation.AutomationProperties]::SetName($open, "Open $(([string]$Row.Label).Trim()) in File Explorer")
+    $open.Add_Click({ param($sender) Invoke-AUPGuiSafely { Open-AUPGuiFolder -Path ([string]$sender.Tag) } })
+    foreach ($button in $open, $copy) {
+        $button.Style = $script:State.Window.FindResource('SmallButton')
+        $button.VerticalAlignment = 'Top'
+        [Windows.Controls.DockPanel]::SetDock($button, 'Right')
+        [void]$dock.Children.Add($button)
+    }
+    [void]$dock.Children.Add($box)
+    return $dock
+}
+
+function Open-AUPGuiFolder {
+    # Opens File Explorer at a file (selected) or folder
+    param([Parameter(Mandatory)][string]$Path)
+    if (Test-Path -LiteralPath $Path -PathType Leaf) { Start-Process -FilePath 'explorer.exe' -ArgumentList "/select,`"$Path`"" }
+    elseif (Test-Path -LiteralPath $Path -PathType Container) { Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$Path`"" }
+    else { throw "$Path does not exist (any more)." }
+}
+
+function Update-AUPGuiDetailPanel {
+    # Builds the detail pane's sections: a heading each, then label / value rows
+    param([object[]]$Sections)
+    $panel = $script:State.Controls.DetailPanel
+    $panel.Children.Clear()
+    foreach ($section in $Sections) {
+        $heading = New-Object Windows.Controls.TextBlock
+        $heading.Text = $section.Title
+        $heading.FontSize = 13.5
+        $heading.FontWeight = 'SemiBold'
+        $heading.Margin = '0,12,0,4'
+        if ($section.Level -eq 'Fail') { $heading.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $script:LevelBrushes.Fail) }
+        $rule = New-Object Windows.Controls.Border
+        $rule.BorderThickness = '0,0,0,1'
+        $rule.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'MahApps.Brushes.Gray8')
+        $rule.Child = $heading
+        [void]$panel.Children.Add($rule)
+
+        $grid = New-Object Windows.Controls.Grid
+        $grid.Margin = '0,2,0,0'
+        $labelColumn = New-Object Windows.Controls.ColumnDefinition
+        $labelColumn.Width = [Windows.GridLength]::new(112)
+        $grid.ColumnDefinitions.Add($labelColumn)
+        $grid.ColumnDefinitions.Add((New-Object Windows.Controls.ColumnDefinition))
+        $index = 0
+        foreach ($row in $section.Rows) {
+            $grid.RowDefinitions.Add((New-Object Windows.Controls.RowDefinition -Property @{ Height = [Windows.GridLength]::Auto }))
+            $label = New-Object Windows.Controls.TextBlock
+            $label.Text = ([string]$row.Label).Trim()
+            $label.Opacity = 0.7
+            $label.Margin = if ($row.Label -like '  *') { '12,1,8,1' } else { '0,1,8,1' }
+            $label.VerticalAlignment = 'Top'
+            $label.TextWrapping = 'Wrap'
+            [Windows.Controls.Grid]::SetRow($label, $index)
+            $value = New-AUPGuiDetailValue -Row $row
+            [Windows.Controls.Grid]::SetRow($value, $index)
+            [Windows.Controls.Grid]::SetColumn($value, 1)
+            # A CVE line uses the whole width
+            if ($row.Kind -eq 'Cve') { [Windows.Controls.Grid]::SetColumn($value, 0); [Windows.Controls.Grid]::SetColumnSpan($value, 2); $value.Margin = '12,1,0,1' }
+            else { [void]$grid.Children.Add($label) }
+            [void]$grid.Children.Add($value)
+            $index++
+        }
+        [void]$panel.Children.Add($grid)
+    }
+}
+
 function Show-AUPGuiDetail {
-    # Fills the detail pane and recipe editor from the first selected app
+    # Fills the detail pane, its actions and the recipe editor from the first selected app
     $state = $script:State
     $c = $state.Controls
     $ids = @(Get-AUPGuiSelectedIds)
     $app = if ($ids.Count) { Get-AUPGuiApp $ids[0] } else { $null }
     if (-not $app) {
         $c.DetailTitle.Text = if ($state.Catalog.Apps.Count) { 'Select an app' } else { 'The catalog is empty: import apps from a CSV or from ConfigMgr' }
-        $c.DetailText.Text = ''
+        $c.DetailSubtitle.Text = ''
+        $c.DetailActions.Visibility = 'Collapsed'
+        $c.DetailPanel.Children.Clear()
+        # Hidden, not just disabled, so no other app's recipe is left on screen
+        $c.RecipeBox.Visibility = 'Collapsed'
         $c.RecipeBox.IsEnabled = $false
         return
     }
+    $c.DetailActions.Visibility = 'Visible'
+    $c.RecipeBox.Visibility = 'Visible'
+
+    # Actions: fit the app (Get-AUPGuiAppActions), the selection, the role, and no run going on.
+    # The action the app waits for is highlighted.
+    $role = if ($state.Role) { $state.Role.Role } else { 'Viewer' }
+    $fit = Get-AUPGuiAppActions -App $app
+    foreach ($name in 'BtnApprove', 'BtnOverride', 'BtnSupersede', 'BtnPromote') {
+        $action = $script:ActionControls[$name]
+        $fitAction = $fit[$action]
+        $single = (Get-AUPGuiAction $action).Selection -eq 'One'
+        $allowed = Test-AUPGuiActionAllowed -Name $action -Role $role
+        # Promote runs on every selected app, so it is usable when it fits any of them
+        $fits = if ($single) { $ids.Count -eq 1 -and $fitAction.Enabled } else { $fitAction.Enabled -or $ids.Count -gt 1 }
+        $c[$name].IsEnabled = $fits -and $allowed -and -not $state.Job
+        $c[$name].ToolTip = if (-not $allowed) { "Needs the $(Get-AUPStageRole $script:ActionStages[$action]) role." }
+                            elseif ($single -and $ids.Count -ne 1) { 'Works on one app: select only one.' }
+                            else { $fitAction.Why }
+        $style = if ($fitAction.Highlight -and $c[$name].IsEnabled) { 'AccentButton' } else { 'ActionButton' }
+        $c[$name].Style = $state.Window.FindResource($style)
+    }
+
     $c.DetailTitle.Text = if ($ids.Count -gt 1) { "$($app.AppName)  (+$($ids.Count - 1) more selected)" } else { $app.AppName }
-    $c.DetailText.Text = Get-AUPAppDetailText -App $app
+    $row = $state.Rows | Where-Object { $_.Id -eq $app.Id } | Select-Object -First 1
+    $versions = if ($app.State.LatestVersion -and $app.State.LatestVersion -ne $app.ConfigMgr.DeployedVersion) { "$($app.ConfigMgr.DeployedVersion) -> $($app.State.LatestVersion)" } else { $app.ConfigMgr.DeployedVersion }
+    $c.DetailSubtitle.Text = (@($app.Publisher, $versions, $(if ($row) { $row.StatusText }), $(if ($row -and $row.Stage) { $row.Stage })) | Where-Object { $_ }) -join "  $([char]0x00B7)  "
+    Update-AUPGuiDetailPanel -Sections @(Get-AUPAppDetailSections -App $app)
+
     $c.RecipeFormat.SelectedItem = if ($app.Recipe.Format) { [string]$app.Recipe.Format } else { 'Auto' }
     $c.RecipeInstallArgs.Text = [string]$app.Recipe.InstallArgs
     $c.RecipeUninstallArgs.Text = [string]$app.Recipe.UninstallArgs
@@ -862,6 +2114,14 @@ function Show-AUPGuiDetail {
     $c.RecipeCpe.Text = [string]$app.Vulnerability.Cpe
     foreach ($field in $script:WebRecipeFields) { $c."Recipe$field".Text = [string]$app.Lookup.$field }
     $c.RecipeBox.IsEnabled = ($ids.Count -eq 1 -and -not $state.Job -and $state.Role -and (Test-AUPRoleAllows -Role $state.Role.Role -Stage 'Recipe'))
+}
+
+function Copy-AUPGuiDetails {
+    # Copies the selected app's details as text (e.g. for a change request)
+    $ids = @(Get-AUPGuiSelectedIds)
+    if (-not $ids) { throw 'Select an app first.' }
+    [Windows.Clipboard]::SetText((Get-AUPAppDetailText -App (Get-AUPGuiApp $ids[0])))
+    Add-AUPGuiLog "Copied the details of $((Get-AUPGuiApp $ids[0]).AppName) to the clipboard."
 }
 
 function Set-AUPGuiIgnored {
@@ -959,56 +2219,213 @@ function Save-AUPGuiRecipeCore {
     Update-AUPGuiCatalog
 }
 
-function Update-AUPGuiSettingsForm {
-    # Builds the settings form from the current settings
-    $state = $script:State
-    $panel = $state.Controls.SettingsPanel
-    $panel.Children.Clear()
-    $state.SettingControls = @{}
-    $state.Controls.DataPathText.Text = "Data folder: $($state.DataPath)"
-    $group = ''
-    foreach ($field in Get-AUPSettingsFields -Settings $state.Settings) {
-        if ($field.Group -ne $group) {
-            $group = $field.Group
-            $header = New-Object Windows.Controls.TextBlock
-            $header.Text = $group
-            $header.FontSize = 16
-            $header.FontWeight = 'SemiBold'
-            $header.Margin = '0,14,0,4'
-            [void]$panel.Children.Add($header)
-        }
-        $row = New-Object Windows.Controls.Grid
-        $row.Margin = '0,3,0,3'
-        foreach ($width in 220, 480) { $column = New-Object Windows.Controls.ColumnDefinition; $column.Width = $width; $row.ColumnDefinitions.Add($column) }
-        $column = New-Object Windows.Controls.ColumnDefinition; $column.Width = '*'; $row.ColumnDefinitions.Add($column)
+$script:Bullet = [string][char]0x25CF
 
-        $label = New-Object Windows.Controls.TextBlock
-        $label.Text = $field.Key
-        $label.VerticalAlignment = 'Center'
-        [void]$row.Children.Add($label)
-
-        $control = switch ($field.Kind) {
-            'Bool' { $box = New-Object Windows.Controls.CheckBox; $box.IsChecked = $field.Value; $box.VerticalAlignment = 'Center'; $box }
-            'Choice' { $box = New-Object Windows.Controls.ComboBox; foreach ($choice in $field.Choices) { [void]$box.Items.Add($choice) }; $box.SelectedItem = $field.Value; $box }
-            'Json' { $box = New-Object Windows.Controls.TextBox; $box.Text = $field.Value; $box.AcceptsReturn = $true; $box.Height = 90; $box.FontFamily = 'Consolas'; $box.VerticalScrollBarVisibility = 'Auto'; $box }
-            default { $box = New-Object Windows.Controls.TextBox; $box.Text = $field.Value; $box }
-        }
-        if ($field.Kind -ne 'Json') { $control.VerticalAlignment = 'Center' }
-        [Windows.Controls.Grid]::SetColumn($control, 1)
-        [void]$row.Children.Add($control)
-
-        $help = New-Object Windows.Controls.TextBlock
-        $help.Text = $field.Help
-        $help.TextWrapping = 'Wrap'
-        $help.Margin = '10,0,0,0'
-        $help.VerticalAlignment = 'Center'
-        $help.Opacity = 0.7
-        [Windows.Controls.Grid]::SetColumn($help, 2)
-        [void]$row.Children.Add($help)
-
-        [void]$panel.Children.Add($row)
-        $state.SettingControls[$field.Key] = @{ Kind = $field.Kind; Control = $control }
+function New-AUPGuiSectionHeader {
+    # The title and one-line description at the top of a settings section
+    param([string]$Title, [string]$Description)
+    $panel = New-Object Windows.Controls.StackPanel
+    $header = New-Object Windows.Controls.TextBlock
+    $header.Text = $Title
+    $header.FontSize = 16
+    $header.FontWeight = 'SemiBold'
+    $header.Margin = '0,4,0,2'
+    [void]$panel.Children.Add($header)
+    if ($Description) {
+        $text = New-Object Windows.Controls.TextBlock
+        $text.Text = $Description
+        $text.TextWrapping = 'Wrap'
+        $text.Opacity = 0.7
+        $text.Margin = '0,0,0,8'
+        [void]$panel.Children.Add($text)
     }
+    return $panel
+}
+
+function New-AUPGuiSettingRow {
+    # One setting: friendly label (raw key as tooltip), the input, and its help below the input.
+    # Registers the input in State.SettingControls and marks unsaved changes as it is edited.
+    param([Parameter(Mandatory)]$Field)
+    $state = $script:State
+
+    $row = New-Object Windows.Controls.Grid
+    $row.Margin = '0,4,0,6'
+    foreach ($width in 220, '*') { $column = New-Object Windows.Controls.ColumnDefinition; $column.Width = $width; $row.ColumnDefinitions.Add($column) }
+
+    $label = New-Object Windows.Controls.TextBlock
+    $label.Text = $Field.Label
+    $label.ToolTip = "Setting: $($Field.Key)"
+    $label.Margin = '0,5,10,0'
+    $label.TextWrapping = 'Wrap'
+    [void]$row.Children.Add($label)
+
+    $control = switch ($Field.Kind) {
+        'Bool' { $box = New-Object Windows.Controls.CheckBox; $box.IsChecked = $Field.Value; $box.Margin = '0,4,0,0'; $box }
+        'Choice' { $box = New-Object Windows.Controls.ComboBox; foreach ($choice in $Field.Choices) { [void]$box.Items.Add($choice) }; $box.SelectedItem = $Field.Value; $box.Width = 220; $box }
+        'Number' { $box = New-Object Windows.Controls.TextBox; $box.Text = $Field.Value; $box.Width = 120; $box }
+        'Json' { $box = New-Object Windows.Controls.TextBox; $box.Text = $Field.Value; $box.AcceptsReturn = $true; $box.Height = 90; $box.Width = 480; $box.FontFamily = 'Consolas'; $box.VerticalScrollBarVisibility = 'Auto'; $box }
+        default { $box = New-Object Windows.Controls.TextBox; $box.Text = $Field.Value; $box.Width = 480; $box }
+    }
+    $control.HorizontalAlignment = 'Left'
+    $control.ToolTip = "Setting: $($Field.Key)"
+    [Windows.Automation.AutomationProperties]::SetName($control, $Field.Label)
+    [Windows.Automation.AutomationProperties]::SetHelpText($control, $Field.Help)
+    switch ($Field.Kind) {
+        'Bool'   { $control.Add_Click({ Invoke-AUPGuiSafely { Update-AUPGuiSettingsDirty } }) }
+        'Choice' { $control.Add_SelectionChanged({ Invoke-AUPGuiSafely { Update-AUPGuiSettingsDirty } }) }
+        default  { $control.Add_TextChanged({ Invoke-AUPGuiSafely { Update-AUPGuiSettingsDirty } }) }
+    }
+
+    $stack = New-Object Windows.Controls.StackPanel
+    [void]$stack.Children.Add($control)
+    if ($Field.Help) {
+        $help = New-Object Windows.Controls.TextBlock
+        $help.Text = $Field.Help
+        $help.TextWrapping = 'Wrap'
+        $help.FontSize = 12
+        $help.Opacity = 0.7
+        $help.Margin = '0,2,0,0'
+        $help.MaxWidth = 620
+        $help.HorizontalAlignment = 'Left'
+        [void]$stack.Children.Add($help)
+    }
+    [Windows.Controls.Grid]::SetColumn($stack, 1)
+    [void]$row.Children.Add($stack)
+
+    $state.SettingControls[$Field.Key] = @{ Kind = $Field.Kind; Control = $control; Label = $label; Text = $Field.Label }
+    return $row
+}
+
+function Add-AUPGuiSettingsNavItem {
+    param([Parameter(Mandatory)][string]$Name, [string]$Margin = '0')
+    $item = New-Object Windows.Controls.ListBoxItem
+    $item.Content = $Name
+    $item.Tag = $Name
+    $item.Margin = $Margin
+    [void]$script:State.Controls.SettingsNav.Items.Add($item)
+}
+
+function Show-AUPGuiSettingsSection {
+    # Shows the section picked in the settings navigation and hides the others
+    $state = $script:State
+    $c = $state.Controls
+    $item = $c.SettingsNav.SelectedItem
+    if (-not $item) { return }
+    $help = [string]$item.Tag -eq 'Help'
+    $c.HelpHost.Visibility = if ($help) { 'Visible' } else { 'Collapsed' }
+    $c.SettingsScroll.Visibility = if ($help) { 'Collapsed' } else { 'Visible' }
+    if ($help) { Hide-AUPGuiHelpDocument; Update-AUPGuiQuestions; return }
+    foreach ($name in @($state.SettingSections.Keys)) {
+        $state.SettingSections[$name].Visibility = if ($name -eq [string]$item.Tag) { 'Visible' } else { 'Collapsed' }
+    }
+    $state.Controls.SettingsScroll.ScrollToTop()
+}
+
+function Update-AUPGuiSettingsForm {
+    # Builds the settings sections and their navigation from the current settings. The form is
+    # compared with these settings (the baseline) for the unsaved-changes marker.
+    $state = $script:State
+    $c = $state.Controls
+    $state.BuildingSettings = $true
+    try {
+        $c.SettingsPanel.Children.Clear()
+        $state.SettingControls = @{}
+        $state.SettingSections = [ordered]@{}
+        $state.SettingsBaseline = $state.Settings
+        $c.DataPathText.Text = "Data folder: $($state.DataPath)"
+        $previous = if ($c.SettingsNav.SelectedItem) { [string]$c.SettingsNav.SelectedItem.Tag } else { '' }
+        $c.SettingsNav.Items.Clear()
+
+        $fields = @(Get-AUPSettingsFields -Settings $state.Settings)
+        foreach ($group in Get-AUPGuiSettingGroups -Fields $fields) {
+            $section = New-Object Windows.Controls.StackPanel
+            $section.Visibility = 'Collapsed'
+            [void]$section.Children.Add((New-AUPGuiSectionHeader -Title $group.Name -Description $group.Description))
+            foreach ($field in @($fields | Where-Object { $_.Group -eq $group.Name })) {
+                [void]$section.Children.Add((New-AUPGuiSettingRow -Field $field))
+            }
+            [void]$c.SettingsPanel.Children.Add($section)
+            $state.SettingSections[$group.Name] = $section
+            Add-AUPGuiSettingsNavItem -Name $group.Name
+        }
+        # Your keys are per user and saved on their own, so they come last, set apart
+        $state.SettingSections['Your keys'] = $c.KeysSection
+        Add-AUPGuiSettingsNavItem -Name 'Your keys' -Margin '0,14,0,0'
+        # Help is not a settings section: it has its own pane (Instructions, FAQ, About)
+        Add-AUPGuiSettingsNavItem -Name 'Help' -Margin '0,14,0,0'
+
+        $select = @($c.SettingsNav.Items | Where-Object { [string]$_.Tag -eq $previous }) + @($c.SettingsNav.Items) | Select-Object -First 1
+        $c.SettingsNav.SelectedItem = $select
+    }
+    finally { $state.BuildingSettings = $false }
+    Show-AUPGuiSettingsSection
+    Update-AUPGuiSettingsDirty
+}
+
+function Get-AUPGuiSettingsValues {
+    # The settings form's values: Key -> text, or bool for Bool fields
+    $values = @{}
+    foreach ($key in $script:State.SettingControls.Keys) {
+        $entry = $script:State.SettingControls[$key]
+        $values[$key] = switch ($entry.Kind) {
+            'Bool'   { [bool]$entry.Control.IsChecked }
+            'Choice' { [string]$entry.Control.SelectedItem }
+            default  { $entry.Control.Text }
+        }
+    }
+    return $values
+}
+
+function Update-AUPGuiSettingsDirty {
+    # Marks changed settings (label, section, tab header and a count next to Save settings)
+    $state = $script:State
+    if ($state.BuildingSettings -or -not $state.SettingsBaseline) { return }
+    $c = $state.Controls
+    $changes = @(Get-AUPSettingsChanges -Settings $state.SettingsBaseline -Values (Get-AUPGuiSettingsValues))
+    $state.SettingsChanges = $changes
+    $changed = @{}
+    foreach ($change in $changes) { $changed[$change.Key] = $true }
+
+    foreach ($key in $state.SettingControls.Keys) {
+        $entry = $state.SettingControls[$key]
+        if ($changed[$key]) {
+            $entry.Label.Text = "$($entry.Text) $script:Bullet"
+            $entry.Label.FontWeight = 'SemiBold'
+            $entry.Label.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MahApps.Brushes.Accent')
+        }
+        else {
+            $entry.Label.Text = $entry.Text
+            $entry.Label.FontWeight = 'Normal'
+            $entry.Label.ClearValue([Windows.Controls.TextBlock]::ForegroundProperty)
+        }
+    }
+    foreach ($item in $c.SettingsNav.Items) {
+        $count = @($changes | Where-Object { $_.Group -eq [string]$item.Tag }).Count
+        $item.Content = if ($count) { "$($item.Tag)  $script:Bullet $count" } else { [string]$item.Tag }
+        $item.FontWeight = if ($count) { 'SemiBold' } else { 'Normal' }
+    }
+    $c.SettingsDirty.Visibility = if ($changes.Count) { 'Visible' } else { 'Collapsed' }
+    $c.SettingsDirtyText.Text = if ($changes.Count -eq 1) { '1 unsaved change' } else { "$($changes.Count) unsaved changes" }
+    $c.SettingsDirty.ToolTip = if ($changes.Count) { 'Not saved yet: ' + (Format-AUPGuiNameList @($changes | ForEach-Object { $_.Label })) } else { $null }
+    $c.SettingsTab.Header = if ($changes.Count) { "Settings $script:Bullet" } else { 'Settings' }
+}
+
+function Format-AUPGuiUnsavedSettings {
+    # The prompt before unsaved settings changes are discarded, or '' when there are none
+    param([object[]]$Changes, [Parameter(Mandatory)][string]$Doing)
+    $labels = @($Changes | ForEach-Object { $_.Label })
+    if (-not $labels.Count) { return '' }
+    $shown = if ($labels.Count -gt 5) { @($labels[0..3]) + "$($labels.Count - 4) more" } else { $labels }
+    $what = if ($labels.Count -eq 1) { 'a setting' } else { "$($labels.Count) settings" }
+    return "You changed $what on the Settings tab without saving: $(Format-AUPGuiNameList $shown).`n`n$Doing and discard the changes?"
+}
+
+function Confirm-AUPGuiDiscardSettings {
+    # $true when nothing is unsaved, or the user agrees to discard the changes
+    param([Parameter(Mandatory)][string]$Doing)
+    $message = Format-AUPGuiUnsavedSettings -Changes @($script:State.SettingsChanges) -Doing $Doing
+    if (-not $message) { return $true }
+    return [bool](Show-AUPGuiMessage -Title 'Unsaved settings' -Message $message -Ask)
 }
 
 function Save-AUPGuiSettings {
@@ -1017,21 +2434,20 @@ function Save-AUPGuiSettings {
 }
 
 function Save-AUPGuiSettingsCore {
+    # Saves only the settings changed in the form, onto the settings as they are now on disk,
+    # so a change someone else saved meanwhile to another setting is kept
     $state = $script:State
-    $values = @{}
-    foreach ($key in $state.SettingControls.Keys) {
-        $entry = $state.SettingControls[$key]
-        $values[$key] = switch ($entry.Kind) {
-            'Bool'   { [bool]$entry.Control.IsChecked }
-            'Choice' { [string]$entry.Control.SelectedItem }
-            default  { $entry.Control.Text }
-        }
-    }
-    $result = ConvertFrom-AUPSettingsFields -Settings (Get-AUPSettings -DataPath $state.DataPath) -Values $values
+    $values = Get-AUPGuiSettingsValues
+    $changes = @(Get-AUPSettingsChanges -Settings $state.SettingsBaseline -Values $values)
+    if (-not $changes.Count) { Add-AUPGuiLog 'No settings changed; nothing saved.'; return }
+    $changedValues = @{}
+    foreach ($change in $changes) { $changedValues[$change.Key] = $values[$change.Key] }
+    $result = ConvertFrom-AUPSettingsFields -Settings (Get-AUPSettings -DataPath $state.DataPath) -Values $changedValues
     if ($result.Errors) { throw ("Settings not saved:`n" + ($result.Errors -join "`n")) }
     Save-AUPSettings $result.Settings
-    Write-AUPAudit -DataPath $state.DataPath -Action 'Settings' -Detail 'Settings changed in the GUI'
-    Add-AUPGuiLog 'Settings saved.'
+    $keys = ($changes | ForEach-Object { $_.Key }) -join ', '
+    Write-AUPAudit -DataPath $state.DataPath -Action 'Settings' -Detail "Settings changed in the GUI: $keys"
+    Add-AUPGuiLog "Settings saved: $keys."
     Update-AUPGuiCatalog
     Update-AUPGuiSettingsForm
 }
@@ -1042,7 +2458,7 @@ function Set-AUPGuiBusy {
     $state = $script:State
     $c = $state.Controls
     $role = if ($state.Role) { $state.Role.Role } else { 'Viewer' }
-    foreach ($name in @($c.Keys | Where-Object { $_ -like 'Btn*' -and $_ -notin 'BtnCancel', 'BtnClearLog', 'BtnRefresh', 'BtnClearFilters', 'BtnReloadSettings', 'BtnDataFolder', 'BtnSaveKeys', 'BtnRemoveKeys' })) {
+    foreach ($name in @($c.Keys | Where-Object { ($_ -like 'Btn*' -or $_ -like 'Mnu*') -and $_ -notin 'BtnCancel', 'BtnClearLog', 'BtnRefresh', 'BtnClearFilters', 'BtnReloadSettings', 'BtnDataFolder', 'BtnSaveKeys', 'BtnRemoveKeys', 'BtnShowInstructions', 'BtnHelpBack', 'BtnSubmitQuestion' })) {
         $allowed = switch ($name) {
             'BtnSaveSettings' { Test-AUPRoleAllows -Role $role -Stage 'Settings' }
             'BtnSaveRecipe'   { Test-AUPRoleAllows -Role $role -Stage 'Recipe' }
@@ -1050,6 +2466,10 @@ function Set-AUPGuiBusy {
             default           { if ($c[$name].Tag) { Test-AUPGuiActionAllowed -Name $c[$name].Tag -Role $role } else { $true } }
         }
         $c[$name].IsEnabled = $allowed -and -not $Busy
+    }
+    # A menu is usable when any of its items is
+    foreach ($name in @($c.Keys | Where-Object { $_ -like 'Dd*' })) {
+        $c[$name].IsEnabled = @($c[$name].Items | Where-Object { $_ -is [Windows.Controls.MenuItem] -and $_.IsEnabled }).Count -gt 0
     }
     $c.BtnDataFolder.IsEnabled = -not $Busy
     $c.BtnCancel.IsEnabled = $Busy
@@ -1081,21 +2501,98 @@ function Get-AUPGuiCatalogStamp {
 }
 
 function Update-AUPGuiKeys {
-    # Shows which per-user keys are stored
-    $c = $script:State.Controls
-    $stored = @{}
-    foreach ($entry in Get-AUPSecretNames) { $stored[$entry.Name] = $entry.Stored }
-    $c.KeyGitHubState.Text = if ($stored['GITHUB_TOKEN']) { 'Stored for you' } else { 'Not stored' }
-    $c.KeyNvdState.Text = if ($stored['NVD_API_KEY']) { 'Stored for you' } else { 'Not stored' }
-    $c.KeySmtpState.Text = if ($stored['SMTP_PASSWORD']) { 'Stored for you' } else { 'Not stored' }
-    $c.KeyGitHub.Clear(); $c.KeyNvd.Clear(); $c.KeySmtp.Clear()
+    # Builds the key rows: friendly name (secret name as tooltip), a password box with help,
+    # whether the key is stored, and a Remove button for a stored key
+    $state = $script:State
+    $panel = $state.Controls.KeysPanel
+    $panel.Children.Clear()
+    $state.KeyControls = [ordered]@{}
+    foreach ($key in Get-AUPGuiKeyFields) {
+        $row = New-Object Windows.Controls.Grid
+        $row.Margin = '0,4,0,6'
+        foreach ($width in 220, 320, '*') { $column = New-Object Windows.Controls.ColumnDefinition; $column.Width = $width; $row.ColumnDefinitions.Add($column) }
+
+        $label = New-Object Windows.Controls.TextBlock
+        $label.Text = $key.Label
+        $label.ToolTip = "Key: $($key.Name)"
+        $label.Margin = '0,5,10,0'
+        [void]$row.Children.Add($label)
+
+        $stack = New-Object Windows.Controls.StackPanel
+        $box = New-Object Windows.Controls.PasswordBox
+        $box.ToolTip = "Key: $($key.Name)"
+        [Windows.Automation.AutomationProperties]::SetName($box, $key.Label)
+        [void]$stack.Children.Add($box)
+        $help = New-Object Windows.Controls.TextBlock
+        $help.Text = $key.Help
+        $help.TextWrapping = 'Wrap'
+        $help.FontSize = 12
+        $help.Opacity = 0.7
+        $help.Margin = '0,2,0,0'
+        [void]$stack.Children.Add($help)
+        [Windows.Controls.Grid]::SetColumn($stack, 1)
+        [void]$row.Children.Add($stack)
+
+        $status = New-Object Windows.Controls.StackPanel
+        $status.Orientation = 'Horizontal'
+        $status.VerticalAlignment = 'Top'
+        $status.Margin = '12,5,0,0'
+        $text = New-Object Windows.Controls.TextBlock
+        if ($key.Stored) {
+            $text.Text = "$([char]0x2713) Stored"
+            $text.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $script:LevelBrushes.Done)
+        }
+        else {
+            $text.Text = 'Not stored'
+            $text.Opacity = 0.6
+        }
+        [void]$status.Children.Add($text)
+        if ($key.Stored) {
+            $remove = New-Object Windows.Controls.Button
+            $remove.Content = 'Remove'
+            $remove.Style = $state.Window.FindResource('SmallButton')
+            $remove.Margin = '10,0,0,0'
+            $remove.Tag = $key.Name
+            $remove.ToolTip = "Remove your stored $($key.Label)"
+            [Windows.Automation.AutomationProperties]::SetName($remove, "Remove $($key.Label)")
+            $remove.Add_Click({ param($sender) Invoke-AUPGuiSafely { Remove-AUPGuiKey -Names @([string]$sender.Tag) } })
+            [void]$status.Children.Add($remove)
+        }
+        [Windows.Controls.Grid]::SetColumn($status, 2)
+        [void]$row.Children.Add($status)
+
+        [void]$panel.Children.Add($row)
+        $state.KeyControls[$key.Name] = $box
+    }
+}
+
+function Format-AUPGuiRemoveKeys {
+    # The prompt to remove the stored keys among -Keys (from Get-AUPGuiKeyFields), or ''
+    param([object[]]$Keys)
+    $stored = @($Keys | Where-Object { $_.Stored } | ForEach-Object { $_.Label })
+    if (-not $stored.Count) { return '' }
+    $noun = if ($stored.Count -eq 1) { 'key' } else { 'keys' }
+    return "Remove your stored $noun ($(Format-AUPGuiNameList $stored))? Runs that need them will work without them, or fail, until you store them again."
+}
+
+function Remove-AUPGuiKey {
+    # Removes the named stored keys (all stored keys without -Names) after asking
+    param([string[]]$Names)
+    $keys = @(Get-AUPGuiKeyFields | Where-Object { -not $Names -or $Names -contains $_.Name })
+    $message = Format-AUPGuiRemoveKeys -Keys $keys
+    if (-not $message) { Add-AUPGuiLog 'You have no stored keys to remove.'; return }
+    if (-not (Show-AUPGuiMessage -Title 'Your keys' -Message $message -Ask)) { return }
+    $removed = @($keys | Where-Object { $_.Stored })
+    foreach ($key in $removed) { Remove-AUPSecret -Name $key.Name }
+    Add-AUPGuiLog "Removed your stored $(Format-AUPGuiNameList @($removed | ForEach-Object { $_.Label }))."
+    Update-AUPGuiKeys
 }
 
 function Save-AUPGuiKeys {
-    $c = $script:State.Controls
     $saved = @()
-    foreach ($pair in @(@('GITHUB_TOKEN', $c.KeyGitHub), @('NVD_API_KEY', $c.KeyNvd), @('SMTP_PASSWORD', $c.KeySmtp))) {
-        if ($pair[1].SecurePassword.Length -gt 0) { Set-AUPSecret -Name $pair[0] -Value $pair[1].SecurePassword; $saved += $pair[0] }
+    foreach ($name in @($script:State.KeyControls.Keys)) {
+        $box = $script:State.KeyControls[$name]
+        if ($box.SecurePassword.Length -gt 0) { Set-AUPSecret -Name $name -Value $box.SecurePassword; $saved += $name }
     }
     Add-AUPGuiLog $(if ($saved) { "Saved your key(s): $($saved -join ', ')." } else { 'No key typed; nothing saved.' })
     Update-AUPGuiKeys
@@ -1104,6 +2601,7 @@ function Save-AUPGuiKeys {
 function Set-AUPGuiDataFolder {
     # Switches to another data folder and remembers it for this user
     $state = $script:State
+    if (-not (Confirm-AUPGuiDiscardSettings -Doing 'Change the data folder')) { return }
     $path = Read-AUPGuiInput -Title 'Data folder' -Message "Data folder to use (a local folder or a UNC path such as \\server\AUP\Data). It is remembered for you.`n`nCurrent: $($state.DataPath)" -Default $state.DataPath
     if (-not $path -or $path -eq $state.DataPath) { return }
     if (-not (Test-Path -LiteralPath $path)) {
@@ -1197,6 +2695,56 @@ function Invoke-AUPGuiAction {
         if ($_.Key -eq 'AppFilter') { "-AppFilter <$(@($_.Value).Count) visible apps>" } else { "-$($_.Key) $(@($_.Value) -join ',')" } }) -join ' '))
     $state.Job = Start-AUPGuiJob -ScriptPath $script:CliPath -Parameters $parameters -Label $definition.Label
     Set-AUPGuiBusy -Busy $true -Text "$($definition.Label) running..."
+    Set-AUPGuiLogVisible -Visible $true
+}
+
+function Set-AUPGuiLogVisible {
+    # Shows or hides the log pane below the status bar, keeping the height the user dragged it to
+    param([bool]$Visible)
+    $state = $script:State
+    $c = $state.Controls
+    $rows = $c.RootGrid.RowDefinitions
+    if ($Visible) {
+        $rows[2].Height = [Windows.GridLength]::new(5)
+        $rows[3].Height = [Windows.GridLength]::new($state.LogHeight)
+        $rows[3].MinHeight = 80
+        $c.LogSplitter.Visibility = 'Visible'
+        $c.LogPanel.Visibility = 'Visible'
+    }
+    else {
+        if ($rows[3].ActualHeight -ge 80) { $state.LogHeight = $rows[3].ActualHeight }
+        $rows[3].MinHeight = 0
+        $rows[2].Height = [Windows.GridLength]::new(0)
+        $rows[3].Height = [Windows.GridLength]::new(0)
+        $c.LogSplitter.Visibility = 'Collapsed'
+        $c.LogPanel.Visibility = 'Collapsed'
+    }
+    $state.LogVisible = $Visible
+    $c.BtnClearLog.Visibility = if ($Visible) { 'Visible' } else { 'Collapsed' }
+    $c.LogToggle.Content = if ($Visible) { 'Hide log' } else { 'Show log' }
+}
+
+function Format-AUPGuiProgress {
+    # Status-bar text and percentage for a Write-AUPProgress record, or $null when there is none
+    param($Record)
+    if (-not $Record -or $Record.RecordType -eq 'Completed') { return $null }
+    [pscustomobject]@{ Text = "$($Record.Activity): $($Record.StatusDescription)"; Percent = [Math]::Max(0, $Record.PercentComplete) }
+}
+
+function Update-AUPGuiProgress {
+    # Shows the running stage's per-app progress in the status bar (hidden when there is none)
+    param($Job)
+    $c = $script:State.Controls
+    $progress = if ($Job) { Format-AUPGuiProgress $Job.Progress } else { $null }
+    if ($progress) {
+        $c.RunProgress.Value = $progress.Percent
+        $c.RunProgress.Visibility = 'Visible'
+        $c.ProgressText.Text = $progress.Text
+    }
+    else {
+        $c.RunProgress.Visibility = 'Collapsed'
+        $c.ProgressText.Text = ''
+    }
 }
 
 function Update-AUPGuiJob {
@@ -1210,8 +2758,10 @@ function Update-AUPGuiJob {
     Add-AUPGuiLog (Receive-AUPGuiJob -Job $job)
     if (-not $job.Completed) {
         $state.Controls.StatusText.Text = "$($job.Label) running... $([int]((Get-Date) - $job.Started).TotalSeconds)s"
+        Update-AUPGuiProgress -Job $job
         return
     }
+    Update-AUPGuiProgress -Job $null
     $outcome = if ($job.Stopped) { 'cancelled' } elseif ($job.Failed) { 'finished with errors' } else { 'done' }
     Add-AUPGuiLog "=== $($job.Label) $outcome ($([int]((Get-Date) - $job.Started).TotalSeconds)s)"
     Close-AUPGuiJob $job
@@ -1221,23 +2771,24 @@ function Update-AUPGuiJob {
 }
 
 function Set-AUPGuiTheme {
-    param([bool]$Dark)
+    # -NoSave applies a theme without remembering it (the starting theme, or -Dark for one session)
+    param([bool]$Dark, [switch]$NoSave)
     $theme = if ($Dark) { 'Dark.Blue' } else { 'Light.Blue' }
     [void][ControlzEx.Theming.ThemeManager]::Current.ChangeTheme($script:State.Window, $theme)
+    Set-AUPGuiThemeBrushes -Dark $Dark
     # A per-user preference, kept out of the shared settings
-    try {
-        New-Item -Path 'HKCU:\Software\AppUpdatePipeline' -Force | Out-Null
-        Set-ItemProperty -Path 'HKCU:\Software\AppUpdatePipeline' -Name 'Theme' -Value $theme
-    } catch { }
+    if (-not $NoSave) { try { Set-AUPUserPreference -Name 'Theme' -Value $theme } catch { } }
 }
 
 function Save-AUPGuiScreenshot {
     # Renders the window to a PNG
-    param([Parameter(Mandatory)][string]$Path)
+    # -Dpi renders as a display at that scaling would (120 for 125%, 144 for 150%)
+    param([Parameter(Mandatory)][string]$Path, [int]$Dpi = 96)
     $window = $script:State.Window
     $window.UpdateLayout()
     [void]$window.Dispatcher.Invoke([Action] { }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
-    $bitmap = New-Object Windows.Media.Imaging.RenderTargetBitmap([int]$window.ActualWidth, [int]$window.ActualHeight, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
+    $scale = $Dpi / 96
+    $bitmap = New-Object Windows.Media.Imaging.RenderTargetBitmap([int]($window.ActualWidth * $scale), [int]($window.ActualHeight * $scale), $Dpi, $Dpi, [Windows.Media.PixelFormats]::Pbgra32)
     $bitmap.Render($window)
     $encoder = New-Object Windows.Media.Imaging.PngBitmapEncoder
     $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
@@ -1261,6 +2812,9 @@ function Show-AUPMainWindow {
         $state.Window.Close()
         return
     }
+    $area = [Windows.SystemParameters]::WorkArea
+    if ($state.Window.Width -gt $area.Width) { $state.Window.Width = $area.Width }
+    if ($state.Window.Height -gt $area.Height) { $state.Window.Height = $area.Height }
     $state.Timer.Start()
     [void]$state.Window.ShowDialog()
     $state.Timer.Stop()
@@ -1291,6 +2845,11 @@ function Initialize-AUPMainWindow {
         Rows            = @()
         Job             = $null
         SettingControls = @{}
+        SettingSections = [ordered]@{}
+        SettingsBaseline = $null
+        SettingsChanges = @()
+        BuildingSettings = $false
+        KeyControls     = [ordered]@{}
         Role            = $null
         CatalogStamp    = ''
         Ticks           = 0
@@ -1298,6 +2857,12 @@ function Initialize-AUPMainWindow {
         FilterButtons   = @{}
         FilterEdit      = $null
         VisibleRows     = @()
+        LogHeight       = 220
+        LogVisible      = $false
+        Preset          = 'Overview'
+        HelpAnchors     = @{}
+        HelpPath        = ''
+        SettingPreset   = $false
     }
     $state = $script:State
     $c = $state.Controls
@@ -1308,6 +2873,7 @@ function Initialize-AUPMainWindow {
     foreach ($scope in 'All apps', 'Selected apps', 'Visible apps (filtered)') { [void]$c.RunScope.Items.Add($scope) }
     $c.RunScope.SelectedIndex = 0
     Initialize-AUPGuiColumnFilters
+    Initialize-AUPGuiColumnChooser
     $c.FilterOk.Add_Click({ Invoke-AUPGuiSafely { Save-AUPGuiColumnFilter } })
     $c.FilterCancel.Add_Click({ $script:State.Controls.FilterPopup.IsOpen = $false })
     $c.FilterClear.Add_Click({ Invoke-AUPGuiSafely { Clear-AUPGuiFilters -Property $script:State.FilterEdit.Property } })
@@ -1315,31 +2881,23 @@ function Initialize-AUPMainWindow {
     $c.FilterAll.Add_Click({ Invoke-AUPGuiSafely { Set-AUPGuiFilterAll -Checked ([bool]$script:State.Controls.FilterAll.IsChecked) } })
     $c.BtnClearFilters.Add_Click({ Invoke-AUPGuiSafely { Clear-AUPGuiFilters } })
 
-    # Stage buttons
-    $buttons = @{
-        BtnImportCsv = 'ImportCsv'; BtnImportSccm = 'ImportSccm'; BtnExport = 'Export'; BtnCheck = 'Check'; BtnCve = 'Cve'; BtnDownload = 'Download'
-        BtnScan = 'Scan'; BtnAnalyze = 'Analyze'; BtnPackage = 'Package'; BtnPipeline = 'Pipeline'; BtnLabTest = 'LabTest'
-        BtnPublish = 'Publish'; BtnTest = 'Test'; BtnTestSite = 'TestSite'; BtnConnectivity = 'Connectivity'; BtnApprove = 'Approve'; BtnOverride = 'Override'
-        BtnSupersede = 'Supersede'; BtnPromote = 'Promote'; BtnRemind = 'Remind'
+    # Stage buttons and menu items: the Tag names the action
+    foreach ($control in $script:ActionControls.Keys) {
+        $c[$control].Tag = $script:ActionControls[$control]
+        $c[$control].Add_Click({ param($sender) Invoke-AUPGuiSafely { Invoke-AUPGuiAction -Name $sender.Tag } })
     }
-    foreach ($button in $buttons.Keys) {
-        $c[$button].Tag = $buttons[$button]
-        $c[$button].Add_Click({ param($sender) Invoke-AUPGuiSafely { Invoke-AUPGuiAction -Name $sender.Tag } })
-    }
+    $c.CopyDetails.Add_Click({ Invoke-AUPGuiSafely { Copy-AUPGuiDetails } })
+    $c.LogToggle.Add_Click({ Invoke-AUPGuiSafely { Set-AUPGuiLogVisible -Visible (-not $script:State.LogVisible) } })
     $c.BtnRefresh.Add_Click({ Invoke-AUPGuiSafely { Update-AUPGuiCatalog } })
     $c.BtnCancel.Add_Click({ if ($script:State.Job) { Stop-AUPGuiJob $script:State.Job; $script:State.Controls.StatusText.Text = 'Cancelling...' } })
     $c.BtnClearLog.Add_Click({ $script:State.Controls.LogBox.Clear() })
     $c.BtnSaveRecipe.Add_Click({ Invoke-AUPGuiSafely { Save-AUPGuiRecipe } })
     $c.BtnSaveSettings.Add_Click({ Invoke-AUPGuiSafely { Save-AUPGuiSettings } })
-    $c.BtnReloadSettings.Add_Click({ Invoke-AUPGuiSafely { Update-AUPGuiCatalog; Update-AUPGuiSettingsForm } })
+    $c.BtnReloadSettings.Add_Click({ Invoke-AUPGuiSafely { if (Confirm-AUPGuiDiscardSettings -Doing 'Reload the settings') { Update-AUPGuiCatalog; Update-AUPGuiSettingsForm } } })
+    $c.SettingsNav.Add_SelectionChanged({ Invoke-AUPGuiSafely { Show-AUPGuiSettingsSection } })
     $c.BtnDataFolder.Add_Click({ Invoke-AUPGuiSafely { Set-AUPGuiDataFolder } })
     $c.BtnSaveKeys.Add_Click({ Invoke-AUPGuiSafely { Save-AUPGuiKeys } })
-    $c.BtnRemoveKeys.Add_Click({ Invoke-AUPGuiSafely {
-        if (Show-AUPGuiMessage -Title 'Your keys' -Message 'Remove your stored GITHUB_TOKEN and NVD_API_KEY?' -Ask) {
-            Remove-AUPSecret -Name 'GITHUB_TOKEN'; Remove-AUPSecret -Name 'NVD_API_KEY'; Remove-AUPSecret -Name 'SMTP_PASSWORD'
-            Add-AUPGuiLog 'Removed your stored keys.'
-            Update-AUPGuiKeys
-        } } })
+    $c.BtnRemoveKeys.Add_Click({ Invoke-AUPGuiSafely { Remove-AUPGuiKey } })
     $c.AppGrid.Add_SelectionChanged({ Invoke-AUPGuiSafely { Show-AUPGuiDetail } })
     $c.BtnIgnore.Add_Click({ Invoke-AUPGuiSafely { Invoke-AUPGuiIgnoreSelected } })
     $c.ChkShowIgnored.Add_Click({ Invoke-AUPGuiSafely { Update-AUPGuiGrid -SelectIds @(Get-AUPGuiSelectedIds) } })
@@ -1354,7 +2912,18 @@ function Initialize-AUPMainWindow {
         Invoke-AUPGuiSafely { Update-AUPGuiGrid -SelectIds @(Get-AUPGuiSelectedIds) }
     })
     $c.FilterBox.Add_TextChanged({ Invoke-AUPGuiSafely { Update-AUPGuiGrid -SelectIds @(Get-AUPGuiSelectedIds) } })
-    $c.ThemeSwitch.Add_Toggled({ Set-AUPGuiTheme -Dark ([bool]$script:State.Controls.ThemeSwitch.IsOn) })
+    $c.FilterBox.ToolTip = $script:FilterBoxHelp
+    [Windows.Automation.AutomationProperties]::SetHelpText($c.FilterBox, $script:FilterBoxHelp)
+    $c.BtnShowInstructions.Add_Click({ Invoke-AUPGuiSafely { Show-AUPGuiHelpDocument } })
+    $c.BtnHelpBack.Add_Click({ Invoke-AUPGuiSafely { Hide-AUPGuiHelpDocument } })
+    $c.BtnSubmitQuestion.Add_Click({ Invoke-AUPGuiSafely { Submit-AUPGuiQuestion } })
+    $c.ChkShowAnswered.Add_Click({ Invoke-AUPGuiSafely { Update-AUPGuiQuestions } })
+    # Shortcuts: KeyDown bubbles, so an open drop-down or popup handles Esc first
+    $window.Add_KeyDown({
+        param($sender, $eventArgs)
+        $command = Get-AUPGuiShortcut -Key ([string]$eventArgs.Key) -Modifiers ([string][Windows.Input.Keyboard]::Modifiers)
+        if ($command) { Invoke-AUPGuiSafely { if (Invoke-AUPGuiShortcut -Command $command) { $eventArgs.Handled = $true } } }
+    })
 
     $window.Add_Closing({
         param($sender, $eventArgs)
@@ -1364,6 +2933,7 @@ function Initialize-AUPMainWindow {
             }
             else { $eventArgs.Cancel = $true }
         }
+        if (-not $eventArgs.Cancel -and -not (Confirm-AUPGuiDiscardSettings -Doing 'Close the window')) { $eventArgs.Cancel = $true }
     })
 
     $timer = New-Object Windows.Threading.DispatcherTimer
@@ -1371,13 +2941,18 @@ function Initialize-AUPMainWindow {
     $timer.Add_Tick({ Invoke-AUPGuiSafely { Update-AUPGuiJob } })
     $state.Timer = $timer
 
+    # The starting theme is applied before the switch is wired, so starting with -Dark (one
+    # session, e.g. a screenshot) does not save Dark as the user's theme; only a toggle saves
     $savedTheme = (Get-ItemProperty -Path 'HKCU:\Software\AppUpdatePipeline' -Name Theme -ErrorAction SilentlyContinue).Theme
-    $c.ThemeSwitch.IsOn = [bool]($Dark -or $savedTheme -eq 'Dark.Blue')
-    if ($c.ThemeSwitch.IsOn) { [void][ControlzEx.Theming.ThemeManager]::Current.ChangeTheme($window, 'Dark.Blue') }
+    $startDark = [bool]($Dark -or $savedTheme -eq 'Dark.Blue')
+    Set-AUPGuiTheme -Dark $startDark -NoSave
+    $c.ThemeSwitch.IsOn = $startDark
+    $c.ThemeSwitch.Add_Toggled({ Set-AUPGuiTheme -Dark ([bool]$script:State.Controls.ThemeSwitch.IsOn) })
 
     Update-AUPGuiCatalog
     Update-AUPGuiSettingsForm
     Update-AUPGuiKeys
+    Update-AUPGuiHelp
     Update-AUPGuiSharedState
     Add-AUPGuiLog "Data folder: $($state.DataPath) ($($state.Catalog.Apps.Count) app(s)). Signed in as $($state.Role.User) with the $($state.Role.Role) role."
 }

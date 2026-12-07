@@ -207,3 +207,421 @@ Describe 'Run on and column filters' {
         }
     }
 }
+
+Describe 'Command bar and progress (UI-1)' {
+    Import-Module (Join-Path $moduleRoot 'AUP.Core\AUP.Core.psd1')   # Get-AUPProgressId
+    It 'has a window control for every action, and only for known actions' {
+        $controls = Get-AUPGuiActionControls
+        foreach ($action in $controls.Values) { { Get-AUPGuiAction $action } | Should Not Throw }
+        $actions = InModuleScope AUP.Gui { @($script:Actions.Keys) }
+        foreach ($action in $actions) { @($controls.Values) -contains $action | Should Be $true }
+        @($controls.Keys | Where-Object { $_ -notlike 'Btn*' -and $_ -notlike 'Mnu*' }).Count | Should Be 0
+    }
+    It 'puts every action control in the XAML, with the one-app actions in the detail pane' {
+        [xml]$xaml = Get-Content -Raw -Path (Join-Path $moduleRoot 'AUP.Gui\MainWindow.xaml')
+        $names = @($xaml.SelectNodes('//*[@*[local-name()="Name"]]') | ForEach-Object { $_.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml') })
+        foreach ($control in (Get-AUPGuiActionControls).Keys) { $names -contains $control | Should Be $true }
+        $detail = $xaml.SelectSingleNode('//*[@*[local-name()="Name" and .="DetailActions"]]')
+        $inDetail = @($detail.ChildNodes | ForEach-Object { $_.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml') })
+        ($inDetail -join ',') | Should BeExactly 'BtnApprove,BtnOverride,BtnSupersede,BtnPromote'
+    }
+    It 'shows stage progress text and percentage, and nothing once the stage completes' {
+        $record = New-Object System.Management.Automation.ProgressRecord((Get-AUPProgressId), 'Download', '3 of 7: PuTTY')
+        $record.PercentComplete = 28
+        $progress = Format-AUPGuiProgress $record
+        $progress.Text | Should BeExactly 'Download: 3 of 7: PuTTY'
+        $progress.Percent | Should Be 28
+        $record.RecordType = 'Completed'
+        Format-AUPGuiProgress $record | Should BeNullOrEmpty
+        Format-AUPGuiProgress $null | Should BeNullOrEmpty
+    }
+    It 'reads only the stage progress records of a run' {
+        $script = Join-Path $TestDrive 'progress.ps1'
+        Set-Content -Path $script -Encoding ASCII -Value @"
+Import-Module '$((Join-Path $moduleRoot 'AUP.Core\AUP.Core.psd1'))'
+Write-AUPProgress -Activity Check -Index 2 -Count 5 -Item 'Git'
+Write-Progress -Id 1 -Activity 'Web request' -Status 'Reading stream'
+"@
+        $job = Start-AUPGuiJob -ScriptPath $script
+        $deadline = (Get-Date).AddSeconds(60)
+        do { [void](Receive-AUPGuiJob -Job $job); Start-Sleep -Milliseconds 100 } while (-not $job.Completed -and (Get-Date) -lt $deadline)
+        [void](Receive-AUPGuiJob -Job $job)
+        Close-AUPGuiJob $job
+        $job.Progress.Activity | Should BeExactly 'Check'
+        $job.Progress.StatusDescription | Should BeExactly '2 of 5: Git'
+    }
+}
+
+Describe 'Grid rows, presets and summary (UI-2)' {
+    It 'counts pipeline steps only when they are for the latest version' {
+        InModuleScope AUP.Gui {
+            $row = [pscustomobject]@{ Status = 'UpdateAvailable'; Latest = '2.0'; Downloaded = '1.0'; Scan = 'Pass'; Approval = 'Approved'
+                Packaged = '1.0'; Published = '1.0'; Test = 'Passed'; Lab = ''; Promoted = '1.0' }
+            (@(Get-AUPGuiPipelineSteps -Row $row) | Where-Object { $_.State -ne 'Todo' }).Count | Should Be 0
+            (Get-AUPGuiStage -Row $row -Steps @(Get-AUPGuiPipelineSteps -Row $row)).Text | Should BeExactly 'To download'
+        }
+    }
+    It 'names the first step that is stuck or still to do' {
+        InModuleScope AUP.Gui {
+            function Stage([hashtable]$Values) {
+                $base = @{ Status = 'UpdateAvailable'; Latest = '2.0'; Downloaded = '2.0'; Scan = 'Pass'; Approval = 'Not needed'
+                    Packaged = '2.0'; Published = '2.0'; Test = 'Passed'; Lab = ''; Promoted = '2.0' }
+                foreach ($key in $Values.Keys) { $base[$key] = $Values[$key] }
+                $row = [pscustomobject]$base
+                Get-AUPGuiStage -Row $row -Steps @(Get-AUPGuiPipelineSteps -Row $row)
+            }
+            (Stage @{}).Text | Should BeExactly 'Promoted'
+            (Stage @{}).Level | Should BeExactly 'Done'
+            (Stage @{ Scan = 'Blocked' }).Text | Should BeExactly 'Scan blocked'
+            (Stage @{ Scan = 'Blocked' }).Level | Should BeExactly 'Fail'
+            (Stage @{ Approval = 'Needed' }).Text | Should BeExactly 'Needs approval'
+            (Stage @{ Approval = '' }).Text | Should BeExactly 'To analyze'
+            (Stage @{ Test = 'Failed' }).Text | Should BeExactly 'Test failed'
+            (Stage @{ Test = 'Running (Install)' }).Text | Should BeExactly 'Testing'
+            (Stage @{ Published = ''; Test = ''; Lab = 'Failed' }).Text | Should BeExactly 'To publish'
+            (Stage @{ Promoted = '' }).Text | Should BeExactly 'To promote'
+            (Stage @{ Status = 'UpToDate' }).Text | Should BeExactly ''
+        }
+    }
+    It 'adds friendly status, KEV, overdue and attention fields to a status row' {
+        $row = [pscustomobject]@{ Status = 'SourceBroken'; Latest = ''; KEV = $true; Overdue = $false }
+        $out = & (Get-Module AUP.Gui) { param($Row) $Row | ConvertTo-AUPGuiRow } $row
+        $out.StatusText | Should BeExactly 'Source broken'
+        $out.Exploited | Should BeExactly 'Yes'
+        $out.OverdueText | Should BeExactly 'No'
+        $out.Stage | Should BeExactly ''
+        $out.Attention | Should BeExactly 'No'
+        $blank = InModuleScope AUP.Gui { [pscustomobject]@{ Status = ''; KEV = $null; Overdue = $true } | ConvertTo-AUPGuiRow }
+        $blank.StatusText | Should BeExactly 'Not checked'
+        $blank.Exploited | Should BeExactly ''
+        $blank.OverdueText | Should BeExactly 'Yes'
+    }
+    It 'shows the preset columns plus Exclude and App, in grid order' {
+        InModuleScope AUP.Gui {
+            $all = @('Exclude', 'App', 'Id', 'Publisher', 'Deployed', 'Latest', 'Status', 'Pipeline', 'CVEs', 'KEV', 'Downloaded')
+            (Get-AUPGuiPresetColumns -Preset Overview -All $all) -join ',' | Should BeExactly 'Exclude,App,Deployed,Latest,Status,Pipeline,KEV'
+            (Get-AUPGuiPresetColumns -Preset All -All $all).Count | Should Be $all.Count
+            { Get-AUPGuiPresetColumns -Preset Nope -All $all } | Should Throw 'Unknown column preset'
+        }
+    }
+    It 'names only columns the grid has in its presets, and has a control for every chip' {
+        [xml]$xaml = Get-Content -Raw -Path (Join-Path $moduleRoot 'AUP.Gui\MainWindow.xaml')
+        $headers = @($xaml.SelectNodes('//*[local-name()="DataGrid"]//*[@Header]') | ForEach-Object { $_.Header })
+        $names = @($xaml.SelectNodes('//*[@*[local-name()="Name"]]') | ForEach-Object { $_.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml') })
+        & (Get-Module AUP.Gui) {
+            param($Headers, $Names)
+            foreach ($preset in $script:ColumnPresets.Values) { foreach ($column in $preset) { if ($column -ne '*') { $Headers -contains $column | Should Be $true } } }
+            foreach ($column in $script:FixedColumns) { $Headers -contains $column | Should Be $true }
+            foreach ($chip in $script:Chips.Keys) { $Names -contains $chip | Should Be $true }
+        } $headers $names
+    }
+    It 'counts the summary over apps that are not excluded, and toggles chip filters' {
+        InModuleScope AUP.Gui {
+            $rows = @(
+                [pscustomobject]@{ Ignored = $false; StatusText = 'Update available'; Exploited = 'Yes'; OverdueText = 'Yes'; Attention = 'No' }
+                [pscustomobject]@{ Ignored = $false; StatusText = 'Source broken';    Exploited = '';    OverdueText = 'No';  Attention = 'No' }
+                [pscustomobject]@{ Ignored = $true;  StatusText = 'Update available'; Exploited = 'Yes'; OverdueText = 'Yes'; Attention = 'Yes' }
+            )
+            $summary = Get-AUPGuiSummary -Rows $rows
+            $summary.Apps | Should Be 2
+            $summary.ChipUpdates | Should Be 1
+            $summary.ChipKev | Should Be 1
+            $summary.ChipAction | Should Be 0
+            $summary.ChipSource | Should Be 1
+
+            $filters = @{}
+            Set-AUPGuiChipFilter -Name ChipSource -On $true -Filters $filters
+            Test-AUPGuiChipActive -Name ChipSource -Filters $filters | Should Be $true
+            Test-AUPGuiChipActive -Name ChipUpdates -Filters $filters | Should Be $false   # same column, other values
+            (@($rows | Where-Object { Test-AUPGuiRowFilter -Row $_ -Filters $filters })).Count | Should Be 1
+            Set-AUPGuiChipFilter -Name ChipUpdates -On $true -Filters $filters   # replaces the Status filter
+            Test-AUPGuiChipActive -Name ChipSource -Filters $filters | Should Be $false
+            Set-AUPGuiChipFilter -Name ChipUpdates -On $false -Filters $filters
+            $filters.Count | Should Be 0
+        }
+    }
+}
+
+Describe 'Detail pane (UI-3)' {
+    function New-TestApp {
+        $app = New-AUPAppRecord -Id 'app' -AppName 'App' -Publisher 'Pub'
+        $app.State.LatestVersion = '2.0'; $app.State.LatestSource = 'WinGet'; $app.State.Status = 'UpdateAvailable'
+        $app.Analysis = [pscustomobject]@{
+            File = 'C:\setup.exe'; InstallerType = 'NSIS'; PayloadMode = 'Direct'; ProductCode = ''; ProductName = 'App'; ProductVersion = '2.0'
+            Scope = 'Machine'; InstallArgs = '/S'; UninstallArgs = '/S'; UninstallMethod = 'Arp'; SwitchSource = 'Database'; Packageable = $true
+            Detection = [pscustomobject]@{ Type = 'ArpEntry'; DisplayName = 'App*'; Version = '2.0' }; Notes = ''; ForVersion = '2.0'
+        }
+        $app
+    }
+    It 'lists a single error under its stage, not split into letters' {
+        $app = New-TestApp
+        $app.State.DownloadError = 'HTTP 403'
+        $errors = @(Get-AUPAppDetailSections -App $app)[0]
+        $errors.Title | Should BeExactly 'Last errors'
+        $errors.Rows.Count | Should Be 1
+        $errors.Rows[0].Label | Should BeExactly 'Download'
+        $errors.Rows[0].Value | Should BeExactly 'HTTP 403'
+    }
+    It 'shows a check error as a lookup note when a version was still found' {
+        $app = New-TestApp
+        $app.State.LastError = 'Evergreen: no manifest'
+        $sections = @(Get-AUPAppDetailSections -App $app)
+        @($sections | Where-Object { $_.Title -eq 'Last errors' }).Count | Should Be 0
+        $note = @($sections | Where-Object { $_.Title -eq 'Version' })[0].Rows | Where-Object { $_.Label -eq 'Lookup notes' }
+        $note.Value | Should BeExactly 'Evergreen: no manifest'
+        $note.Level | Should BeExactly 'Warn'
+        $app.State.Status = 'NoSourceFound'
+        @(Get-AUPAppDetailSections -App $app)[0].Title | Should BeExactly 'Last errors'
+    }
+    It 'links CVEs to NVD and marks paths and known-exploited ones' {
+        $app = New-TestApp
+        $app.State.DownloadedFile = 'C:\dl\setup.exe'
+        $app.Vulnerability = [pscustomobject]@{ Cpe = 'cpe:2.3:a:v:p'; CpeSource = ''; Status = 'Checked'; DeployedVersion = '1.0'; DeployedCount = 1; MaxCvss = 9.8; MaxEpss = 0.5
+            LatestVersion = '2.0'; FixedCount = 1; LatestCount = 0; Kev = $true; KevIds = @('CVE-2025-1'); CheckedAt = 'now'; Source = 'NVD'
+            Top = @([pscustomobject]@{ Id = 'CVE-2025-1'; Cvss = 9.8; Severity = 'CRITICAL'; Epss = 0.5; Kev = $true }) }
+        $sections = @(Get-AUPAppDetailSections -App $app)
+        $cve = @($sections | Where-Object { $_.Title -eq 'CVEs' })[0].Rows | Where-Object { $_.Kind -eq 'Cve' }
+        $cve.Url | Should BeExactly 'https://nvd.nist.gov/vuln/detail/CVE-2025-1'
+        $cve.Kev | Should Be $true
+        (@($sections | Where-Object { $_.Title -eq 'Download' })[0].Rows | Where-Object { $_.Label -eq 'File' }).Kind | Should BeExactly 'Path'
+        $text = Get-AUPAppDetailText -App $app
+        $text | Should Match '^App'
+        $text | Should Match 'CVE-2025-1:\s+CVSS 9\.8 CRITICAL, EPSS 0\.5, KEV'
+    }
+    It 'enables and highlights the actions the app is waiting for' {
+        InModuleScope AUP.Gui {
+            $app = New-AUPAppRecord -Id 'app' -AppName 'App' -Publisher 'Pub'
+            $fit = Get-AUPGuiAppActions -App $app
+            $fit.Approve.Enabled | Should Be $false
+            $fit.Approve.Why | Should Match 'Run Analyze first'
+            $fit.Override.Enabled | Should Be $false
+            $fit.Supersede.Enabled | Should Be $false
+            $fit.Promote.Enabled | Should Be $false
+
+            $app.Analysis = [pscustomobject]@{
+                File = 'C:\setup.exe'; InstallerType = 'NSIS'; PayloadMode = 'Direct'; ProductCode = ''; ProductName = 'App'; ProductVersion = '2.0'
+                Scope = 'Machine'; InstallArgs = '/S'; UninstallArgs = '/S'; UninstallMethod = 'Arp'; SwitchSource = 'Database'; Packageable = $true
+                Detection = [pscustomobject]@{ Type = 'ArpEntry'; DisplayName = 'App*'; Version = '2.0' }; Notes = ''; ForVersion = '2.0'
+            }
+            $app.Security.Verdict = 'Blocked'; $app.Security.Sha256 = 'AB'
+            $app.State.PublishedName = 'App 2.0'; $app.State.PublishedVersion = '2.0'; $app.Test.Status = 'Passed'
+            $fit = Get-AUPGuiAppActions -App $app
+            $fit.Approve.Enabled | Should Be $true
+            $fit.Approve.Highlight | Should Be $true
+            $fit.Override.Highlight | Should Be $true
+            $fit.Supersede.Enabled | Should Be $true
+            $fit.Promote.Highlight | Should Be $true
+
+            $app.Security.Verdict = 'Pass'
+            (Get-AUPGuiAppActions -App $app).Override.Enabled | Should Be $false
+        }
+    }
+}
+
+Describe 'Settings (UI-4)' {
+    $gui = Get-Module AUP.Gui
+    $settings = [pscustomobject][ordered]@{
+        DefaultArchitecture = 'x64'; Sources = @('WinGet', 'GitHub'); NoIdLookup = $false; ReviewEveryDays = 30
+        SupersedenceMode = 'Manual'; LabVms = @([pscustomobject]@{ Name = 'VM1'; Transport = 'WinRM' }); FutureSetting = 'x'; DataPath = 'C:\d'
+    }
+
+    It 'gives every known setting a friendly label, a known section and unique labels per section' {
+        $fields = & $gui { $script:SettingFields }
+        $groups = & $gui { @($script:SettingGroups.Keys) }
+        foreach ($field in $fields) {
+            $field.Label | Should Not BeNullOrEmpty
+            $groups -contains $field.Group | Should Be $true
+        }
+        foreach ($group in ($fields | Group-Object { $_.Group })) {
+            @($group.Group | ForEach-Object { $_.Label } | Select-Object -Unique).Count | Should Be $group.Count
+        }
+    }
+    It 'labels fields, keeps the key for unknown settings and puts sections in navigation order' {
+        $fields = @(Get-AUPSettingsFields -Settings $settings)
+        ($fields | Where-Object Key -eq 'ReviewEveryDays').Label | Should BeExactly 'Overdue after (days)'
+        ($fields | Where-Object Key -eq 'FutureSetting').Label | Should BeExactly 'FutureSetting'
+        $names = & $gui { param($f) @(Get-AUPGuiSettingGroups -Fields $f | ForEach-Object { $_.Name }) } $fields
+        ($names -join ',') | Should BeExactly 'General,ConfigMgr,Testing,Other'
+    }
+    It 'names the label and the key in errors' {
+        $result = ConvertFrom-AUPSettingsFields -Settings $settings -Values @{ ReviewEveryDays = 'soon' }
+        $result.Errors | Should BeExactly 'Overdue after (days) (ReviewEveryDays) must be a whole number of 0 or more.'
+    }
+    It 'counts only real changes, ignoring spacing the save would drop' {
+        $same = @{ DefaultArchitecture = 'x64'; Sources = 'WinGet ,GitHub'; NoIdLookup = $false; ReviewEveryDays = ' 30 '; FutureSetting = 'x '
+                   LabVms = (ConvertTo-Json -InputObject @($settings.LabVms) -Compress) }
+        $changes = & $gui { param($s, $v) @(Get-AUPSettingsChanges -Settings $s -Values $v) } $settings $same
+        $changes.Count | Should Be 0
+        $changes = & $gui { param($s, $v) @(Get-AUPSettingsChanges -Settings $s -Values $v) } $settings @{ NoIdLookup = $true; Sources = 'WinGet'; ReviewEveryDays = '14' }
+        (($changes | ForEach-Object { $_.Key } | Sort-Object) -join ',') | Should BeExactly 'NoIdLookup,ReviewEveryDays,Sources'
+        ($changes | Where-Object Key -eq 'NoIdLookup').Group | Should BeExactly 'General'
+    }
+    It 'prompts with the changed settings before discarding them' {
+        $one = & $gui { Format-AUPGuiUnsavedSettings -Changes @([pscustomobject]@{ Label = 'Retries' }) -Doing 'Reload the settings' }
+        $one | Should Match 'changed a setting .* Retries\.'
+        $one | Should Match 'Reload the settings and discard the changes\?$'
+        $many = & $gui { Format-AUPGuiUnsavedSettings -Changes @('A', 'B', 'C', 'D', 'E', 'F' | ForEach-Object { [pscustomobject]@{ Label = $_ } }) -Doing 'Close' }
+        $many | Should Match '6 settings .*A, B, C, D and 2 more\.'
+        (& $gui { Format-AUPGuiUnsavedSettings -Changes @() -Doing 'Close' }) | Should BeExactly ''
+    }
+    It 'offers every key the tool stores, BIOS passwords included' {
+        $secretNames = @(Get-AUPSecretNames | ForEach-Object { $_.Name })
+        $keyNames = @(& $gui { $script:KeyFields | ForEach-Object { $_.Name } })
+        (($secretNames | Sort-Object) -join ',') | Should BeExactly (($keyNames | Sort-Object) -join ',')
+        $keyNames -contains 'BIOS_NEW_PASSWORD' | Should Be $true
+    }
+    It 'asks to remove exactly the keys that are stored' {
+        Mock -ModuleName AUP.Gui Get-AUPSecretNames {
+            [pscustomobject]@{ Name = 'GITHUB_TOKEN'; Stored = $true }; [pscustomobject]@{ Name = 'NVD_API_KEY'; Stored = $false }
+            [pscustomobject]@{ Name = 'SMTP_PASSWORD'; Stored = $true }; [pscustomobject]@{ Name = 'BIOS_PASSWORD'; Stored = $true }
+            [pscustomobject]@{ Name = 'BIOS_NEW_PASSWORD'; Stored = $false }
+        }
+        $keys = @(& $gui { Get-AUPGuiKeyFields })
+        ($keys | Where-Object Name -eq 'BIOS_PASSWORD').Stored | Should Be $true
+        $message = & $gui { param($k) Format-AUPGuiRemoveKeys -Keys $k } $keys
+        $message | Should Match '^Remove your stored keys \(GitHub token, SMTP password and BIOS password\)\?'
+        $message | Should Not Match 'NVD'
+        (& $gui { param($k) Format-AUPGuiRemoveKeys -Keys $k } @($keys | Where-Object Name -eq 'NVD_API_KEY')) | Should BeExactly ''
+        (& $gui { param($k) Format-AUPGuiRemoveKeys -Keys $k } @($keys | Where-Object Name -eq 'GITHUB_TOKEN')) | Should Match '^Remove your stored key \(GitHub token\)\?'
+    }
+}
+
+Describe 'Help, theme and shortcuts (UI-5)' {
+    $gui = Get-Module AUP.Gui
+
+    It 'reads headings with GitHub anchors, paragraphs, line breaks, rules, quotes and code' {
+        $md = "# Title`n`nOne line`nsame paragraph.  `nNew line.`n`n## Run on, Force`n## Run on, Force`n---`n> A note`n``````powershell`nGet-Item x`n  indented`n``````"
+        $blocks = @(& $gui { param($t) ConvertFrom-AUPMarkdown -Text $t } $md)
+        ($blocks | ForEach-Object { $_.Type }) -join ',' | Should BeExactly 'Heading,Paragraph,Heading,Heading,Rule,Quote,Code'
+        $blocks[0].Level | Should Be 1
+        $blocks[1].Text | Should BeExactly "One line same paragraph.`nNew line."
+        $blocks[2].Anchor | Should BeExactly 'run-on-force'
+        $blocks[3].Anchor | Should BeExactly 'run-on-force-1'
+        $blocks[5].Text | Should BeExactly 'A note'
+        $blocks[6].Language | Should BeExactly 'powershell'
+        $blocks[6].Text | Should BeExactly "Get-Item x`n  indented"
+    }
+    It 'reads nested bullet and numbered lists with their text' {
+        $md = "1. **Import** first`n2. Then check`n   - nested item`n     continued`n3. Last`n`n- other list"
+        $blocks = @(& $gui { param($t) ConvertFrom-AUPMarkdown -Text $t } $md)
+        $blocks.Count | Should Be 1   # a blank line followed by another item continues the list
+        $items = @($blocks[0].Items)
+        $items.Count | Should Be 5
+        $items[0].Text | Should BeExactly '**Import** first'
+        $items[0].Ordered | Should Be $true
+        $items[2].Level | Should Be 1
+        $items[2].Text | Should BeExactly 'nested item continued'
+        $items[2].Ordered | Should Be $false
+        $items[3].Level | Should Be 0
+    }
+    It 'reads tables, padding short rows and keeping escaped pipes' {
+        $md = "| Key | Action |`n|---|:---:|`n| **F5** | Refresh |`n| a \| b |`n`nAfter"
+        $blocks = @(& $gui { param($t) ConvertFrom-AUPMarkdown -Text $t } $md)
+        $blocks[0].Type | Should BeExactly 'Table'
+        ($blocks[0].Header -join '/') | Should BeExactly 'Key/Action'
+        $blocks[0].Rows.Count | Should Be 2
+        ($blocks[0].Rows[1] -join '/') | Should BeExactly 'a | b/'
+        $blocks[1].Text | Should BeExactly 'After'
+    }
+    It 'splits inline bold, italic, code and links, and leaves underscores inside words alone' {
+        $spans = @(& $gui { ConvertFrom-AUPMarkdownInline -Text 'Set **GITHUB_TOKEN** in `secrets.json`, see [Roles](#roles) or *this* snake_case_word \*not\*' })
+        ($spans | ForEach-Object { "$($_.Kind):$($_.Text):$([int]$_.Bold)$([int]$_.Italic)" }) -join '|' |
+            Should BeExactly 'Text:Set :00|Text:GITHUB_TOKEN:10|Text: in :00|Code:secrets.json:00|Text:, see :00|Link:Roles:00|Text: or :00|Text:this:01|Text: snake_case_word :00|Text:*:00|Text:not:00|Text:*:00'
+        ($spans | Where-Object Kind -eq 'Link').Url | Should BeExactly '#roles'
+        (& $gui { Get-AUPMarkdownAnchor -Text 'Run on, Force and [filters](x)' }) | Should BeExactly 'run-on-force-and-filters'
+    }
+    It 'reads every block of INSTRUCTIONS.md, and every link in it has a target' {
+        $path = Join-Path $PSScriptRoot '..\INSTRUCTIONS.md'
+        $blocks = @(& $gui { param($p) ConvertFrom-AUPMarkdown -Text ([IO.File]::ReadAllText($p)) } $path)
+        @($blocks | Where-Object Type -eq 'Heading').Count | Should BeGreaterThan 15
+        @($blocks | Where-Object Type -eq 'Table').Count | Should BeGreaterThan 5
+        $anchors = @($blocks | Where-Object Type -eq 'Heading' | ForEach-Object { $_.Anchor })
+        $texts = @($blocks | ForEach-Object { $_.Text; $_.Header; @($_.Rows | ForEach-Object { $_ }); @($_.Items | ForEach-Object { $_.Text }) } | Where-Object { $_ })
+        $links = @($texts | ForEach-Object { & $gui { param($t) ConvertFrom-AUPMarkdownInline -Text $t } $_ } | Where-Object Kind -eq 'Link')
+        $links.Count | Should BeGreaterThan 10
+        foreach ($link in $links) {
+            if ($link.Url.StartsWith('#')) { $anchors -contains $link.Url.Substring(1) | Should Be $true }
+            else { Test-Path (Join-Path (Split-Path $path) $link.Url) | Should Be $true }
+        }
+        # ASCII only, as the other repository files
+        [IO.File]::ReadAllText($path) -match '[^\x00-\x7F]' | Should Be $false
+    }
+    It 'keeps button, header, status and row text readable (contrast 4.5:1) in both themes' {
+        $palettes = & $gui { $script:ThemeBrushes }
+        foreach ($theme in 'Light', 'Dark') {
+            $p = $palettes[$theme]
+            foreach ($pair in @('ButtonText/Button', 'ButtonText/ButtonHover', 'ButtonText/ButtonPressed', 'AccentText/Accent', 'AccentText/AccentHover',
+                                'AccentText/AccentPressed', 'GridHeaderText/GridHeader', 'Fail/Row', 'Fail/RowAlt', 'Warn/Row', 'Warn/RowAlt', 'Done/Row', 'Done/RowAlt')) {
+                $fg, $bg = $pair -split '/'
+                $ratio = & $gui { param($a, $b) Get-AUPContrastRatio $a $b } $p["AUP.Brushes.$fg"] $p["AUP.Brushes.$bg"]
+                if ($ratio -lt 4.5) { throw "$theme $pair contrast $ratio" }
+            }
+            # Both palettes set the same brushes
+            (@($p.Keys) -join ',') | Should BeExactly (@($palettes.Light.Keys) -join ',')
+        }
+        (& $gui { Get-AUPContrastRatio '#000000' '#FFFFFF' }) | Should Be 21
+    }
+    It 'maps F5, Ctrl+F and Esc and ignores other keys' {
+        (& $gui { Get-AUPGuiShortcut -Key F5 }) | Should BeExactly 'Refresh'
+        (& $gui { Get-AUPGuiShortcut -Key F -Modifiers Control }) | Should BeExactly 'Find'
+        (& $gui { Get-AUPGuiShortcut -Key Escape }) | Should BeExactly 'Cancel'
+        (& $gui { Get-AUPGuiShortcut -Key F }) | Should BeExactly ''
+        (& $gui { Get-AUPGuiShortcut -Key F -Modifiers 'Control, Shift' }) | Should BeExactly ''
+        (& $gui { Get-AUPGuiShortcut -Key F5 -Modifiers Control }) | Should BeExactly ''
+    }
+    It 'treats [ and ] in the filter box as text and explains the box' {
+        $pattern = & $gui { ConvertTo-AUPGuiFilterPattern -Text 'App [x64]' }
+        'My App [x64] tool' -like $pattern | Should Be $true
+        'My App x tool' -like $pattern | Should Be $false
+        $help = & $gui { $script:FilterBoxHelp }
+        foreach ($word in 'name', 'publisher', 'status', 'column filters', 'Ctrl+F', 'Clear filters') { $help | Should Match ([regex]::Escape($word)) }
+    }
+    It 'has example FAQ entries and the About details from one place' {
+        @(& $gui { Get-AUPGuiFaq }).Count | Should BeGreaterThan 3
+        $info = Get-AUPAppInfo
+        "$($info.Name)|$($info.Author)|$($info.Version)" | Should BeExactly 'AppUpdatePipeline|TSouth|1.0'
+        $info.Date | Should Match '^\d{4}-\d{2}-\d{2}$'
+        (& $gui { Format-AUPGuiQuestionsHeader -Questions @() }) | Should BeExactly 'Submitted questions (none yet)'
+        (& $gui { Format-AUPGuiQuestionsHeader -Questions @([pscustomobject]@{ Status = 'Open' }, [pscustomobject]@{ Status = 'Answered' }, [pscustomobject]@{ Status = 'Open' }) }) |
+            Should BeExactly 'Submitted questions (2 open, 1 answered)'
+    }
+    It 'in the window: -Dark does not save the theme, a toggle does; Help and the instructions render' {
+        $data = Join-Path $TestDrive 'ui5data'
+        New-Item -ItemType Directory -Path $data | Out-Null
+        $check = Join-Path $TestDrive 'ui5-check.ps1'
+        Set-Content -Path $check -Encoding ASCII -Value @"
+foreach (`$name in 'AUP.Shared', 'AUP.Catalog', 'AUP.Gui') { Import-Module "$moduleRoot\`$name\`$name.psd1" -Force }
+& (Get-Module AUP.Gui) {
+    # Record theme saves instead of writing HKCU
+    `$script:Saved = New-Object Collections.Generic.List[string]
+    function script:Set-AUPUserPreference { param(`$Name, `$Value) `$script:Saved.Add("`$Name=`$Value") }
+    Initialize-AUPMainWindow -DataPath '$data' -Dark
+    `$c = `$script:State.Controls
+    "dark=`$(`$c.ThemeSwitch.IsOn) savedAfterStart=`$(`$script:Saved.Count) button=`$(`$script:State.Window.Resources['AUP.Brushes.Button'].Color)"
+    `$c.ThemeSwitch.IsOn = `$false
+    "savedAfterToggle=`$(`$script:Saved -join ',') button=`$(`$script:State.Window.Resources['AUP.Brushes.Button'].Color)"
+    "nav=`$(@(`$c.SettingsNav.Items | ForEach-Object { `$_.Tag })[-2..-1] -join ',')"
+    `$c.SettingsNav.SelectedItem = @(`$c.SettingsNav.Items | Where-Object { `$_.Tag -eq 'Help' })[0]
+    "help=`$(`$c.HelpHost.Visibility) settings=`$(`$c.SettingsScroll.Visibility) about=`$(`$c.AboutName.Text)/`$(`$c.AboutVersion.Text) faq=`$(`$c.FaqPanel.Children.Count)"
+    Show-AUPGuiHelpDocument
+    `$doc = `$c.HelpViewer.Document
+    "doc=`$(`$doc.Blocks.Count) anchors=`$(`$script:State.HelpAnchors.ContainsKey('keyboard-shortcuts')) shown=`$(`$c.HelpDocument.Visibility)"
+    Invoke-AUPGuiHelpLink -Target '#roles'
+    try { Invoke-AUPGuiHelpLink -Target 'file:///c:/windows/notepad.exe' } catch { "refused=`$(`$_.Exception.Message -like 'Only web links*')" }
+    `$script:State.Role = [pscustomobject]@{ Role = 'Viewer'; User = 'CORP\v' }
+    `$c.QuestionBox.Text = 'Where is the log?'
+    Submit-AUPGuiQuestion
+    "questions=`$(@(Get-AUPQuestions -DataPath '$data').Count) header=`$(`$c.QuestionsHeader.Text) box='`$(`$c.QuestionBox.Text)'"
+}
+"@
+        $output = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -STA -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $check 2>&1
+        $text = $output -join "`n"
+        $text | Should Match 'dark=True savedAfterStart=0 button=#FF3A424D'
+        $text | Should Match 'savedAfterToggle=Theme=Light\.Blue button=#FFD6DDE6'
+        $text | Should Match 'nav=Your keys,Help'
+        $text | Should Match 'help=Visible settings=Collapsed about=AppUpdatePipeline/1\.0 faq=12'
+        $text | Should Match 'doc=\d{2,} anchors=True shown=Visible'
+        $text | Should Match 'refused=True'
+        $text | Should Match "questions=1 header=Submitted questions \(1 open, 0 answered\) box=''"
+    }
+}

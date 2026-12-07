@@ -23,6 +23,10 @@
         'Save-AUPSettings'
         'Write-AUPAudit'
         'Get-AUPAuditLog'
+        # Help questions (questions.jsonl)
+        'Add-AUPQuestion'
+        'Get-AUPQuestions'
+        'Set-AUPQuestionAnswered'
         # Records and catalog
         'New-AUPAppRecord'
         'ConvertTo-AUPAppRecord'

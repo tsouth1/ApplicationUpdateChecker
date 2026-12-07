@@ -217,6 +217,7 @@ $script:StageRoles = @{
     BiosStatus = 'Viewer'; BiosProfile = 'Operator'; BiosSimulate = 'Operator'; BiosPackage = 'Admin'; BiosPassword = 'Admin'
     Override = 'Admin'; Approve = 'Admin'; Publish = 'Admin'; Supersede = 'Admin'; Promote = 'Admin'
     Settings = 'Admin'; BreakLock = 'Admin'
+    Question = 'Viewer'; AnswerQuestion = 'Admin'
 }
 
 function Get-AUPStageRole {
@@ -294,6 +295,8 @@ function Get-AUPDataFolderAclCommands {
         @($AdminGroups | ForEach-Object { & $quote "$($_):M" }) +
         @($OperatorGroups + $ViewerGroups | Where-Object { $_ } | ForEach-Object { & $quote "$($_):RX" })
     $settingsPath = Join-Path $DataPath 'settings.json'
+    $questionsPath = Join-Path $DataPath 'questions.jsonl'
+    $viewers = @($ViewerGroups | Where-Object { $_ })
     @(
         "# Review before running. Back up the current ACLs first:"
         "icacls $(& $quote $DataPath) /save $(& $quote (Join-Path $env:TEMP 'AUP-data-acl-backup.txt')) /t /c"
@@ -301,6 +304,11 @@ function Get-AUPDataFolderAclCommands {
         "icacls $(& $quote $DataPath) /inheritance:r /grant:r $($folderGrants -join ' ')"
         "# settings.json: only Admins can change it"
         "icacls $(& $quote $settingsPath) /inheritance:r /grant:r $($settingsGrants -join ' ')"
+        if ($viewers) {
+            "# questions.jsonl (Help > FAQ): Viewers may add questions (append only), not change earlier lines"
+            "if (-not (Test-Path -LiteralPath $(& $quote $questionsPath))) { New-Item -ItemType File -Path $(& $quote $questionsPath) | Out-Null }"
+            "icacls $(& $quote $questionsPath) /grant $(@($viewers | ForEach-Object { & $quote "$($_):(RX,AD)" }) -join ' ')"
+        }
         "# Roll back with: icacls $(& $quote (Split-Path -Parent $DataPath)) /restore $(& $quote (Join-Path $env:TEMP 'AUP-data-acl-backup.txt'))"
     )
 }
@@ -384,7 +392,16 @@ function Import-AUPSecrets {
 
 #endregion
 
-#region Default data folder
+#region Default data folder and per-user preferences
+
+function Set-AUPUserPreference {
+    # Writes one per-user value under HKCU\Software\AppUpdatePipeline (data folder, theme, grid
+    # view). The key is created only when missing: New-Item -Force on an existing registry key
+    # recreates it empty, which would drop the other values.
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][AllowEmptyString()][string]$Value)
+    if (-not (Test-Path -Path $script:RegistryKey)) { New-Item -Path $script:RegistryKey | Out-Null }
+    Set-ItemProperty -Path $script:RegistryKey -Name $Name -Value $Value
+}
 
 function Get-AUPDefaultDataPath {
     # The data folder this user chose (HKCU), or ''
@@ -397,8 +414,7 @@ function Set-AUPDefaultDataPath {
     param([AllowEmptyString()][string]$DataPath)
     if ($DataPath) {
         if (-not (Test-Path -LiteralPath $DataPath)) { throw "Data folder not found: $DataPath" }
-        New-Item -Path $script:RegistryKey -Force | Out-Null
-        Set-ItemProperty -Path $script:RegistryKey -Name 'DataPath' -Value $DataPath
+        Set-AUPUserPreference -Name 'DataPath' -Value $DataPath
     }
     else {
         Remove-ItemProperty -Path $script:RegistryKey -Name 'DataPath' -ErrorAction SilentlyContinue
