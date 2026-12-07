@@ -579,8 +579,13 @@ Describe 'Help, theme and shortcuts (UI-5)' {
     It 'has example FAQ entries and the About details from one place' {
         @(& $gui { Get-AUPGuiFaq }).Count | Should BeGreaterThan 3
         $info = Get-AUPAppInfo
-        "$($info.Name)|$($info.Author)|$($info.Version)" | Should BeExactly 'AppUpdatePipeline|TSouth|1.0'
+        "$($info.Name)|$($info.Author)" | Should BeExactly 'AppUpdatePipeline|TSouth'
+        $info.Version | Should Match '^\d+\.\d+\.\d+$'
         $info.Date | Should Match '^\d{4}-\d{2}-\d{2}$'
+        # Every module manifest carries the release version shown in About
+        foreach ($manifest in Get-ChildItem (Join-Path $PSScriptRoot '..\Modules') -Recurse -Filter '*.psd1') {
+            (Import-PowerShellDataFile $manifest.FullName).ModuleVersion | Should BeExactly $info.Version
+        }
         (& $gui { Format-AUPGuiQuestionsHeader -Questions @() }) | Should BeExactly 'Submitted questions (none yet)'
         (& $gui { Format-AUPGuiQuestionsHeader -Questions @([pscustomobject]@{ Status = 'Open' }, [pscustomobject]@{ Status = 'Answered' }, [pscustomobject]@{ Status = 'Open' }) }) |
             Should BeExactly 'Submitted questions (2 open, 1 answered)'
@@ -619,7 +624,7 @@ foreach (`$name in 'AUP.Shared', 'AUP.Catalog', 'AUP.Gui') { Import-Module "$mod
         $text | Should Match 'dark=True savedAfterStart=0 button=#FF3A424D'
         $text | Should Match 'savedAfterToggle=Theme=Light\.Blue button=#FFD6DDE6'
         $text | Should Match 'nav=Your keys,Help'
-        $text | Should Match 'help=Visible settings=Collapsed about=AppUpdatePipeline/1\.0 faq=12'
+        $text | Should Match 'help=Visible settings=Collapsed about=AppUpdatePipeline/\d+\.\d+\.\d+ faq=12'
         $text | Should Match 'doc=\d{2,} anchors=True shown=Visible'
         $text | Should Match 'refused=True'
         $text | Should Match "questions=1 header=Submitted questions \(1 open, 0 answered\) box=''"

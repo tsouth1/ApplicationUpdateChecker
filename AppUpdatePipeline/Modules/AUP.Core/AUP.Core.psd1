@@ -1,6 +1,6 @@
 @{
     RootModule        = 'AUP.Core.psm1'
-    ModuleVersion     = '0.1.0'
+    ModuleVersion     = '0.1.1'
     GUID              = '3f6b0d2e-8a41-4c7e-9b1f-2d5a7c9e0a11'
     Author            = 'ApplicationUpdateChecker'
     Description       = 'AppUpdatePipeline shared helpers: logging, version comparison, name matching, module installation.'

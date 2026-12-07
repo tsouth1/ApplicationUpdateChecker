@@ -46,8 +46,8 @@ function Get-AUPAppInfo {
     [pscustomobject]@{
         Name    = 'AppUpdatePipeline'
         Author  = 'TSouth'
-        Version = '1.0'
-        Date    = '2026-12-06'
+        Version = '0.1.1'
+        Date    = '2026-12-07'
     }
 }
 

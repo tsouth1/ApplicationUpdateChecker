@@ -1,6 +1,6 @@
 @{
     RootModule        = 'AUP.Catalog.psm1'
-    ModuleVersion     = '0.1.0'
+    ModuleVersion     = '0.1.1'
     GUID              = 'e2a6f8c3-71b4-4d09-b5e7-4c8d2f1a9b63'
     Author            = 'ApplicationUpdateChecker'
     Description       = 'AppUpdatePipeline application catalog: storage, settings, audit log, and the catalog-driven check, download, scan, analyze and package stages.'
