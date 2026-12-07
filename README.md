@@ -44,15 +44,17 @@ Both scripts are thin wrappers over the modules in `AppUpdatePipeline\Modules`. 
 - **Confirmation:** Lab test, Publish, Test and Promote ask before changing ConfigMgr or lab machines. Approve shows the switches, uninstall and detection being approved.
 - **Settings tab:** one section at a time (General, Folders, ConfigMgr, Testing, Shared mode, Reminders, CVE, Drivers hub, BIOS hub, Your keys, Help), picked from a list on the left. Settings have plain names, with the setting key as a tooltip, help text and validation. Changed settings are marked, with a count next to **Save settings**, and you are asked before unsaved changes are discarded. Save writes only the settings you changed, so a change someone else saved to another setting is kept. **Your keys** holds the GitHub token, NVD API key, SMTP password and the two BIOS passwords, each with its own **Remove**. There are also **Test ConfigMgr connection** and **Test internet access** buttons.
 - **Help:** under Settings > Help. **Open instructions** shows `AppUpdatePipeline\INSTRUCTIONS.md` (a guide to every part of the window) inside the window, with working links between sections. The **FAQ** answers common questions. **Ask a question** saves a question with your name and the time to `questions.jsonl` in the data folder, where everyone using that folder can read it and an Admin can mark it answered. **About** shows the version.
+- **Drivers tab:** the drivers hub's models (`drivers.json`) with their status, the latest pack and the next step (To download, To package, Packaged). **Models** imports them from ConfigMgr hardware inventory or adds one by make, model and system ID; **Check**, **Download** and **Package...** run `Invoke-AUPDriverHub.ps1` in the background like the app stages, on all models or the selected ones. The detail pane shows the model, the latest pack, the download and the package.
+- **BIOS tab:** the BIOS hub's profiles (`bios.json`) with vendor, version, settings and package status. **Add profile...** takes a profile JSON or a `Get-BiosSettings.ps1` export; **Simulate** shows what each profile would set without touching a BIOS and proves no password reaches the output; **Package...** builds and publishes the packages; **Passwords** previews, sets or removes the masked collection variables with your stored BIOS passwords. The detail pane lists the settings and says whether your BIOS passwords are stored and the collection is set. Both tabs follow the same roles as the command line.
 - **Audit log tab:** the latest 1,000 audit entries.
 - **Theme:** light or dark, remembered per user. Buttons, banded grid rows and status colours follow the theme, with readable contrast in both.
-- **Keyboard and accessibility:** **F5** refreshes, **Ctrl+F** goes to the filter box, **Esc** empties the filter box or, outside it, cancels the running stage (after asking). Every control has a name for screen readers, and nothing is shown by colour alone: statuses are words, pipeline steps have different shapes, an active chip has a tick and changed settings have a dot.
+- **Keyboard and accessibility:** **F5** refreshes (catalog, models and profiles), **Ctrl+F** goes to the filter box, **Esc** empties the filter box or, outside it, cancels the running stage (after asking). Every control has a name for screen readers, and nothing is shown by colour alone: statuses are words, pipeline steps have different shapes, an active chip has a tick and changed settings have a dot.
 
 The window runs in Windows PowerShell 5.1. Started from PowerShell 7, it restarts itself in `powershell.exe -STA`. It uses the MahApps.Metro, ControlzEx and Xaml.Behaviors DLLs in `AppUpdatePipeline\Lib`.
 
 #### Screenshots
 
-These come from a demo catalog of seven real apps, run through Check, CVE check, Download, Scan, Analyze and Package with live data, on 2026-12-04; the window was captured again on 2026-12-06 for the current layout. Nothing was published to ConfigMgr, so the Published, Lab, Test and Promoted columns are empty and every app is at "To publish". The drivers and BIOS hubs are command-line only, so their settings appear on the Settings tab.
+These come from a demo catalog of seven real apps, run through Check, CVE check, Download, Scan, Analyze and Package with live data, on 2026-12-04; the window was captured again on 2026-12-06 for the current layout. Nothing was published to ConfigMgr, so the Published, Lab, Test and Promoted columns are empty and every app is at "To publish". The Drivers and BIOS tabs come from five real models checked against the vendor catalogs and the three example BIOS profiles, on 2026-12-06; their packages are the lab packages made in phases 10 and 11.
 
 **The catalog.** The Overview shows each app's deployed and latest version, status, the highest CVSS score, a KEV badge when a CVE is known to be exploited, and the Pipeline dots with the next step. The chips count updates, known-exploited apps and apps that need action. The unsigned 7-Zip MSI is held at *Scan: review* (a triangle, not a dot), and the detail pane highlights **Override scan...**, the action it is waiting for.
 
@@ -107,6 +109,14 @@ These come from a demo catalog of seven real apps, run through Check, CVE check,
 **Audit log.** Every change is listed with time, user, action, app and detail. The entries include approvals and the Git scan override, with its reason.
 
 ![Audit log with check, package, switch confirmation and scan override entries](docs/screenshots/audit-log.png)
+
+**Drivers tab.** Five models checked against the Dell, HP and Lenovo catalogs through the window. The Dell Pro 14 is up to date with the package made in the lab; the made-up HP model has no pack, which the detail pane explains.
+
+![Drivers tab: five models with status, next step, latest pack and release date, the Dell Pro 14 packaged, and the Check log](docs/screenshots/drivers-hub.png)
+
+**BIOS tab.** The three example profiles, each packaged in the lab. The detail pane lists the Dell profile's settings, its package with the signed cctk.exe version, and the password variables.
+
+![BIOS tab: Dell, HP and Lenovo baseline profiles, all packaged, with the Dell profile's details](docs/screenshots/bios-hub.png)
 
 **Dark theme.** Remembered per user.
 

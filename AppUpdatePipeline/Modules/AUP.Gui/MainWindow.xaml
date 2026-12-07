@@ -235,6 +235,8 @@
                     <Trigger Property="Text" Value="Update available"><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
                     <Trigger Property="Text" Value="Up to date"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Done}" /></Trigger>
                     <Trigger Property="Text" Value="Not checked"><Setter Property="Opacity" Value="0.6" /></Trigger>
+                    <Trigger Property="Text" Value="No pack found"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Warn}" /></Trigger>
+                    <Trigger Property="Text" Value="Check failed"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Fail}" /><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
                     <Trigger Property="Text" Value="SourceBroken"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Fail}" /><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
                     <Trigger Property="Text" Value="Blocked"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Fail}" /><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
                     <Trigger Property="Text" Value="Failed"><Setter Property="Foreground" Value="{DynamicResource AUP.Brushes.Fail}" /><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
@@ -513,6 +515,133 @@
                                         <Button x:Name="BtnSaveRecipe" Grid.Row="12" Grid.Column="1" Content="Save recipe" HorizontalAlignment="Left" Margin="0,6,0,0" Style="{StaticResource AccentButton}" />
                                     </Grid>
                                 </GroupBox>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+                </DockPanel>
+            </TabItem>
+
+            <!-- Drivers hub (UI-6): runs Invoke-AUPDriverHub.ps1 like the app stages run the CLI -->
+            <TabItem x:Name="DriversTab" Header="Drivers">
+                <DockPanel Margin="0,8,0,0">
+                    <StackPanel DockPanel.Dock="Top">
+                        <DockPanel LastChildFill="False">
+                            <Button x:Name="BtnDriversRefresh" DockPanel.Dock="Right" Content="Refresh" Style="{StaticResource ActionButton}" Margin="6,0,0,6" ToolTip="Reload drivers.json from the data folder (F5)" />
+                            <WrapPanel DockPanel.Dock="Left">
+                                <Controls:DropDownButton x:Name="DdDriverModels" Content="Models" Style="{StaticResource CommandMenu}" ToolTip="Add the hardware models to track">
+                                    <Controls:DropDownButton.Items>
+                                        <MenuItem x:Name="MnuDriverImport" Header="Import from ConfigMgr" ToolTip="Add the Dell, HP and Lenovo models in the site's hardware inventory, with device counts" />
+                                        <MenuItem x:Name="MnuDriverAdd" Header="Add model..." ToolTip="Add one model by make, model name and system ID" />
+                                    </Controls:DropDownButton.Items>
+                                </Controls:DropDownButton>
+                                <Rectangle Style="{StaticResource GroupDivider}" />
+                                <TextBlock Text="Prepare" Style="{StaticResource GroupLabel}" />
+                                <Button x:Name="BtnDriverCheck" Content="Check" Style="{StaticResource ActionButton}" ToolTip="Find each model's current driver pack in the vendor's signed catalog (nothing is downloaded)" />
+                                <Button x:Name="BtnDriverDownload" Content="Download" Style="{StaticResource ActionButton}" ToolTip="Download the packs of models with an update; the vendor hash and signature are checked" />
+                                <Rectangle Style="{StaticResource GroupDivider}" />
+                                <TextBlock Text="Deliver" Style="{StaticResource GroupLabel}" />
+                                <Button x:Name="BtnDriverPackage" Content="Package..." Style="{StaticResource ActionButton}" ToolTip="Extract the downloaded packs and create the driver packages in ConfigMgr" />
+                            </WrapPanel>
+                        </DockPanel>
+                        <WrapPanel Margin="0,2,0,2">
+                            <TextBlock Text="Run on" Margin="0,0,6,6" VerticalAlignment="Center" />
+                            <ComboBox x:Name="DriverRunScope" AutomationProperties.Name="Run driver stages on" Width="160" Margin="0,0,10,6" VerticalAlignment="Center" ToolTip="All models: those the stage applies to (e.g. Download only takes models with an update). Selected models: only those, even when up to date." />
+                            <CheckBox x:Name="ChkDriverForce" Content="Force" Margin="0,0,6,6" VerticalAlignment="Center" ToolTip="Download a pack again even when it is already downloaded" />
+                            <Rectangle Style="{StaticResource GroupDivider}" />
+                            <TextBlock x:Name="DriverOsText" Margin="0,0,6,6" VerticalAlignment="Center" Opacity="0.8" ToolTip="Set on the Settings tab, Drivers hub section" />
+                        </WrapPanel>
+                        <TextBlock x:Name="DriverSummary" Margin="2,2,0,8" FontWeight="SemiBold" AutomationProperties.Name="Drivers summary" />
+                    </StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="5" />
+                            <ColumnDefinition Width="420" MinWidth="260" />
+                        </Grid.ColumnDefinitions>
+                        <DataGrid x:Name="DriverGrid" Grid.Column="0" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Extended"
+                                  CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="None" AutomationProperties.Name="Driver models" AlternationCount="2" RowStyle="{StaticResource BandedRow}" ColumnHeaderStyle="{StaticResource BandedHeader}">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Make" Binding="{Binding Make}" />
+                                <DataGridTextColumn Header="Model" Binding="{Binding Model}" FontWeight="SemiBold" />
+                                <DataGridTextColumn Header="OS" Binding="{Binding Os}" />
+                                <DataGridTextColumn Header="Devices" Binding="{Binding Devices}" />
+                                <DataGridTextColumn Header="Status" Binding="{Binding StatusText}" ElementStyle="{StaticResource StatusCell}" />
+                                <DataGridTextColumn Header="Next step" Binding="{Binding Stage}" ElementStyle="{StaticResource StageText}" />
+                                <DataGridTextColumn Header="Latest pack" Binding="{Binding Latest}" MaxWidth="230" />
+                                <DataGridTextColumn Header="Released" Binding="{Binding Released}" />
+                                <DataGridTextColumn Header="Size (MB)" Binding="{Binding SizeMB}" />
+                                <DataGridTextColumn Header="Downloaded" Binding="{Binding Downloaded}" />
+                                <DataGridTextColumn Header="Packaged" Binding="{Binding Packaged}" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                        <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" />
+                        <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
+                            <StackPanel Margin="8,0,0,0" AutomationProperties.Name="Driver model details">
+                                <TextBlock x:Name="DriverDetailTitle" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Text="Select a model" />
+                                <TextBlock x:Name="DriverDetailSubtitle" TextWrapping="Wrap" Opacity="0.75" Margin="0,0,0,8" />
+                                <StackPanel x:Name="DriverDetailPanel" />
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+                </DockPanel>
+            </TabItem>
+
+            <!-- BIOS hub (UI-6): runs Invoke-AUPBiosHub.ps1 -->
+            <TabItem x:Name="BiosTab" Header="BIOS">
+                <DockPanel Margin="0,8,0,0">
+                    <StackPanel DockPanel.Dock="Top">
+                        <DockPanel LastChildFill="False">
+                            <Button x:Name="BtnBiosRefresh" DockPanel.Dock="Right" Content="Refresh" Style="{StaticResource ActionButton}" Margin="6,0,0,6" ToolTip="Reload bios.json from the data folder (F5)" />
+                            <WrapPanel DockPanel.Dock="Left">
+                                <Button x:Name="BtnBiosProfile" Content="Add profile..." Style="{StaticResource ActionButton}" ToolTip="Add or update a profile from a profile JSON file or a Get-BiosSettings.ps1 export of a reference device. A changed profile gets the next version." />
+                                <Rectangle Style="{StaticResource GroupDivider}" />
+                                <TextBlock Text="Prepare" Style="{StaticResource GroupLabel}" />
+                                <Button x:Name="BtnBiosSimulate" Content="Simulate" Style="{StaticResource ActionButton}" ToolTip="Build each profile's package in a temp folder and run it with -Simulate as that vendor and as another vendor, with dummy passwords: shows every change and proves no password reaches the output or log. Nothing touches a BIOS." />
+                                <Rectangle Style="{StaticResource GroupDivider}" />
+                                <TextBlock Text="Deliver" Style="{StaticResource GroupLabel}" />
+                                <Button x:Name="BtnBiosPackage" Content="Package..." Style="{StaticResource ActionButton}" ToolTip="Build the packages (Dell: signed cctk.exe), check them for your stored passwords, create them in ConfigMgr and distribute them" />
+                                <Controls:DropDownButton x:Name="DdBiosPasswords" Content="Passwords" Style="{StaticResource CommandMenu}" ToolTip="The masked collection variables that give task sequences the BIOS passwords">
+                                    <Controls:DropDownButton.Items>
+                                        <MenuItem x:Name="MnuBiosPasswordPreview" Header="Preview (no change)" ToolTip="Show what Set would change on the collection, without changing it" />
+                                        <MenuItem x:Name="MnuBiosPasswordSet" Header="Set on collection..." ToolTip="Write your stored BIOS passwords (Settings, Your keys) to the BIOS password collection as masked variables" />
+                                        <MenuItem x:Name="MnuBiosPasswordRemove" Header="Remove from collection..." ToolTip="Delete the password variables from the collection" />
+                                    </Controls:DropDownButton.Items>
+                                </Controls:DropDownButton>
+                            </WrapPanel>
+                        </DockPanel>
+                        <WrapPanel Margin="0,2,0,2">
+                            <TextBlock Text="Run on" Margin="0,0,6,6" VerticalAlignment="Center" />
+                            <ComboBox x:Name="BiosRunScope" AutomationProperties.Name="Run BIOS stages on" Width="160" Margin="0,0,10,6" VerticalAlignment="Center" ToolTip="All profiles: Package takes only new or changed ones. Selected profiles: only those, and Package builds them again." />
+                            <Rectangle Style="{StaticResource GroupDivider}" />
+                            <TextBlock x:Name="BiosCollectionText" Margin="0,0,6,6" VerticalAlignment="Center" Opacity="0.8" ToolTip="Set on the Settings tab, BIOS hub section" />
+                        </WrapPanel>
+                        <TextBlock x:Name="BiosSummary" Margin="2,2,0,8" FontWeight="SemiBold" AutomationProperties.Name="BIOS summary" />
+                    </StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="5" />
+                            <ColumnDefinition Width="460" MinWidth="260" />
+                        </Grid.ColumnDefinitions>
+                        <DataGrid x:Name="BiosGrid" Grid.Column="0" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Extended"
+                                  CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="None" AutomationProperties.Name="BIOS profiles" AlternationCount="2" RowStyle="{StaticResource BandedRow}" ColumnHeaderStyle="{StaticResource BandedHeader}">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Profile" Binding="{Binding Name}" FontWeight="SemiBold" />
+                                <DataGridTextColumn Header="Vendor" Binding="{Binding Vendor}" />
+                                <DataGridTextColumn Header="Version" Binding="{Binding Version}" />
+                                <DataGridTextColumn Header="Settings" Binding="{Binding SettingCount}" />
+                                <DataGridTextColumn Header="Password" Binding="{Binding Password}" />
+                                <DataGridTextColumn Header="Status" Binding="{Binding Stage}" ElementStyle="{StaticResource StageText}" />
+                                <DataGridTextColumn Header="Package" Binding="{Binding Packaged}" />
+                                <DataGridTextColumn Header="Changed (UTC)" Binding="{Binding Changed}" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                        <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" />
+                        <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
+                            <StackPanel Margin="8,0,0,0" AutomationProperties.Name="BIOS profile details">
+                                <TextBlock x:Name="BiosDetailTitle" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Text="Select a profile" />
+                                <TextBlock x:Name="BiosDetailSubtitle" TextWrapping="Wrap" Opacity="0.75" Margin="0,0,0,8" />
+                                <StackPanel x:Name="BiosDetailPanel" />
                             </StackPanel>
                         </ScrollViewer>
                     </Grid>

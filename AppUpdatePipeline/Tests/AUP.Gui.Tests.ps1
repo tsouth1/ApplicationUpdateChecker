@@ -625,3 +625,151 @@ foreach (`$name in 'AUP.Shared', 'AUP.Catalog', 'AUP.Gui') { Import-Module "$mod
         $text | Should Match "questions=1 header=Submitted questions \(1 open, 0 answered\) box=''"
     }
 }
+
+Describe 'Drivers and BIOS tabs (UI-6)' {
+    $gui = Get-Module AUP.Gui
+    # A driver model as drivers.json holds it, in a given state
+    function New-Model([string]$Status = '', [string]$Latest = '', [string]$Downloaded = '', [string]$Packaged = '', [string]$Err = '', [string]$Model = 'Latitude 5440') {
+        [pscustomobject]@{
+            Id = 'dell-latitude-5440-windows11'; Make = 'Dell'; Model = $Model; SystemIds = @('0C04'); Os = 'Windows11'; OsRelease = '24H2'; Arch = 'x64'
+            Enabled = $true; Devices = 12; Source = 'ConfigMgr'; Status = $Status; Error = $Err
+            Latest = $(if ($Latest) { [pscustomobject]@{ ReleaseId = $Latest; Version = 'A14'; Released = '2026-05-25'; Size = 2136MB; OsRelease = '24H2'; Name = 'pack'; Url = 'https://example.invalid/p.exe' } })
+            Download = $(if ($Downloaded) { [pscustomobject]@{ ReleaseId = $Downloaded; File = 'C:\d\p.exe'; At = '2026-12-06T10:00:00Z' } })
+            Package = $(if ($Packaged) { [pscustomobject]@{ ReleaseId = $Packaged; Mode = 'Package'; PackageId = 'CHQ00026'; Name = 'Drivers - Dell Latitude 5440'; Source = '\\s\d'; InfCount = 101; Distributed = $true; At = '2026-12-06T11:00:00Z' } })
+        }
+    }
+    function New-Profile([int]$Version = 1, [int]$PackagedVersion = 0, [switch]$ChangePassword) {
+        [pscustomobject]@{
+            Id = 'dell-baseline'; Name = 'Baseline'; Vendor = 'Dell'; Description = ''; Version = $Version; ChangePassword = [bool]$ChangePassword
+            Settings = @([pscustomobject]@{ Name = 'SecureBoot'; Value = 'Enabled' }, [pscustomobject]@{ Name = 'WakeOnLan'; Value = 'Disabled' })
+            Package = $(if ($PackagedVersion) { [pscustomobject]@{ Version = $PackagedVersion; PackageId = 'CHQ00029'; Name = 'BIOS - Dell - Baseline v1'; Source = '\\s\b'; CctkVersion = '5.2.1.16'; Distributed = $true; At = '2026-12-04T23:10:00Z' } })
+            Changed = '2026-12-06T10:00:00Z'
+        }
+    }
+
+    It 'runs the hub actions with the hub scripts, on -ModelId and -ProfileId' {
+        $paths = & $gui { $script:ScriptPaths }
+        foreach ($name in 'Drivers', 'Bios') { Test-Path -LiteralPath $paths[$name] | Should Be $true }
+        (Get-AUPGuiAction DriverCheck).Script | Should BeExactly 'Drivers'
+        (Get-AUPGuiAction BiosSimulate).Script | Should BeExactly 'Bios'
+        (Get-AUPGuiAction Check).Script | Should BeExactly 'App'
+        $all = ConvertTo-AUPGuiParameters -Action DriverCheck -SelectedIds @('m1')
+        $all.ContainsKey('ModelId') | Should Be $false
+        (ConvertTo-AUPGuiParameters -Action DriverDownload -SelectedIds @('m1', 'm2') -Scope Selected).ModelId -join ',' | Should BeExactly 'm1,m2'
+        (ConvertTo-AUPGuiParameters -Action BiosPackage -SelectedIds @('p1') -Scope Selected).ProfileId | Should BeExactly 'p1'
+        { ConvertTo-AUPGuiParameters -Action DriverCheck -Scope Selected } | Should Throw "'Run on: Selected models' is chosen, but no model is selected."
+        # Visible (filters) is for apps only
+        (ConvertTo-AUPGuiParameters -Action DriverCheck -Scope Visible -Filtered -VisibleIds @('x')).ContainsKey('AppFilter') | Should Be $false
+    }
+    It 'passes Force to the drivers hub but never to the BIOS hub, and the password switches' {
+        (ConvertTo-AUPGuiParameters -Action DriverDownload -Force).Force | Should Be $true
+        (ConvertTo-AUPGuiParameters -Action BiosSimulate -Force).ContainsKey('Force') | Should Be $false
+        (ConvertTo-AUPGuiParameters -Action DriverImport).FromSccm | Should Be $true
+        (ConvertTo-AUPGuiParameters -Action BiosPasswordPreview).WhatIf | Should Be $true
+        (ConvertTo-AUPGuiParameters -Action BiosPasswordRemove).RemovePassword | Should Be $true
+        $set = ConvertTo-AUPGuiParameters -Action BiosPasswordSet
+        $set.ContainsKey('WhatIf') -or $set.ContainsKey('RemovePassword') | Should Be $false
+        (Get-AUPGuiAction BiosPasswordSet).Confirm | Should Match '\{BiosPasswordCollection\}'
+        (Get-AUPGuiAction DriverPackage).Confirm | Should Match '\{DriverSourceShare\}'
+    }
+    It 'gates the hub actions by the hub roles' {
+        Test-AUPGuiActionAllowed -Name DriverCheck -Role Viewer | Should Be $false
+        Test-AUPGuiActionAllowed -Name DriverAdd -Role Operator | Should Be $true
+        Test-AUPGuiActionAllowed -Name DriverPackage -Role Operator | Should Be $false
+        Test-AUPGuiActionAllowed -Name BiosSimulate -Role Operator | Should Be $true
+        Test-AUPGuiActionAllowed -Name BiosPackage -Role Operator | Should Be $false
+        foreach ($name in 'BiosPasswordPreview', 'BiosPasswordSet', 'BiosPasswordRemove') {
+            Test-AUPGuiActionAllowed -Name $name -Role Operator | Should Be $false
+            Test-AUPGuiActionAllowed -Name $name -Role Admin | Should Be $true
+        }
+    }
+    It 'puts the Drivers and BIOS tabs after Applications, with their actions' {
+        [xml]$xaml = Get-Content -Raw -Path (Join-Path $moduleRoot 'AUP.Gui\MainWindow.xaml')
+        $headers = @($xaml.SelectNodes('//*[local-name()="TabItem"]') | ForEach-Object { $_.Header })
+        ($headers -join ',') | Should BeExactly 'Applications,Drivers,BIOS,Settings,Audit log'
+        $controls = Get-AUPGuiActionControls
+        foreach ($name in 'MnuDriverImport', 'MnuDriverAdd', 'BtnDriverCheck', 'BtnDriverDownload', 'BtnDriverPackage', 'BtnBiosProfile', 'BtnBiosSimulate', 'BtnBiosPackage', 'MnuBiosPasswordSet') {
+            $controls.Contains($name) | Should Be $true
+        }
+    }
+    It 'shows each driver model state as a status and a next step' {
+        $rows = & $gui {
+            param($models) $models | ConvertTo-AUPGuiDriverRow
+        } @(
+            (New-Model)
+            (New-Model -Status UpdateAvailable -Latest '3M32T')
+            (New-Model -Status UpdateAvailable -Latest '3M32T' -Downloaded '3M32T')
+            (New-Model -Status UpdateAvailable -Latest '3M32T' -Downloaded '3M32T' -Err 'Access denied')
+            (New-Model -Status UpdateAvailable -Latest '3M32T' -Err 'Hash mismatch')
+            (New-Model -Status UpToDate -Latest '3M32T' -Downloaded '3M32T' -Packaged '3M32T')
+            (New-Model -Status NoPack -Err 'No Windows11 x64 pack')
+            (New-Model -Status Failed -Err 'Dell catalog not available')
+        )
+        ($rows | ForEach-Object { "$($_.StatusText)/$($_.Stage)/$($_.StageLevel)" }) -join '|' | Should BeExactly (
+            'Not checked/To check/|Update available/To download/|Update available/To package/|Update available/Package failed/Fail|' +
+            'Update available/Download failed/Fail|Up to date/Packaged/Done|No pack found/No pack for this model/Warn|Check failed/Check failed/Fail')
+        $rows[5].Packaged | Should BeExactly '3M32T (CHQ00026)'
+        $rows[1].SizeMB | Should Be 2136
+        $rows[1].Os | Should BeExactly 'Windows 11 24H2'
+        $rows[1].Latest | Should BeExactly '3M32T A14'
+    }
+    It 'sums the models up and names a model without the make twice' {
+        & $gui { Format-AUPGuiDriverSummary -Rows @() } | Should Match '^No models yet'
+        $text = & $gui {
+            param($models) Format-AUPGuiDriverSummary -Rows @($models | ConvertTo-AUPGuiDriverRow)
+        } @((New-Model -Status UpdateAvailable -Latest 'a'), (New-Model -Status NoPack), (New-Model -Status Failed), (New-Model))
+        $text | Should BeExactly "4 model(s) on 48 device(s)  $([char]0x00B7)  1 with an update  $([char]0x00B7)  1 without a pack  $([char]0x00B7)  1 with a failed step  $([char]0x00B7)  1 not checked"
+        & $gui { param($m) Format-AUPGuiModelName -Model $m } (New-Model -Model 'Dell Pro 14 PC14255') | Should BeExactly 'Dell Pro 14 PC14255'
+        & $gui { param($m) Format-AUPGuiModelName -Model $m } (New-Model) | Should BeExactly 'Dell Latitude 5440'
+    }
+    It 'puts a failed step first in the model details, and a missing pack as a note' {
+        $failed = & $gui { param($m) Get-AUPDriverDetailSections -Model $m } (New-Model -Status UpdateAvailable -Latest 'a' -Err 'Hash mismatch')
+        $failed[0].Title | Should BeExactly 'Last error'
+        $failed[0].Rows[0].Label | Should BeExactly 'Download'
+        $failed[0].Rows[0].Value | Should BeExactly 'Hash mismatch'
+        $noPack = & $gui { param($m) Get-AUPDriverDetailSections -Model $m } (New-Model -Status NoPack -Err 'No Windows11 x64 pack.')
+        $noPack[0].Title | Should BeExactly 'Model'
+        ($noPack[0].Rows | Where-Object Label -eq 'Note').Level | Should BeExactly 'Warn'
+        $done = & $gui { param($m) Get-AUPDriverDetailSections -Model $m } (New-Model -Status UpToDate -Latest 'a' -Downloaded 'a' -Packaged 'a')
+        ($done | ForEach-Object Title) -join ',' | Should BeExactly 'Model,Latest pack,Download,Package'
+        ($done[3].Rows | Where-Object Label -eq 'Source').Kind | Should BeExactly 'Path'
+    }
+    It 'shows a BIOS profile as not packaged, changed since packaged or packaged' {
+        $rows = & $gui { param($p) $p | ConvertTo-AUPGuiBiosRow } @((New-Profile), (New-Profile -Version 2 -PackagedVersion 1), (New-Profile -PackagedVersion 1 -ChangePassword))
+        ($rows | ForEach-Object { "$($_.Stage)/$($_.StageLevel)/$($_.Packaged)" }) -join '|' | Should BeExactly 'Not packaged//|Changed since packaged/Warn/v1 (CHQ00029)|Packaged/Done/v1 (CHQ00029)'
+        $rows[2].Password | Should BeExactly 'Sets password'
+        $rows[0].SettingCount | Should Be 2
+        & $gui { param($r) Format-AUPGuiBiosSummary -Rows $r } $rows | Should BeExactly "3 profile(s) (3 Dell)  $([char]0x00B7)  2 to package  $([char]0x00B7)  1 set(s) the BIOS password"
+    }
+    It 'lists a profile''s settings and whether the BIOS passwords can reach a task sequence' {
+        $sections = & $gui { param($p) Get-AUPBiosDetailSections -BiosProfile $p -SecretNames @('BIOS_PASSWORD') -Collection '' } (New-Profile -PackagedVersion 1 -ChangePassword)
+        ($sections | ForEach-Object Title) -join ',' | Should BeExactly 'Profile,Package,Settings (2),Password variables'
+        ($sections[2].Rows | ForEach-Object { "$($_.Label)=$($_.Value)" }) -join ';' | Should BeExactly 'SecureBoot=Enabled;WakeOnLan=Disabled'
+        $variables = $sections[3].Rows
+        ($variables | Where-Object Label -eq 'Collection').Level | Should BeExactly 'Warn'
+        ($variables | Where-Object Label -eq 'Current password').Value | Should Match '^Stored'
+        ($variables | Where-Object Label -eq 'New password').Value | Should Match '^Not stored'
+        $plain = & $gui { param($p) Get-AUPBiosDetailSections -BiosProfile $p -SecretNames @('BIOS_PASSWORD') -Collection 'BIOS - Dell' } (New-Profile)
+        @($plain[-1].Rows | Where-Object Label -eq 'New password').Count | Should Be 0
+    }
+    It 'reads the make of a model to add' {
+        foreach ($pair in @(('dell', 'Dell'), ('Dell Inc.', 'Dell'), ('Hewlett-Packard', 'HP'), ('hp', 'HP'), ('LENOVO', 'Lenovo'))) {
+            & $gui { param($t) ConvertTo-AUPGuiMake -Text $t } $pair[0] | Should BeExactly $pair[1]
+        }
+        { & $gui { ConvertTo-AUPGuiMake -Text 'Acer' } } | Should Throw 'Dell, HP and Lenovo'
+    }
+    It 'runs the drivers hub in a background job like the window does' {
+        $data = Join-Path $TestDrive 'hubdata'
+        New-Item -ItemType Directory -Path $data | Out-Null
+        $paths = & $gui { $script:ScriptPaths }
+        $job = Start-AUPGuiJob -ScriptPath $paths.Drivers -Parameters (ConvertTo-AUPGuiParameters -Action DriverAdd -Extra @{ Make = 'Dell'; Model = 'Latitude 5440' } -DataPath $data)
+        $deadline = (Get-Date).AddSeconds(90)
+        $lines = @()
+        do { $lines += @(Receive-AUPGuiJob -Job $job); Start-Sleep -Milliseconds 200 } while (-not $job.Completed -and (Get-Date) -lt $deadline)
+        $lines += @(Receive-AUPGuiJob -Job $job)
+        Close-AUPGuiJob $job
+        $job.Failed | Should Be $false
+        ($lines -join "`n") | Should Match 'Import done\. 1 added'
+        (& $gui { param($d) (Get-AUPDriverStore -DataPath $d).Models.Count } $data) | Should Be 1
+    }
+}

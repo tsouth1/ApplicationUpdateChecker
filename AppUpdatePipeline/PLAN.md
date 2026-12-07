@@ -602,7 +602,7 @@ Findings from the screenshots of the phase 5 GUI: about 25 equal-weight buttons 
 | UI-3. Detail pane | Sectioned key/value cards (Version, CVEs, Download, Scan, Package, Deployment); CVE list with severity and KEV markers and NVD links; copy buttons for paths; **the selected-app actions (Approve switches, Override scan, Supersede, Promote) move here** | **Committed**; see [UI-3 notes](#ui-3-notes) |
 | UI-4. Settings | Section navigation; friendly labels with the raw key as tooltip; unsaved-changes marker and prompt; calmer keys box with the BIOS keys added | **Committed**; see [UI-4 notes](#ui-4-notes) |
 | UI-5. Polish and accessibility | Shortcuts (F5, Ctrl+F, Esc cancels a run), AutomationProperties names, state never shown by colour alone, theme toggle fix, 125%/150% DPI check, refreshed `docs/screenshots` and README; **added 2026-12-06:** darker static button colours per theme, banded grid rows, filter box tooltip, Settings **Help** section (Instructions with `INSTRUCTIONS.md` rendered inline, FAQ with question submission, About) | Built, awaiting review (code d12005a; docs refreshed); see UI-5 notes |
-| UI-6. Drivers and BIOS tabs (optional) | GUI tabs for the hubs (see TODO.md) | Not started |
+| UI-6. Drivers and BIOS tabs (optional) | GUI tabs for the hubs (see TODO.md) | Built, awaiting review (branch `ui-6-hub-tabs`); see [UI-6 notes](#ui-6-notes) |
 
 **User decisions (2026-12-05):** start with UI-1 and UI-2; the grid opens on the Overview preset and **remembers the last preset per user** (filters are still not remembered); the selected-app actions move into the detail pane (not kept in the toolbar too).
 
@@ -693,6 +693,21 @@ Code committed as d12005a (2026-12-06) and pushed to origin/ui-refinement.
 **Not verified:** desktop check of Esc in the filter box (offscreen windows get no keyboard focus).
 
 **Status:** Built, awaiting review (docs only).
+
+### UI-6 notes
+
+**Built 2026-12-06 on branch `ui-6-hub-tabs` (off `ui-refinement`, so PR #8 stays as it is). GUI only: the hubs, their scripts, stores and roles are unchanged.**
+- **Tabs:** Applications, **Drivers**, **BIOS**, Settings, Audit log. Each hub tab has a command bar in the same groups as Applications, its own **Run on** (All / Selected; no filters), a summary line, a banded grid and a sectioned detail pane (`Update-AUPGuiDetailPanel -Panel`).
+- **Actions** are entries of `$script:Actions` with `Script` (App, Drivers, Bios), `IdParameter` (`ModelId`, `ProfileId`), `Noun` and `NoForce`; `Invoke-AUPGuiAction` starts `Invoke-AUPDriverHub.ps1` or `Invoke-AUPBiosHub.ps1` in the same background job, with the same lock check, role gating (DriverImport/Check/Download for Operators, DriverPackage for Admins; BiosProfile/Simulate for Operators, BiosPackage/Password for Admins), confirmations and log.
+  - Drivers: **Models** menu (Import from ConfigMgr, Add model... asking make, model and an optional system ID apart, because some model names start with the make: *Dell Pro 14 PC14255*), Check, Download (Force), Package... (confirm).
+  - BIOS: Add profile... (profile JSON, or a `Get-BiosSettings.ps1` export: then name, settings to keep and ChangePassword are asked), Simulate, Package... (confirm), **Passwords** menu: Preview (`-WhatIf`), Set on collection... and Remove from collection... (confirm; needs `BiosPasswordCollection`).
+- **Rows:** drivers show status (Update available, Up to date, No pack found, Check failed, Not checked) and a **Next step** (To check, To download, To package, Packaged, Download failed, Package failed, No pack for this model); BIOS profiles show Not packaged / Changed since packaged / Packaged. A failed step heads the detail pane; "no pack" is a note suggesting the system ID. The BIOS detail pane lists the settings and whether this user's BIOS keys are stored and the collection is set.
+- The window reloads `drivers.json` and `bios.json` with the catalog (F5, after a run, and when another user changes any of the three files).
+- INSTRUCTIONS.md (Drivers tab, BIOS tab, roles, F5, storage), README (two bullets, two screenshots `drivers-hub.png`, `bios-hub.png`), TODO.md item ticked.
+
+**Verified:** 564 Pester tests pass in Windows PowerShell 5.1 (11 new: actions, parameters, Force and password switches, roles, tab order, driver and BIOS rows, summaries, detail sections, make parsing, a real drivers-hub run through `Start-AUPGuiJob`). Through the offscreen window on a copy of the demo data: a real **Check** of five models (Dell Latitude 5440, Dell Pro 14 PC14255, HP EliteBook 840 G10 / 8B41, Lenovo ThinkPad T14 Gen 4 / 21HD, and a made-up HP model) against the vendor catalogs, and a **Simulate** of the Dell baseline; the Dell Pro 14 found M84GJ A08, the pack of lab package `CHQ00026`. Confirmation texts for Package (drivers, BIOS) and Set/Remove passwords checked, and answering No starts nothing. Enablement checked for Viewer (only Refresh), Operator (Import, Check, Simulate; not Package or Passwords) and during a run (none). Rendered light and dark.
+
+**Not run:** Download, Package and the password stages from the window (they download gigabytes or change ConfigMgr; they are the same hub stages already verified from the command line in phases 10 and 11). The file and input dialogs of Add model and Add profile need a desktop session.
 
 ## Risks and open items
 
