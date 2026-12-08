@@ -1,0 +1,65 @@
+{
+    "DefaultArchitecture":  "x64",
+    "SearchMode":  "FirstMatch",
+    "Sources":  [
+
+                ],
+    "NoIdLookup":  false,
+    "Scope":  "machine",
+    "SkipHashCheck":  false,
+    "DownloadRoot":  "",
+    "ReportRoot":  "",
+    "PackageRoot":  "",
+    "SevenZipPath":  "",
+    "ReviewEveryDays":  30,
+    "SiteCode":  "LEA",
+    "SiteServer":  "useqa-cmprim01.corp.lear.com",
+    "ContentShare":  "\\\\useqa-cmsource1\\Software",
+    "ContentLocalPath":  "",
+    "ContentFolderPattern":  "Applications\\{Publisher}\\{Name}\\{Version}_{Arch}",
+    "DistributionPointGroup":  "",
+    "TestCollection":  "",
+    "PromoteCollection":  "",
+    "AppNameTemplate":  "{Name} {Arch} {Version}",
+    "SupersedenceMode":  "Manual",
+    "MsiDeploymentType":  "WindowsInstaller",
+    "CMApplicationFolder":  "",
+    "EstimatedRuntimeMins":  15,
+    "MaximumRuntimeMins":  60,
+    "LabVms":  [
+
+               ],
+    "TestWaitMinutes":  30,
+    "TestPollSeconds":  30,
+    "TestPhaseTimeoutMinutes":  180,
+    "UseClientChannel":  true,
+    "PromotePurpose":  "Available",
+    "DriverOs":  "Windows11",
+    "DriverOsRelease":  "24H2",
+    "DriverSourceShare":  "",
+    "DriverPackageShare":  "",
+    "DriverPackageMode":  "DriverPackage",
+    "DriverPackageNameTemplate":  "Drivers - {Make} {Model} - {Os} {OsRelease}",
+    "BiosPackageShare":  "",
+    "BiosPackageNameTemplate":  "BIOS - {Vendor} - {Name} v{Version}",
+    "RetryCount":  3,
+    "RetryDelaySeconds":  5,
+    "BiosPasswordCollection":  "",
+    "AdminGroups":  [
+
+                    ],
+    "OperatorGroups":  [
+
+                       ],
+    "LockStaleMinutes":  10,
+    "CveCacheHours":  24,
+    "SmtpServer":  "",
+    "SmtpPort":  25,
+    "SmtpUseSsl":  false,
+    "SmtpFrom":  "",
+    "SmtpUser":  "",
+    "ReminderTo":  [
+
+                   ],
+    "ReminderIncludeKev":  true
+}
